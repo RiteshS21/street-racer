@@ -218,12 +218,15 @@ function putBack() {
 }
 
 function nearestStreet() {
-  const { me } = race; let best = Infinity, spot = me;
-  for (const s of town.roadGrid.near(me.x, me.z, 300)) {
-    const d = S.distToSegment(me.x, me.z, s);
-    if (d < best) { best = d; spot = { x: (s.ax + s.bx) / 2, z: (s.az + s.bz) / 2, yaw: Math.atan2(s.bx - s.ax, s.bz - s.az) }; }
+  const { me } = race; let best = Infinity, spot = null;
+  for (const reach of [60, 1000]) { // sections are loaded up to about 800 m away
+    for (const s of town.roadGrid.near(me.x, me.z, reach)) {
+      const d = S.distToSegment(me.x, me.z, s), yaw = Math.atan2(s.bx - s.ax, s.bz - s.az);
+      if (d < best) { best = d; spot = { x: (s.ax + s.bx) / 2, z: (s.az + s.bz) / 2, yaw: cos(yaw - me.yaw) < 0 ? yaw + PI : yaw }; } // facing the way you were going
+    }
+    if (spot) return spot;
   }
-  return spot;
+  return S.routeAt(town.route, race.s); // out at sea, say
 }
 
 function tick(DT) {
@@ -310,8 +313,8 @@ function drawHud() {
   const { me, time } = race, v = abs(me.vx);
   text('speed', String(Math.round(v * 3.6)));
   text('gear', me.vx < -0.5 ? 'R' : v < 0.5 ? 'N' : String(drivetrain(v).gear));
-  text('pos', `${place()}/4`);
-  text('time', clock(max(0, race.finish ?? time)));
+  text('pos', race.free ? '' : `${place()}/4`);
+  text('time', race.free ? '' : clock(max(0, race.finish ?? time)));
   text('left', race.free ? 'Free drive' : `${max(0, Math.round(town.route.length - race.s))} m to go`);
   text('street', race.street?.name || (race.street ? 'Unnamed road' : 'Off road'));
   text('count', time < 0 ? String(min(3, ceil(-time))) : time < 1 ? 'Go' : '');
@@ -328,10 +331,13 @@ function keepSmooth(dt) {
   renderer.setPixelRatio(renderer.getPixelRatio() * 0.8); resize();
 }
 
+let sight = 600; // metres
 function streamMap(budget) {
   const { me } = race, ahead = 2, vx = sin(me.yaw) * me.vx, vz = cos(me.yaw) * me.vx; // aim at where the car is in 2 seconds
   town.stream.update(me.x, me.z, me.x + vx * ahead, me.z + vz * ahead, budget);
-  const sight = level < 2 ? 600 : 300; // fast graphics cards show small things until the haze hides them
+  // Fast graphics cards show small things until the haze hides them, except in dense cities, where there is too much to draw.
+  const { calls } = renderer.info.render;
+  sight = level > 1 ? 300 : S.clamp(sight + (calls > 1100 ? -3 : calls < 800 ? 1 : 0), 300, 600);
   for (const s of town.stream.built.values()) s.detail.visible = max(abs(s.x - me.x), abs(s.z - me.z)) < sight;
 }
 // The next stretches of map are downloaded and decoded in a second thread. WORKER_CODE is worker.js, put in by build.mjs.

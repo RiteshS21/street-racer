@@ -86,6 +86,14 @@ for (const v of [14, 22, 32]) { // holding a turn settles near the grip limit wi
   assert.equal(total(s => s.buildings.length), 1, 'the house stays, the one across the street goes');
   assert.equal(clipArea(lake, 5000, 5000, 100), null);
 }
+{ // A street narrows for a row of houses 4 m from its middle; the one house in its way goes, and so does one on a motorway.
+  const house = (x, z) => ({ h: 5, pts: [[x, z], [x + 8, z], [x + 8, z + 8], [x, z + 8]] }), row = Array.from({ length: 20 }, (_, i) => house(4, 10 + i * 10));
+  const one = (type, w, x, z, buildings) => split({ roads: [{ pts: [[x, z], [x, z + 200]], w, type, name: '' }], areas: [], trees: [], buildings }, 0, 0, REGION);
+  const [town] = one('residential', 9.5, 0.01, 10, [...row, house(1, 100.5)]);
+  assert(town.roads[0].w > 5.4 && town.roads[0].w < 8 && town.buildings.length === 20, `width ${town.roads[0].w}, ${town.buildings.length} houses`);
+  const [far] = one('motorway', 14, 100, 10, [house(105, 50), house(110, 90)]);
+  assert(far.roads[0].w === 14 && far.buildings.length === 1, `width ${far.roads[0].w}, ${far.buildings.length} houses`);
+}
 { // Driving 6 km in a straight line: there is always map under the car, old sections go, and a failed download is tried again.
   const empty = { roads: [], areas: [], trees: [], buildings: [] }, live = new Set(); let calls = 0, clock = 0;
   const real = performance.now; performance.now = () => clock;

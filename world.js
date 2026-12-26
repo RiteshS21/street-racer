@@ -90,7 +90,7 @@ class Soup {
   }
   disc(x, z, r) {
     const o = this.vert(x, 0, z, x, z);
-    for (let i = 0; i <= 12; i++) { const a = i / 6 * PI, px = x + cos(a) * r, pz = z + sin(a) * r, v = this.vert(px, 0, pz, px, pz); if (i) this.tri(o, v, v - 1); }
+    for (let i = 0; i <= 28; i++) { const a = i / 14 * PI, px = x + cos(a) * r, pz = z + sin(a) * r, v = this.vert(px, 0, pz, px, pz); if (i) this.tri(o, v, v - 1); }
   }
   polygon(pts, y, col) {
     const v = pts.map(([x, z]) => this.vert(x, y, z, x, z, col));
@@ -127,7 +127,8 @@ function grow(pts, d) {
 const std = o => new THREE.MeshStandardMaterial({ roughness: 1, ...o });
 const layer = o => std({ depthTest: false, depthWrite: false, side: THREE.DoubleSide, ...o });
 // See-through layers. Custom blending keeps them in the same early drawing pass; `transparent` would move them to the end.
-const decal = o => layer({ blending: THREE.CustomBlending, ...o });
+// The canvas itself must stay solid, or the page behind shines through as pale stripes.
+const decal = o => layer({ blending: THREE.CustomBlending, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor, ...o });
 
 // Large soft light and dark patches hide that a texture repeats.
 function patchy(mat, amount) {
@@ -295,7 +296,9 @@ export function* buildSection(section, { world, roadGrid, walls }, route) {
   for (const r of section.roads) {
     r.pts.forEach((p, i) => { path[i ? 'lineTo' : 'moveTo'](...p); if (i) segments.push([roadGrid, roadGrid.add(r.pts[i - 1], p, { w: r.w, name: r.name })]); });
     const strip = (soup, w) => { soup.ribbon(r.pts, w); soup.disc(...r.pts[0], w / 2); soup.disc(...r.pts.at(-1), w / 2); };
-    strip(pave, r.w + 4); strip(kerb, r.w + 0.36); strip(gutter, r.w + 0.06); strip(road, r.w - 0.3);
+    const big = /motorway|trunk/.test(r.type);
+    if (urban > 0.12 && !big) { strip(pave, r.w + 4); strip(kerb, r.w + 0.36); } // no pavement in open country
+    strip(gutter, r.w + 0.06); strip(road, r.w - 0.3);
     // A white edge line is a road painted white with a slightly narrower road on top, which keeps junctions clean.
     if (/motorway|trunk|primary|secondary/.test(r.type)) strip(edge, r.w - 0.7);
     strip(inner, r.w - 0.95);
@@ -311,7 +314,7 @@ export function* buildSection(section, { world, roadGrid, walls }, route) {
       let t = next;
       for (; t + 3 < len; t += 8) {
         const p = [a[0] + d[0] * t, a[1] + d[1] * t], q = [p[0] + d[0] * 3, p[1] + d[1] * 3];
-        if (clearOfOthers(near, r.id, p, 1) && clearOfOthers(near, r.id, q, 1)) paint.ribbon([p, q], 0.14);
+        if (clearOfOthers(near, r.id, p, 1) && clearOfOthers(near, r.id, q, 1)) for (const shift of /^(motorway|trunk)$/.test(r.type) ? [-r.w / 6, r.w / 6] : [0]) paint.ribbon([p, q], 0.14, { shift }); // big roads run one way in three lanes
       }
       next = max(0, t - len);
     }
@@ -330,8 +333,9 @@ export function dropSection({ group, segments }) {
   group.removeFromParent(); dispose(group);
   for (const [grid, s] of segments) grid.remove(s);
 }
-function clearOfOthers(roadGrid, id, p, margin) {
-  for (const s of roadGrid.near(...p, 14)) if (s.id !== id && S.distToSegment(...p, s) < s.w / 2 + margin) return false;
+// `own` is the margin to the street itself, which matters in sharp bends.
+function clearOfOthers(roadGrid, id, p, margin, own = -Infinity) {
+  for (const s of roadGrid.near(...p, 14)) if (S.distToSegment(...p, s) < s.w / 2 + (s.id === id ? own : margin)) return false;
   return true;
 }
 
@@ -470,13 +474,13 @@ function* addStreetFurniture({ roads }, add, put, route, near, local, wall, urba
       for (; nextCar < along + len; nextCar += 7) for (const side of [-1, 1]) {
         // Half on the pavement, so the road stays wide enough to race.
         const p = at(nextCar, side * (r.w / 2 + 0.95));
-        if (rnd() > 0.2 * urban || parked.length === 16 || !/residential|living|tertiary|unclassified/.test(r.type) || !clearOfOthers(near, r.id, p, 6) || !open(p, 1.6)) continue;
+        if (rnd() > 0.2 * urban || parked.length === 16 || !/residential|living|tertiary|unclassified/.test(r.type) || !clearOfOthers(near, r.id, p, 6, 0.6) || !open(p, 1.6)) continue;
         parked.push({ x: p[0], z: p[1], yaw: Math.atan2(d[0], d[1]) + (side > 0 ? PI : 0), color: paints[floor(rnd() * paints.length)] });
         wall([p[0] - d[0] * 1.6, p[1] - d[1] * 1.6], [p[0] + d[0] * 1.6, p[1] + d[1] * 1.6], { low: true });
       }
       for (; nextLamp < along + len; nextLamp += 32, flip = -flip) {
         const p = at(nextLamp, flip * (r.w / 2 + 0.7));
-        if (urban < 0.25 || !clearOfOthers(near, r.id, p, 1) || !open(p, 0.8)) continue; // country roads are not lit
+        if (urban < 0.25 || !clearOfOthers(near, r.id, p, 1, 0.4) || !open(p, 0.8)) continue; // country roads are not lit
         lamps.push({ x: p[0], z: p[1], yaw: Math.atan2(d[1] * flip, -d[0] * flip) }); // the arm reaches over the road
         wall(p, p);
       }

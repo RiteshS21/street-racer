@@ -37,7 +37,7 @@ export function split(map, x0, z0, size) {
     for (let i = index(a - rim); i <= index(c + rim); i++) for (let j = index(b - rim); j <= index(d + rim); j++) if (at.has(i + ',' + j)) yield at.get(i + ',' + j);
   };
   const grid = new S.SegmentGrid();
-  map.roads.forEach(({ pts, w, type, name }, id) => {
+  S.fitRoads(map.roads, map.buildings).forEach(({ pts, w, type, name }, id) => {
     for (let i = 1; i < pts.length; i++) grid.add(pts[i - 1], pts[i], { w });
     for (const s of touching(pts, RIM)) {
       const x = s.i * SECTION, z = s.j * SECTION;
@@ -58,7 +58,7 @@ export function split(map, x0, z0, size) {
     let seen = b.h > 14; if (!seen) for (const _ of grid.near(...b.pts[0], 45)) { seen = true; break; }
     if (seen) s.buildings.push(b);
   }
-  for (const s of sections) s.buildings = S.clearLines(s.buildings, grid, 1.5); // a building across a street would block it
+  for (const s of sections) s.buildings = S.clearLines(s.buildings, grid, 0.2); // whatever still stands on a street would block it
   return sections;
 }
 

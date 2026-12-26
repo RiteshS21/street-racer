@@ -185,11 +185,32 @@ export function clearRoute(buildings, route) {
   for (let i = 1; i < route.pts.length; i++) grid.add(route.pts[i - 1], route.pts[i]);
   return clearLines(buildings, grid, 4);
 }
-// The buildings whose walls stay `margin` metres clear of every line in the grid.
+// Street widths are guesses from the type of street, so narrow a street that real houses stand close to.
+export function fitRoads(roads, buildings) {
+  const walls = new SegmentGrid();
+  for (const b of buildings) b.pts.forEach((p, i) => walls.add(p, b.pts[(i + 1) % b.pts.length]));
+  return roads.map(r => {
+    const room = [];
+    for (let i = 1; i < r.pts.length; i++) {
+      const [ax, az] = r.pts[i - 1], [bx, bz] = r.pts[i], n = Math.ceil(hypot(bx - ax, bz - az) / 5);
+      for (let k = 0; k < n; k++) {
+        const x = lerp(ax, bx, k / n), z = lerp(az, bz, k / n); let d = r.w / 2 + 0.5;
+        for (const s of walls.near(x, z, d)) d = min(d, distToSegment(x, z, s));
+        room.push(d);
+      }
+    }
+    room.sort((a, b) => a - b); // a few houses that stick out further are removed instead
+    return { ...r, w: clamp(2 * (room[room.length * 0.1 | 0] ?? r.w) - 1, min(r.w, 5.5), r.w) };
+  });
+}
+// The buildings whose walls stay clear of every line in the grid: `margin` metres from the line, or from the edge of a street with a width.
 export function clearLines(buildings, grid, margin) {
   return buildings.filter(b => !b.pts.some((p, i) => {
     const q = b.pts[(i + 1) % b.pts.length], n = Math.ceil(hypot(q[0] - p[0], q[1] - p[1])) + 1;
-    for (let k = 0; k < n; k++) for (const _ of grid.near(lerp(p[0], q[0], k / n), lerp(p[1], q[1], k / n), margin)) return true;
+    for (let k = 0; k < n; k++) {
+      const x = lerp(p[0], q[0], k / n), z = lerp(p[1], q[1], k / n);
+      for (const s of grid.near(x, z, margin + 10)) if (distToSegment(x, z, s) < margin + (s.w ?? 0) / 2) return true;
+    }
     return false;
   }));
 }
