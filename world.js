@@ -61,7 +61,7 @@ class Soup {
   p = []; uv = []; c = []; n = []; idx = []; lift = 0;
   vert(x, y, z, u, v, col) { this.p.push(x, y + this.lift, z); this.uv.push(u, v); if (col) this.c.push(col.r, col.g, col.b); return this.p.length / 3 - 1; }
   tri(a, b, c) { this.idx.push(a, b, c); }
-  quad(a, b, c, d) { this.idx.push(a, b, c, a, c, d); }
+  quad(a, b, c, d) { this.tri(a, b, c); this.tri(a, c, d); }
   mesh(mat, order) {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(this.p, 3));

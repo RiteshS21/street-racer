@@ -35,6 +35,10 @@ for (const v of [14, 22, 32]) { // holding a turn settles near the grip limit wi
   assert(c.r > 0.7 * 1.15 * S.G / v && peak < 1.35 * c.r, `at ${v} m/s: turn ${c.r}, peak ${peak}`);
   run(c, {}, 0.5); assert(Math.abs(c.r) < 0.05, `at ${v} m/s still turning at ${c.r}`);
 }
+{ // on a steep bank the car really moves at the speed on the dial, up as well as down
+  for (const [slope, gas] of [[-1, 0], [0.61, 1]]) { const c = S.newCar(0, 0, 0); let z; for (let i = 0; i < 360; i++) { z = c.z; S.stepCar(c, { ...idle, gas }, false, DT, slope); } assert(c.vx > 1 && Math.abs((c.z - z) / DT - c.vx) < 0.2, `slope ${slope}: ${c.vx} m/s, really ${(c.z - z) / DT}`); }
+}
+assert.deepEqual([0, 59.94, 59.97, 119.96, 605].map(S.clock), ['0:00.0', '0:59.9', '1:00.0', '2:00.0', '10:05.0']);
 { // walls stop the car
   const g = new S.SegmentGrid(); g.add([-50, 30], [50, 30]);
   const c = S.newCar(0, 0, 0);
@@ -135,7 +139,7 @@ for (const v of [14, 22, 32]) { // holding a turn settles near the grip limit wi
   assert(calls > 10 && live.size === stream.built.size && live.size < 60 && !live.has('0,0'), `${live.size} sections loaded`);
 }
 if (process.argv[2] === 'live') {
-  const town = S.parseMap(await fetchTown(43.735, 7.421, 900), 43.735, 7.421), route = S.findRoute(town.roads, 900);
+  const town = S.parseMap(await fetchTown(43.735, 7.421, 900, AbortSignal.timeout(30000)), 43.735, 7.421), route = S.findRoute(town.roads, 900);
   assert(town.buildings.length > 1500 && town.areas.some(a => a.water) && town.trees.length > 50 && route?.length > 1500);
   console.log(`ok  live map: ${town.buildings.length} buildings, ${town.roads.length} streets, route ${route.length} m in Monaco`); process.exit();
 }

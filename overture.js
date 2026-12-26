@@ -19,6 +19,8 @@ function remember(key, get) {
   if (memory.size > 40) memory.delete(memory.keys().next().value);
   return hit;
 }
+// PMTiles takes no signal for its first request, so a stalled one would hold up the game for ever.
+const until = (signal, work) => Promise.race([work, new Promise((_, fail) => { signal.throwIfAborted(); signal.addEventListener('abort', () => fail(signal.reason), { once: true }); })]);
 async function findRelease(signal) {
   const list = await fetch(STORE + '?list-type=2&prefix=tiles/&delimiter=/', { signal });
   if (!list.ok) throw new Error(`Overture Maps: ${list.status}`);
@@ -33,7 +35,7 @@ export async function fetchTown(lat, lon, radius, signal) {
 
   // Calls read(layers, tileX, tileY, toMap) for every tile of a theme that touches the area.
   async function theme(name, read) {
-    const { tiles, zoom } = await remember(name, async () => { const tiles = new PMTiles(STORE + newest + name + '.pmtiles'); return { tiles, zoom: (await tiles.getHeader()).maxZoom }; }), n = 2 ** zoom;
+    const { tiles, zoom } = await remember(name, async () => { const tiles = new PMTiles(STORE + newest + name + '.pmtiles'); return { tiles, zoom: (await until(signal, tiles.getHeader())).maxZoom }; }), n = 2 ** zoom;
     const col = v => Math.floor((v + 180) / 360 * n), row = v => Math.floor((1 - Math.asinh(Math.tan(v * Math.PI / 180)) / Math.PI) / 2 * n);
     const jobs = [];
     for (let x = col(lon - dLon); x <= col(lon + dLon); x++) for (let y = row(lat + dLat); y <= row(lat - dLat); y++)

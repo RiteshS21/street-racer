@@ -4,18 +4,15 @@
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
-    "test": "node test.mjs"
+    "test": "node test.mjs",
+    "test:browser": "node test-browser.mjs"
   },
   "devDependencies": {
     "@mapbox/vector-tile": "^3.0.0",
     "esbuild": "^0.28.0",
     "pbf": "^5.2.1",
+    "playwright": "1.63.0",
     "pmtiles": "^4.5.0",
     "three": "0.188.0"
-  },
-  "overrides": {
-    "postprocessing": {
-      "three": "$three"
-    }
   }
 }

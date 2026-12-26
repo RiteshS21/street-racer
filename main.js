@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
 import carGlb from './assets/car.glb';
 import { buildWorld, buildSection, dropSection, loadModel } from './world.js';
-import { createStream, split, REGION, SECTION } from './stream.js';
+import { createStream, split, REGION, RIM, SECTION } from './stream.js';
 import { fetchTown } from './overture.js';
 import { createLand, REACH, slopeOf } from './land.js';
 import * as S from './sim.js';
@@ -17,9 +17,12 @@ const OVERPASS = 'https://overpass.private.coffee/api/interpreter';
 
 /* ---------- renderer, sky, sun ---------- */
 const flags = new URLSearchParams(location.search);
-// ?display: test for browsers that draw the picture but fail to show it. Keeps each frame and stops the canvas getting its own screen layer.
-const renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: true, preserveDrawingBuffer: flags.has('display') });
-if (flags.has('display')) $('view').style.filter = 'brightness(1.001)';
+let renderer;
+try { renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: true }); } catch (e) {
+  $('status').textContent = 'This browser can’t show 3D graphics (WebGL). Turn on hardware acceleration in its settings, or try another browser.'; $('status').className = 'bad';
+  for (const id of ['go', 'demo']) $(id).disabled = true;
+  throw e; // nothing below works without it
+}
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 0.6;
 renderer.shadowMap.enabled = true;
@@ -261,13 +264,12 @@ function lateral(route, c) {
   return (c.x - p.x) * cos(p.yaw) - (c.z - p.z) * sin(p.yaw);
 }
 const place = () => 1 + race.rivals.filter(a => race.finish === null ? a.s > race.s : a.time !== null && a.time < race.finish).length;
-const clock = t => `${floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
 
 function showResult() {
   const rows = [[race.finish, 0], ...race.rivals.map((a, i) => [a.time, i + 1])].sort((a, b) => (a[0] ?? Infinity) - (b[0] ?? Infinity));
   $('place').textContent = ['You won', 'Second place', 'Third place', 'Fourth place'][place() - 1];
   $('table').replaceChildren(...rows.map(([t, i]) => {
-    const li = document.createElement('li'); li.textContent = `${NAMES[i]}  ${t === null ? 'still racing' : clock(t)}`;
+    const li = document.createElement('li'); li.textContent = `${NAMES[i]}  ${t === null ? 'still racing' : S.clock(t)}`;
     if (!i) li.className = 'you'; return li;
   }));
   $('result').hidden = false; $('again').focus();
@@ -323,20 +325,23 @@ function drawHud() {
   text('speed', String(Math.round(v * 3.6)));
   text('gear', me.vx < -0.5 ? 'R' : v < 0.5 ? 'N' : String(drivetrain(v).gear));
   text('pos', race.free ? '' : `${place()}/4`);
-  text('time', race.free ? '' : clock(max(0, race.finish ?? time)));
+  text('time', race.free ? '' : S.clock(max(0, race.finish ?? time)));
   text('left', race.free ? 'Free drive' : `${max(0, Math.round(town.route.length - race.s))} m to go`);
   text('street', race.street?.name || (race.street ? 'Unnamed road' : 'Off road'));
   text('count', time < 0 ? String(min(3, ceil(-time))) : time < 1 ? 'Go' : '');
-  text('warn', problem || (!town.stream.ready(me.x, me.z) ? 'Loading the streets ahead…' : race.off && !race.free && race.lostFor < 8 ? 'Off the route. Press R, or tap Reset, to return.' : ''));
+  text('warn', problem || (!town.stream.ready(me.x, me.z) ? (mapDown ? 'The map ends here for now: the map server does not answer.' : 'Loading the streets ahead…') : race.off && !race.free && race.lostFor < 8 ? 'Off the route. Press R, or tap Reset, to return.' : ''));
   drawMap();
 }
 
 // If the race still runs slowly for seconds on end, soften the picture a little, twice at most.
-// The computer may just have been busy, so it gets another try while the car stands still, once a minute at most.
+// The computer may just have been busy, so it gets another try while the car stands still, once a minute at most and only while that helps.
 let slow = 0, still = 0, retry = 60;
 function keepSmooth(dt) {
   still = race.time > 1 && abs(race.me.vx) < 0.5 ? still + dt : 0; retry -= dt;
-  if (still > 2 && retry < 0 && (level > best || softened)) { retry = 60; slow = 0; chooseQuality(); last = performance.now(); }
+  if (still > 2 && retry < 0 && (level > best || softened)) {
+    const was = level; retry = 60; slow = 0; chooseQuality(); last = performance.now();
+    if (level >= was) retry = Infinity; // no better: a slow computer should not freeze for this again
+  }
   slow = S.lerp(slow, dt, 0.01);
   if (race.time < 1 || slow < 1 / 35 || softened === 2) return;
   slow = 0; softened++;
@@ -359,11 +364,11 @@ function streamMap(budget) {
   }
 }
 // The next stretches of map are downloaded and decoded in a second thread. WORKER_CODE is worker.js, put in by build.mjs.
-let helper, asked = 0; const waiting = new Map();
+let helper, asked = 0, mapDown = false; const waiting = new Map();
 function askRegion(lat, lon) {
   if (!helper) {
     helper = new Worker(URL.createObjectURL(new Blob([WORKER_CODE], { type: 'text/javascript' })));
-    helper.onmessage = ({ data: { id, sections, error } }) => { const [ok, no] = waiting.get(id); waiting.delete(id); if (error) no(new Error(error)); else ok(sections); };
+    helper.onmessage = ({ data: { id, sections, error } }) => { const [ok, no] = waiting.get(id); waiting.delete(id); mapDown = !!error; if (error) no(new Error(error)); else ok(sections); };
   }
   return (x, z) => new Promise((ok, no) => { waiting.set(++asked, [ok, no]); helper.postMessage({ id: asked, lat, lon, x, z }); });
 }
@@ -430,7 +435,7 @@ async function play(getPlace) {
     let here;
     try { here = await getPlace(); } catch (e) { throw new Error(GEO_ERRORS[e.code] ?? GEO_ERRORS[2]); }
     say(here.accuracy > 1000 ? `Your device only knows your location to within ${Math.round(here.accuracy / 1000)} km. Loading streets…` : 'Loading your streets…');
-    const spot = [+here.latitude.toFixed(3), +here.longitude.toFixed(3), KNOWN + 120]; // rounded: no server gets your exact position
+    const spot = [+here.latitude.toFixed(3), +here.longitude.toFixed(3), KNOWN + RIM + 60]; // rounded by up to 56 m: no server gets your exact position
     let osm, backup = false;
     try { osm = await fetchTown(...spot, AbortSignal.timeout(30000)); }
     catch (e) { console.warn(e); backup = true; osm = await fetchMap(S.overpassQuery(...spot)); }

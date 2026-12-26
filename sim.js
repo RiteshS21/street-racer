@@ -158,6 +158,7 @@ function buildRoute(line) {
   for (let i = 1; i < n; i++) speed[i] = min(speed[i], sqrt(speed[i - 1] ** 2 + 2 * 6 * STEP));
   return { pts, yaw, speed, length: (n - 1) * STEP };
 }
+export const clock = t => { const tenths = Math.round(t * 10); return `${Math.floor(tenths / 600)}:${(tenths % 600 / 10).toFixed(1).padStart(4, '0')}`; };
 export const wrap = a => atan2(sin(a), cos(a));
 
 export function routeAt(route, s, lateral = 0) {
@@ -329,10 +330,11 @@ c.held = abs(c.steer) > 0.9 * lock ? (c.held ?? 0) + dt : 0;
   c.slip = v > 4 ? max(abs(ar), abs(af) - 0.05, input.handbrake ? 0.3 : 0) : 0;
 
   c.slide = bank ? min(12, (c.slide ?? 0) + G * (steep - 0.5) * dt) : max(0, (c.slide ?? 0) - 15 * dt);
-  const down = c.slide * dt / (steep || 1), dx = -slope * down, dy = -side * down;
+  // Only sideways: along the car, gravity is already in vx.
+  const down = c.slide * dt / (steep || 1), dy = -side * down;
   c.yaw += c.r * dt;
-  c.x += sin(c.yaw) * (c.vx * dt + dx) + cos(c.yaw) * (c.vy * dt + dy);
-  c.z += cos(c.yaw) * (c.vx * dt + dx) - sin(c.yaw) * (c.vy * dt + dy);
+  c.x += sin(c.yaw) * c.vx * dt + cos(c.yaw) * (c.vy * dt + dy);
+  c.z += cos(c.yaw) * c.vx * dt - sin(c.yaw) * (c.vy * dt + dy);
 }
 
 // Pushes the car out along (nx,nz) and applies the impulse at offset `o` ahead of the centre.
