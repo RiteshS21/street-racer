@@ -207,7 +207,7 @@ function startRace() {
   for (const a of race.rivals) Object.assign(a, S.routeAt(route, a.s, a.lat));
   camPos.set(p.x - sin(p.yaw) * 7, 2.4, p.z - cos(p.yaw) * 7);
   camYaw = p.yaw;
-  $('result').hidden = true;
+  $('result').hidden = $('restart').hidden = true;
   $('hud').hidden = false;
 }
 function putBack() {
@@ -331,7 +331,8 @@ function keepSmooth(dt) {
 function streamMap(budget) {
   const { me } = race, ahead = 2, vx = sin(me.yaw) * me.vx, vz = cos(me.yaw) * me.vx; // aim at where the car is in 2 seconds
   town.stream.update(me.x, me.z, me.x + vx * ahead, me.z + vz * ahead, budget);
-  for (const s of town.stream.built.values()) s.detail.visible = max(abs(s.x - me.x), abs(s.z - me.z)) < 300;
+  const sight = level < 2 ? 600 : 300; // fast graphics cards show small things until the haze hides them
+  for (const s of town.stream.built.values()) s.detail.visible = max(abs(s.x - me.x), abs(s.z - me.z)) < sight;
 }
 // The next stretches of map are downloaded and decoded in a second thread. WORKER_CODE is worker.js, put in by build.mjs.
 let helper, asked = 0; const waiting = new Map();
@@ -452,4 +453,5 @@ function record(now) { // average brightness of the drawn picture (0-255), twice
 $('go').addEventListener('click', () => play(locate));
 $('demo').addEventListener('click', () => play(async () => MONACO));
 $('again').addEventListener('click', startRace);
-$('free').addEventListener('click', () => { race.free = true; $('result').hidden = true; $('free').blur(); });
+$('free').addEventListener('click', () => { race.free = true; $('result').hidden = true; $('restart').hidden = false; $('free').blur(); });
+$('restart').addEventListener('click', () => { $('restart').blur(); startRace(); });
