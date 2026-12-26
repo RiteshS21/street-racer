@@ -401,6 +401,11 @@ async function play(getPlace) {
     buttons.forEach(b => { b.disabled = false; });
   }
 }
+// For finding faults on someone else's computer: add ?debug to the address, then read `game` in the browser console.
+if (new URLSearchParams(location.search).has('debug')) {
+  globalThis.game = { renderer, scene, camera, sky, sun, isBlack, setQuality, plainPicture, lost: 0, get race() { return race; }, get town() { return town; }, get cars() { return cars; }, get level() { return level; } };
+  $('view').addEventListener('webglcontextlost', () => { game.lost++; });
+}
 $('go').addEventListener('click', () => play(locate));
 $('demo').addEventListener('click', () => play(async () => MONACO));
 $('again').addEventListener('click', startRace);
