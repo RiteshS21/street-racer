@@ -4,7 +4,7 @@ import carGlb from './assets/car.glb';
 import { buildWorld, buildSection, dropSection, loadModel } from './world.js';
 import { createStream, split, REGION, SECTION } from './stream.js';
 import { fetchTown } from './overture.js';
-import { createLand, slopeOf } from './land.js';
+import { createLand, REACH, slopeOf } from './land.js';
 import * as S from './sim.js';
 
 const { hypot, sin, cos, min, max, abs, PI, floor, ceil } = Math;
@@ -58,9 +58,9 @@ function resize() {
 addEventListener('resize', resize);
 
 /* ---------- picture quality ---------- */
-// Chosen once, before the race: changing it while driving makes the scene visibly rebuild itself.
+// Chosen before the race, because changing it while driving makes the scene visibly rebuild itself.
 const LEVELS = [{ ratio: 2 }, { ratio: 1.5 }, { ratio: 1 }, { ratio: 0.75, flat: true }];
-let level = 0;
+let softened = 0, level = 0, best = PHONE ? 1 : 0; // the best level this device may use
 function setQuality(n) {
   level = min(n, LEVELS.length - 1);
   const { ratio, flat } = LEVELS[level];
@@ -68,16 +68,17 @@ function setQuality(n) {
   renderer.setPixelRatio(min(devicePixelRatio, ratio));
   resize();
 }
-setQuality(PHONE ? 1 : 0);
+setQuality(best);
 const draw = () => renderer.render(scene, camera);
 function chooseQuality() {
+  setQuality(best); softened = 0;
   const gl = renderer.getContext(), timed = () => { const t = performance.now(); draw(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)); return performance.now() - t; }; // reading a pixel waits for the graphics card
   while (true) {
     timed(); // the first frame also prepares the shaders
     if (level === LEVELS.length - 1) return;
-    const best = min(timed(), timed(), timed());
-    if (best < 13) return;
-    setQuality(level + (best > 40 ? 2 : 1));
+    const took = min(timed(), timed(), timed());
+    if (took < 13) return;
+    setQuality(level + (took > 40 ? 2 : 1));
   }
 }
 // A card that is overloaded or reset by the system loses everything, which shows as a black screen. Rebuild and carry on.
@@ -90,7 +91,7 @@ $('view').addEventListener('webglcontextlost', () => {
 $('view').addEventListener('webglcontextrestored', () => {
   clearTimeout(lost);
   if (scene.environment) lightFromSky();
-  setQuality(level + 1);
+  setQuality(level + 1); best = level;
   if (race) { last = performance.now(); renderer.setAnimationLoop(frame); }
 });
 
@@ -109,7 +110,7 @@ function plainPicture() { // no sky shader, reflections or shadows
   console.warn(problem); setTimeout(() => { problem = ''; }, 30000);
   scene.remove(sky); scene.environment = null; scene.background = new THREE.Color(0x9fc0e0);
   scene.add(new THREE.HemisphereLight(0xcfe0f5, 0x6b6458, 2.5));
-  setQuality(LEVELS.length - 1);
+  setQuality(LEVELS.length - 1); best = level;
 }
 function checkPicture(now) {
   if (now < nextLook) return;
@@ -243,7 +244,7 @@ function tick(DT) {
     : { gas: held.gas ? 1 : 0, brake: held.brake ? 1 : 0, steer: (held.left ? 1 : 0) - (held.right ? 1 : 0), handbrake: !!held.hand };
   race.gas = input.gas;
   if (!input.steer && !done && !race.off && !race.free) input.steer = S.followStreet(me, route, race.s);
-  S.stepCar(me, input, !!race.street, DT, race.slope);
+  S.stepCar(me, input, !!race.street, DT, race.slope, race.side);
   S.collideWalls(me, walls);
   const all = [...rivals, { s: race.s, v: me.vx, lat: lateral(route, me) }];
   for (const a of rivals) {
@@ -331,8 +332,11 @@ function drawHud() {
 }
 
 // If the race still runs slowly for seconds on end, soften the picture a little, twice at most.
-let slow = 0, softened = 0;
+// The computer may just have been busy, so it gets another try while the car stands still, once a minute at most.
+let slow = 0, still = 0, retry = 60;
 function keepSmooth(dt) {
+  still = race.time > 1 && abs(race.me.vx) < 0.5 ? still + dt : 0; retry -= dt;
+  if (still > 2 && retry < 0 && (level > best || softened)) { retry = 60; slow = 0; chooseQuality(); last = performance.now(); }
   slow = S.lerp(slow, dt, 0.01);
   if (race.time < 1 || slow < 1 / 35 || softened === 2) return;
   slow = 0; softened++;
@@ -369,7 +373,7 @@ function frame(now) {
   const dt = min(0.1, (now - last) / 1000); last = now;
   race.me.hit = 0;
   // Whole steps per frame: leftover time would make the car judder against the road.
-  const [sx, sz] = slopeOf(town.height, race.me.x, race.me.z); race.slope = sx * sin(race.me.yaw) + sz * cos(race.me.yaw);
+  const [sx, sz] = slopeOf(town.height, race.me.x, race.me.z); race.slope = sx * sin(race.me.yaw) + sz * cos(race.me.yaw); race.side = sx * cos(race.me.yaw) - sz * sin(race.me.yaw);
   for (const a of race.rivals) { const [ax, az] = slopeOf(town.height, a.x, a.z); a.slope = ax * sin(a.yaw) + az * cos(a.yaw); }
   const steps = max(1, ceil(dt / DT - 0.01));
   for (let i = 0; i < steps; i++) tick(dt / steps);
@@ -444,7 +448,7 @@ async function play(getPlace) {
     town = { route, routePath, ...await buildWorld(land) };
     town.stream = createStream(split(map, -KNOWN, -KNOWN, 2 * KNOWN), {
       ask: askRegion(here.latitude, here.longitude), build: s => buildSection(s, town, route), drop: s => dropSection(s, town),
-      ready: s => land.ready((s.i + 0.5) * SECTION, (s.j + 0.5) * SECTION, SECTION / 2 + 20) });
+      ready: s => land.ready((s.i + 0.5) * SECTION, (s.j + 0.5) * SECTION, SECTION / 2 + REACH) });
     cars = await Promise.all(COLORS.map(makeCar));
     scene.add(town.world, ...cars.map(c => c.root));
     say('Matching the picture to your graphics card…');

@@ -5,7 +5,7 @@ import { toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import * as S from './sim.js';
 import { SECTION, clipArea } from './stream.js';
-import { CELL, shapeGround, slopeOf } from './land.js';
+import { CELL, cutToGround, shapeGround, SKIRT, slopeOf } from './land.js';
 import treesGlb from './assets/trees.glb';
 import parked1 from './assets/parked-car.glb';
 import parked2 from './assets/parked-car_hatchback.glb';
@@ -58,9 +58,8 @@ const dir = (a, b) => { const x = b[0] - a[0], z = b[1] - a[1], l = hypot(x, z);
 
 // Collects triangles in plain arrays; one instance becomes one mesh.
 class Soup {
-  p = []; uv = []; c = []; idx = []; lift = 0;
-  constructor(height) { this.height = height; } // given for things that lie on the ground: they follow it
-  vert(x, y, z, u, v, col) { this.p.push(x, y + (this.height ? this.height(x, z) : this.lift), z); this.uv.push(u, v); if (col) this.c.push(col.r, col.g, col.b); return this.p.length / 3 - 1; }
+  p = []; uv = []; c = []; n = []; idx = []; lift = 0;
+  vert(x, y, z, u, v, col) { this.p.push(x, y + this.lift, z); this.uv.push(u, v); if (col) this.c.push(col.r, col.g, col.b); return this.p.length / 3 - 1; }
   tri(a, b, c) { this.idx.push(a, b, c); }
   quad(a, b, c, d) { this.idx.push(a, b, c, a, c, d); }
   mesh(mat, order) {
@@ -69,11 +68,7 @@ class Soup {
     g.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2));
     if (this.c.length) g.setAttribute('color', new THREE.Float32BufferAttribute(this.c, 3));
     g.setIndex(this.idx);
-    if (this.height) {
-      const normals = [];
-      for (let i = 0; i < this.p.length; i += 3) { const [sx, sz] = slopeOf(this.height, this.p[i], this.p[i + 2]), l = hypot(sx, 1, sz); normals.push(-sx / l, 1 / l, -sz / l); }
-      g.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-    } else g.computeVertexNormals();
+    if (this.n.length) g.setAttribute('normal', new THREE.Float32BufferAttribute(this.n, 3)); else g.computeVertexNormals();
     const m = new THREE.Mesh(g, mat);
     m.receiveShadow = true;
     if (order !== undefined) m.renderOrder = order;
@@ -82,7 +77,6 @@ class Soup {
   // Flat strip along a line, `shift` metres to its side. Flat things use world metres as texture coordinates.
   ribbon(pts, w, { shift = 0, colorAt } = {}) {
     let last;
-    if (this.height && !colorAt) pts = fine(pts);
     pts.forEach(([x, z], i) => {
       const a = pts[max(0, i - 1)], b = pts[min(pts.length - 1, i + 1)];
       const d1 = dir(a, pts[i]) ?? dir(pts[i], b), d2 = dir(pts[i], b) ?? d1;
@@ -94,10 +88,6 @@ class Soup {
       if (last) { this.tri(last[0], v[0], last[1]); this.tri(last[1], v[0], v[1]); }
       last = v;
     });
-  }
-  disc(x, z, r) {
-    const o = this.vert(x, 0, z, x, z);
-    for (let i = 0; i <= 28; i++) { const a = i / 14 * PI, px = x + cos(a) * r, pz = z + sin(a) * r, v = this.vert(px, 0, pz, px, pz); if (i) this.tri(o, v, v - 1); }
   }
   polygon(pts, y, col) {
     const v = pts.map(([x, z]) => this.vert(x, y, z, x, z, col));
@@ -116,7 +106,36 @@ class Soup {
     });
   }
 }
-// Extra points along a line, so that a strip bends with the ground.
+// Things that lie on the ground. They are cut to follow it exactly, or the ground would show through on every bump.
+class Flat extends Soup {
+  corners = [];
+  constructor(height) { super(); this.height = height; }
+  vert(x, y, z, u, v, col) { return this.corners.push([x, z, u, v, ...col ? [col.r, col.g, col.b] : []]) - 1; }
+  tri(...abc) { this.face(abc.map(i => this.corners[i])); }
+  face(shape) {
+    if (this.isFlat(shape)) this.lay(shape);
+    else for (const cell of cutToGround(shape, 2)) if (this.isFlat(cell)) this.lay(cell); else cutToGround(cell).forEach(p => this.lay(p));
+  }
+  lay(piece) {
+    const first = this.p.length / 3;
+    piece.forEach(([x, z, u, v, ...col], i) => {
+      this.p.push(x, this.height(x, z), z); this.uv.push(u, v); this.c.push(...col); this.n.push(...normalOf(this.height, x, z));
+      if (i > 1) this.idx.push(first, first + i - 1, first + i);
+    });
+  }
+  // Is the ground under a shape close enough to a plane? The layers' depth offset hides 12 cm; this samples the sides and halfway in.
+  isFlat(shape) {
+    const [a, b, c] = [0, 1, 2].map(k => shape[floor(k * shape.length / 3)]), ha = this.height(a[0], a[1]), hb = this.height(b[0], b[1]) - ha, hc = this.height(c[0], c[1]) - ha;
+    const ux = b[0] - a[0], uz = b[1] - a[1], vx = c[0] - a[0], vz = c[1] - a[1], size = ux * vz - uz * vx, near = (x, z) => abs(ha + (hb * ((x - a[0]) * vz - (z - a[1]) * vx) + hc * (ux * (z - a[1]) - uz * (x - a[0]))) / size - this.height(x, z)) < 0.08;
+    if (abs(size) < 1e-6) return true;
+    const mx = shape.reduce((t, p) => t + p[0], 0) / shape.length, mz = shape.reduce((t, p) => t + p[1], 0) / shape.length;
+    return near(mx, mz) && shape.every((p, i) => { const q = shape[(i + 1) % shape.length]; return near(p[0], p[1]) && near((p[0] + q[0]) / 2, (p[1] + q[1]) / 2) && near((p[0] + mx) / 2, (p[1] + mz) / 2); });
+  }
+  ribbon(pts, w, o) { super.ribbon(o?.colorAt ? pts : fine(pts), w, o); }
+  disc(x, z, r) { this.face(Array.from({ length: 28 }, (_, i) => [x + cos(i / 14 * PI) * r, z - sin(i / 14 * PI) * r]).map(([a, b]) => [a, b, a, b])); }
+}
+const normalOf = (height, x, z) => { const [sx, sz] = slopeOf(height, x, z), l = hypot(sx, 1, sz); return [-sx / l, 1 / l, -sz / l]; };
+// Extra points along a line, 5 m apart.
 const fine = pts => pts.flatMap((p, i) => {
   if (!i) return [p];
   const a = pts[i - 1], n = Math.ceil(hypot(p[0] - a[0], p[1] - a[1]) / CELL) || 1;
@@ -314,10 +333,11 @@ function dispose(group) { // materials, and the shapes that instances copy, are 
 }
 
 const GO = new THREE.Color(0x1fd07a), STOP = new THREE.Color(0xff3b1f);
-// Cuts an area into pieces of about 16 m, so that it bends with the ground.
-function* quarter(pts, x, z, size) {
-  if (size < 20) { yield pts; return; }
-  for (const i of [0, 1]) for (const j of [0, 1]) { const part = clipArea(pts, x + i * size / 2, z + j * size / 2, size / 2); if (part) yield* quarter(part, x + i * size / 2, z + j * size / 2, size / 2); }
+// Cuts an area into 25 m squares, so that each is quick to lay on the ground.
+function* squares(pts, x, z, size) {
+  if (size === 25) { yield pts; return; }
+  const n = size === SECTION ? 5 : 2, part = size / n;
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) { const some = clipArea(pts, x + i * part, z + j * part, part); if (some) yield* squares(some, x + i * part, z + j * part, part); }
 }
 const SMALL = new Set(['guard', 'doors', 'slabs', 'rails', 'covers', 'paint']); // these, lamps and parked cars are only drawn nearby
 // Builds one section of the map a little at a time: every `yield` is a chance to go and draw a frame.
@@ -331,10 +351,10 @@ export function* buildSection(section, { world, land, grounds, roadGrid, walls }
   // Streets here and just outside, for keeping things off them. Walls here only; both also go into the shared grids that the cars use.
   const near = new S.SegmentGrid(), local = new S.SegmentGrid();
   const wall = (a, b, data) => { local.add(a, b, data); segments.push([walls, walls.add(a, b, data)]); };
-  for (const r of section.around) for (let i = 1; i < r.pts.length; i++) near.add(r.pts[i - 1], r.pts[i], { w: r.w, id: r.id });
-  const ground = yield* shapeGround(land, near, x0, z0, SECTION), { n, height } = ground;
-  const Flat = () => new Soup(height), earth = Flat();
-  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) earth.vert(x0 + i * CELL, 0, z0 + j * CELL, x0 + i * CELL, -z0 - j * CELL);
+  for (const r of section.around) for (let i = 1; i < r.pts.length; i++) near.add(r.pts[i - 1], r.pts[i], { w: r.w, tunnel: r.tunnel, id: r.id });
+  const ground = yield* shapeGround(land, near, x0, z0, SECTION), { height } = ground, n = SECTION / CELL + 1;
+  const earth = new Soup();
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { const x = x0 + i * CELL, z = z0 + j * CELL; earth.vert(x, height(x, z), z, x, -z); earth.n.push(...normalOf(height, x, z)); }
   for (let j = 0; j < n - 1; j++) for (let i = 0; i < n - 1; i++) { const k = j * n + i; earth.tri(k, k + n, k + 1); earth.tri(k + 1, k + n, k + n + 1); }
   yield;
   put(earth, urban > 0.8 ? 'town' : 'base', -10);
@@ -343,21 +363,21 @@ export function* buildSection(section, { world, land, grounds, roadGrid, walls }
   group.add(detail, trees, lightTrees); world.add(group);
   yield;
 
-  const green = Flat(), water = Flat();
-  for (const a of section.areas) { for (const pts of quarter(a.pts, x0, z0, SECTION)) (a.water ? water : green).polygon(pts, 0); yield; }
+  const green = new Flat(height), water = new Flat(height);
+  for (const a of section.areas) { for (const pts of squares(a.pts, x0, z0, SECTION)) { (a.water ? water : green).polygon(pts, 0); yield; } }
   put(green, 'green', -9); put(water, 'water', -8);
   yield;
 
-  const kerb = Flat(), pave = Flat(), gutter = Flat(), road = Flat(), edge = Flat(), inner = Flat(), paint = Flat(), tracks = Flat();
+  const kerb = new Flat(height), pave = new Flat(height), gutter = new Flat(height), road = new Flat(height), edge = new Flat(height), inner = new Flat(height), paint = new Flat(height), tracks = new Flat(height);
   for (const r of section.roads) {
     r.pts.forEach((p, i) => { path[i ? 'lineTo' : 'moveTo'](...p); if (i) segments.push([roadGrid, roadGrid.add(r.pts[i - 1], p, { w: r.w, name: r.name })]); });
     const strip = (soup, w) => { soup.ribbon(r.pts, w); soup.disc(...r.pts[0], w / 2); soup.disc(...r.pts.at(-1), w / 2); };
     const big = /motorway|trunk/.test(r.type);
-    if (urban > 0.12 && !big) { strip(pave, r.w + 4); strip(kerb, r.w + 0.36); } // no pavement in open country
-    strip(gutter, r.w + 0.06); strip(road, r.w - 0.3);
+    if (r.town && !big) { strip(pave, r.w + 4); yield; strip(kerb, r.w + 0.36); yield; } // no pavement in open country
+    strip(gutter, r.w + 0.06); yield; strip(road, r.w - 0.3); yield;
     // A white edge line is a road painted white with a slightly narrower road on top, which keeps junctions clean.
-    if (/motorway|trunk|primary|secondary/.test(r.type)) strip(edge, r.w - 0.7);
-    strip(inner, r.w - 0.95);
+    if (/motorway|trunk|primary|secondary/.test(r.type)) { strip(edge, r.w - 0.7); yield; }
+    strip(inner, r.w - 0.95); yield;
     if (r.type !== 'service') for (const lane of [-r.w / 4, r.w / 4]) for (const wheel of [-0.78, 0.78]) tracks.ribbon(r.pts, 0.5, { shift: lane + wheel });
     yield;
   }
@@ -381,7 +401,7 @@ export function* buildSection(section, { world, land, grounds, roadGrid, walls }
   put(edge, 'edge', -5.7); put(inner, 'inner', -5.6); put(paint, 'paint', -5.5); put(tracks, 'tracks', -5.4); yield;
 
   // Racing line: green to accelerate, red where you should already be braking.
-  const line = Flat(), inHere = ([x, z]) => x >= x0 && x < x0 + SECTION && z >= z0 && z < z0 + SECTION;
+  const line = new Flat(height), inHere = ([x, z]) => x >= x0 && x < x0 + SECTION && z >= z0 && z < z0 + SECTION;
   for (let i = 1, from = null; i < route.pts.length; i++) {
     if (inHere(route.pts[i])) from ??= i - 1;
     if (from !== null && (!inHere(route.pts[i]) || i === route.pts.length - 1)) {
@@ -423,7 +443,7 @@ function* addBuildings({ buildings }, put, near, wall, height) {
   for (const flatOne of buildings) {
     yield;
     // On a slope a house starts at its lowest corner and keeps its height above the highest one.
-    const levels = flatOne.pts.map(p => height(...p)), low = min(...levels) - 0.2, b = { ...flatOne, h: flatOne.h + max(...levels) - low }, foot = b.passage ? min(b.h - 3, b.h - flatOne.h + 5.5) : 0;
+    const levels = fine([...flatOne.pts, flatOne.pts[0]]).map(p => height(...p)), low = min(...levels) - 0.2, b = { ...flatOne, h: flatOne.h + max(...levels) - low }, foot = b.passage ? min(b.h - 3, b.h - flatOne.h + 5.5) : 0;
     const open = (x, z, margin) => b.passage?.some(s => S.distToSegment(x, z, s) < s.w / 2 + margin);
     for (const soup of [...Object.values(sides), tiled, slated, flat, trim, slabs, rails, doors]) soup.lift = low;
     const n = b.pts.length, pick = k => floor(abs(sin(b.seed * 913 + k) * 4375.5) % 1 * 1000);
@@ -529,6 +549,7 @@ function partsOf(model) {
 
 function* addTrees({ i, j, trees, roads, buildings, areas }, add, addLight, addBushes, near, local, wall, urban, height) {
   const spots = [...trees], free = (x, z) => {
+    if (max(abs(x - (i + 0.5) * SECTION), abs(z - (j + 0.5) * SECTION)) > SECTION / 2 + SKIRT - 5) return false; // the neighbour's ground
     for (const s of near.near(x, z, 14)) if (S.distToSegment(x, z, s) < s.w / 2 + 1) return false;
     if (areas.some(a => a.water && S.inside(a.pts, x, z))) return false;
     for (const _ of local.near(x, z, 3)) return false;
@@ -572,7 +593,7 @@ function* place(add, parts, spots, far) {
 }
 
 function* addStreetFurniture({ roads }, add, put, route, near, local, wall, urban, height) {
-  const parked = [], lamps = [], covers = new Soup(height);
+  const parked = [], lamps = [], covers = new Flat(height);
   const paints = ['#d9dbdc', '#1a1c1f', '#7d8287', '#8e1f1c', '#23395c', '#b9b4a6', '#f1f1ee', '#3c4a3f'].map(c => new THREE.Color(c));
   // Free of walls, and clear of the line the rivals drive.
   const open = ([x, z], r) => { for (const _ of local.near(x, z, r)) return false; return !route.some(p => hypot(p[0] - x, p[1] - z) < 3 + r * 0.5); };

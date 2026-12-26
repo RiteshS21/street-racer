@@ -187,23 +187,24 @@ export function clearRoute(buildings, route) {
   for (let i = 1; i < route.pts.length; i++) grid.add(route.pts[i - 1], route.pts[i]);
   return clearLines(buildings, grid, 4);
 }
-// Street widths are guesses from the type of street, so narrow a street that real houses stand close to.
+// Street widths are guesses from the type of street, so narrow a street that real houses stand close to. `town` marks streets lined with houses.
 export function fitRoads(roads, buildings) {
   const walls = new SegmentGrid();
   for (const b of buildings) b.pts.forEach((p, i) => walls.add(p, b.pts[(i + 1) % b.pts.length]));
   return roads.map(r => {
     if (r.tunnel) return r;
-    const room = [];
+    const room = []; let lined = 0;
     for (let i = 1; i < r.pts.length; i++) {
       const [ax, az] = r.pts[i - 1], [bx, bz] = r.pts[i], n = Math.ceil(hypot(bx - ax, bz - az) / 5);
       for (let k = 0; k < n; k++) {
         const x = lerp(ax, bx, k / n), z = lerp(az, bz, k / n); let d = r.w / 2 + 0.5;
         for (const s of walls.near(x, z, d)) d = min(d, distToSegment(x, z, s));
         room.push(d);
+        for (const s of walls.near(x, z, 20)) if (distToSegment(x, z, s) < 20) { lined++; break; }
       }
     }
     room.sort((a, b) => a - b); // a few houses that stick out further are removed instead
-    return { ...r, w: clamp(2 * (room[room.length * 0.1 | 0] ?? r.w) - 1, min(r.w, 5.5), r.w) };
+    return { ...r, town: lined > room.length * 0.3, w: clamp(2 * (room[room.length * 0.1 | 0] ?? r.w) - 1, min(r.w, 5.5), r.w) };
   });
 }
 // The buildings whose walls stay clear of every line in the grid: `margin` metres from the line, or from the edge of a street with a width.
@@ -277,9 +278,9 @@ export function followStreet(c, route, s) {
   return c.vx < 4 || abs(off) > 0.6 ? 0 : clamp(off * 4, -0.5, 0.5);
 }
 
-// slope: how steeply the ground rises ahead of the car, 0.1 is 10%.
+// slope, side: how steeply the ground rises ahead of the car and to its left, 0.1 is 10%.
 // input: { gas 0..1, brake 0..1, steer -1..1 (left positive), handbrake bool }
-export function stepCar(c, input, onRoad, dt, slope = 0) {
+export function stepCar(c, input, onRoad, dt, slope = 0, side = 0) {
   const v = hypot(c.vx, c.vy), mu = onRoad ? GRIP : GRIP * 0.65;
   // Steering lock shrinks with speed to roughly what the front tyres can use.
   const lock = min(0.6, atan(L * mu * G / max(v * v, 1)) + 0.02), goal = input.steer * lock;
@@ -310,8 +311,9 @@ c.held = abs(c.steer) > 0.9 * lock ? (c.held ?? 0) + dt : 0;
 
   c.ax = (fxf * cos(c.steer) - fyf * dir * sin(c.steer) + fxr - DRAG * c.vx * abs(c.vx) - roll) / M;
   c.ay = (fyf * cos(c.steer) + fyr) / M;
-  const parked = v < 0.6 && !input.gas && !input.brake; // the handbrake of a car left standing
-  c.vx += (c.ax + c.r * c.vy - (parked ? 0 : G * clamp(slope, -0.5, 0.5))) * dt;
+  const steep = hypot(slope, side), bank = !onRoad && steep > 0.6; // too steep to hold on to: the car slides down
+  const parked = v < 0.6 && !input.gas && !input.brake && !bank; // the handbrake of a car left standing
+  c.vx += (c.ax + c.r * c.vy - (parked ? 0 : G * slope / hypot(1, slope))) * dt;
   c.vy += (c.ay - c.r * c.vx) * dt;
   c.r += (A * fyf * cos(c.steer) - B * fyr) / IZ * dt;
   // Stability control: steer the rotation towards what the wheels ask for and the tyres can hold. Off while drifting.
@@ -326,9 +328,11 @@ c.held = abs(c.steer) > 0.9 * lock ? (c.held ?? 0) + dt : 0;
   if (v < 0.3 && !input.gas && !input.brake) c.vx *= 0.9;
   c.slip = v > 4 ? max(abs(ar), abs(af) - 0.05, input.handbrake ? 0.3 : 0) : 0;
 
+  c.slide = bank ? min(12, (c.slide ?? 0) + G * (steep - 0.5) * dt) : max(0, (c.slide ?? 0) - 15 * dt);
+  const down = c.slide * dt / (steep || 1), dx = -slope * down, dy = -side * down;
   c.yaw += c.r * dt;
-  c.x += (sin(c.yaw) * c.vx + cos(c.yaw) * c.vy) * dt;
-  c.z += (cos(c.yaw) * c.vx - sin(c.yaw) * c.vy) * dt;
+  c.x += sin(c.yaw) * (c.vx * dt + dx) + cos(c.yaw) * (c.vy * dt + dy);
+  c.z += cos(c.yaw) * (c.vx * dt + dx) - sin(c.yaw) * (c.vy * dt + dy);
 }
 
 // Pushes the car out along (nx,nz) and applies the impulse at offset `o` ahead of the centre.

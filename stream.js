@@ -1,10 +1,11 @@
 // The endless map: cuts map data into square sections, and builds and removes them around the car as it drives.
 import { cutToTile } from './overture.js';
+import { SKIRT } from './land.js';
 import * as S from './sim.js';
 
 export const SECTION = 250, REGION = 1000; // metres; map data is fetched one region at a time
 const BUILD = 600, REMOVE = 800, FETCH = 1300, FORGET = 3000; // distances from the car
-const RIM = 20; // sections also know the streets this far outside, to keep trees and cars off them
+const RIM = SKIRT + 42; // sections also know the streets this far outside, to shape the ground and keep trees and cars off them
 const { floor, hypot, max, min, abs } = Math;
 
 const cutToSquare = (pts, x, z, size) => cutToTile(pts.map(p => ({ x: p[0] - x, y: p[1] - z })), size).map(piece => piece.map(p => [p.x + x, p.y + z]));
@@ -37,12 +38,12 @@ export function split(map, x0, z0, size) {
     for (let i = index(a - rim); i <= index(c + rim); i++) for (let j = index(b - rim); j <= index(d + rim); j++) if (at.has(i + ',' + j)) yield at.get(i + ',' + j);
   };
   const grid = new S.SegmentGrid(), tunnels = new S.SegmentGrid();
-  S.fitRoads(map.roads, map.buildings).forEach(({ pts, w, type, name, tunnel }, id) => {
+  S.fitRoads(map.roads, map.buildings).forEach(({ pts, w, type, name, tunnel, town }, id) => {
     for (let i = 1; i < pts.length; i++) (tunnel ? tunnels : grid).add(pts[i - 1], pts[i], { w });
     for (const s of touching(pts, RIM)) {
       const x = s.i * SECTION, z = s.j * SECTION;
-      for (const piece of cutToSquare(pts, x, z, SECTION)) if (piece.length > 1) s.roads.push({ pts: piece, w, type, name, id });
-      for (const piece of cutToSquare(pts, x - RIM, z - RIM, SECTION + 2 * RIM)) if (piece.length > 1) s.around.push({ pts: piece, w, id });
+      for (const piece of cutToSquare(pts, x, z, SECTION)) if (piece.length > 1) s.roads.push({ pts: piece, w, type, name, town, id });
+      for (const piece of cutToSquare(pts, x - RIM, z - RIM, SECTION + 2 * RIM)) if (piece.length > 1) s.around.push({ pts: piece, w, tunnel, id });
     }
   });
   for (const a of map.areas) for (const s of touching(a.pts, 0)) {

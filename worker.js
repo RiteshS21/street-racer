@@ -7,7 +7,7 @@ onmessage = async ({ data: { id, lat, lon, x, z } }) => {
   try {
     const [la, lo] = S.unproject(x + REGION / 2, z + REGION / 2, lat, lon);
     // 40 m extra covers the streets just outside, and the slight stretch of the map far from the start.
-    const map = S.parseMap(await fetchTown(la, lo, REGION / 2 + 40, AbortSignal.timeout(30000)), lat, lon);
+    const map = S.parseMap(await fetchTown(la, lo, REGION / 2 + 60, AbortSignal.timeout(30000)), lat, lon);
     postMessage({ id, sections: split(map, x, z, REGION) });
   } catch (e) { postMessage({ id, error: String(e.message ?? e) }); }
 };

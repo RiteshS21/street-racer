@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fetchTown, readRoads } from './overture.js';
 import * as S from './sim.js';
-import { createLand, shapeGround, slopeOf } from './land.js';
+import { createLand, cutToGround, shapeGround, slopeOf } from './land.js';
 import { clipArea, createStream, split, REGION, SECTION } from './stream.js';
 
 const DT = 1 / 120, idle = { gas: 0, brake: 0, steer: 0, handbrake: false };
@@ -111,10 +111,17 @@ for (const v of [14, 22, 32]) { // holding a turn settles near the grip limit wi
   const here = make(0, 0), next = make(250, 0);
   assert(Math.abs(here(128, 100) - here(122, 100)) < 0.08, 'street is level across'); assert(Math.abs(here(50, 100) - land.raw(50, 100)) < 0.01, 'open ground is untouched');
   for (let z = 0; z <= 250; z += 5) assert(Math.abs(here(250, z) - next(250, z)) < 1e-3, `step between sections at ${z}`);
+  { // A wide street over rough ground: every piece lies on one ground triangle, and together they are as large as the street.
+    const area = s => Math.abs(s.reduce((t, p, i) => { const q = s[(i + 1) % s.length]; return t + p[0] * q[1] - q[0] * p[1]; }, 0)) / 2;
+    const rough = { raw: (x, z) => 9 * Math.sin(x / 9) * Math.cos(z / 7) }, g = shapeGround(rough, new S.SegmentGrid(), 0, 0, 250); let done; while (!(done = g.next()).done); const { height } = done.value;
+    const shape = [[103, 41], [160, 90], [151, 100], [94, 51]], pieces = cutToGround(shape); assert(Math.abs(pieces.reduce((t, p) => t + area(p), 0) - area(shape)) < 1e-6);
+    for (const p of pieces) { const mid = k => p.reduce((t, q) => t + (k === 2 ? height(q[0], q[1]) : q[k]), 0) / p.length; assert(Math.abs(mid(2) - height(mid(0), mid(1))) < 1e-3, 'road leaves the ground'); }
+  }
   const broken = createLand(45, 7, async () => { throw new Error('test'); }), warn = console.warn; console.warn = () => {}; await broken.fetch(0, 0, 10); console.warn = warn;
   assert(!broken.ready(0, 0, 10)); broken.goFlat(); assert(broken.ready(0, 0, 10) && broken.raw(5, 5) === 0);
   const go = (slope, input, secs) => { const c = S.newCar(0, 0, 0); for (let i = 0; i < secs * 120; i++) S.stepCar(c, { ...idle, ...input }, true, DT, slope); return c.vx; };
   assert(go(0.3, { gas: 1 }, 3) < go(0, { gas: 1 }, 3) - 5 && go(0.3, { gas: 1 }, 3) > 5, 'climbs, but slower'); assert(Math.abs(go(0.3, {}, 3)) < 0.1, 'stays parked on a hill'); assert(go(0.5, { gas: 1 }, 4) > 3, 'gets up the steepest street');
+  const left = (side, road) => { const c = S.newCar(0, 0, 0); for (let i = 0; i < 240; i++) S.stepCar(c, idle, road, DT, 0, side); return c.x; }; assert(left(1.2, false) < -3 && Math.abs(left(0.3, false)) < 1e-9 && Math.abs(left(1.2, true)) < 1e-9, 'slides off a bank, but not off a street');
 }
 { // Driving 6 km in a straight line: there is always map under the car, old sections go, and a failed download is tried again.
   const empty = { roads: [], areas: [], trees: [], buildings: [] }, live = new Set(); let calls = 0, clock = 0;

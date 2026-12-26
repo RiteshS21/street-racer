@@ -4,6 +4,8 @@ import * as S from './sim.js';
 const ZOOM = 12, PX = 256, WORLD = 2 ** ZOOM * PX, STORE = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/';
 export const CELL = 5; // metres between the points of a section's ground
 const { floor, hypot, max, min, abs, PI } = Math;
+// Hills are lower than in reality: the coarse data knows no walls, cuttings or bridges, which keep real streets on a steep slope level.
+const RISE = 0.7;
 const smooth = t => t * t * (3 - 2 * t);
 
 async function download(x, y) {
@@ -29,7 +31,7 @@ export function createLand(lat, lon, load = download) {
     const [u, v] = pixel(x, z), i = floor(u), j = floor(v), w = t => [(1 - t) ** 3 / 6, (3 * t ** 3 - 6 * t * t + 4) / 6, (-3 * t ** 3 + 3 * t * t + 3 * t + 1) / 6, t ** 3 / 6], a = w(u - i), b = w(v - j);
     let h = 0;
     for (let n = 0; n < 4; n++) for (let m = 0; m < 4; m++) h += a[m] * b[n] * at(i + m - 1, j + n - 1);
-    return h;
+    return h * RISE;
   };
   const around = (x, z, reach) => {
     const [a, b] = pixel(x - reach, z - reach), [c, d] = pixel(x + reach, z + reach), keys = [];
@@ -52,23 +54,62 @@ export function createLand(lat, lon, load = download) {
   return land;
 }
 
-// The ground of one square section, `size` metres wide, as a grid of heights. streets is a SegmentGrid that also knows the streets just outside.
+// Cuts a convex shape, a list of [x, z, ...anything], along the edges of the ground's triangles, so that it can lie exactly on them.
+export function cutToGround(shape, directions = 3) {
+  let pieces = [shape];
+  for (const line of [p => p[0] / CELL, p => p[1] / CELL, p => (p[0] + p[1]) / CELL].slice(0, directions)) {
+    const out = [];
+    for (let rest of pieces) {
+      const at = rest.map(line), last = Math.ceil(max(...at) - 1e-6);
+      for (let k = floor(min(...at) + 1e-6) + 1; k < last; k++) {
+        const low = [], high = [];
+        rest.forEach((p, i) => {
+          const q = rest[(i + 1) % rest.length], a = line(p) - k, b = line(q) - k;
+          if (a <= 0) low.push(p); if (a >= 0) high.push(p);
+          if (a * b < 0) { const m = p.map((v, n) => v + (q[n] - v) * a / (a - b)); low.push(m); high.push(m); }
+        });
+        if (low.length > 2) out.push(low);
+        rest = high;
+      }
+      if (rest.length > 2) out.push(rest);
+    }
+    pieces = out;
+  }
+  return pieces;
+}
+
+// The ground of one square section, `size` metres wide, as a grid of heights. It reaches a little further than the section, for streets that
+// stick out. streets is a SegmentGrid that also knows the streets outside.
+export const SKIRT = 15;
+const SMOOTHING = 2, NEAR = 26; // passes; metres from a street where the ground starts to level out
+// How much land around a section its shape depends on.
+export const REACH = SKIRT + SMOOTHING * CELL + NEAR;
 export function* shapeGround(land, streets, x0, z0, size) {
-  const n = size / CELL + 1, heights = new Float32Array(n * n);
+  const extra = SKIRT + SMOOTHING * CELL; x0 -= extra; z0 -= extra; size += 2 * extra;
+  const n = size / CELL + 1; let heights = new Float32Array(n * n);
   for (let j = 0; j < n; j++) {
     for (let i = 0; i < n; i++) {
       const x = x0 + i * CELL, z = z0 + j * CELL; let sum = 0, weight = 0, pull = 0;
       const seen = new Set();
-      for (const s of streets.near(x, z, 18)) {
+      for (const s of streets.near(x, z, NEAR)) {
         if (seen.has(s)) continue; seen.add(s);
         // The ground beside a street takes the height of the middle of the street, so the street does not lean over.
         const dx = s.bx - s.ax, dz = s.bz - s.az, t = S.clamp(((x - s.ax) * dx + (z - s.az) * dz) / (dx * dx + dz * dz || 1), 0, 1), px = s.ax + dx * t, pz = s.az + dz * t;
-        const d = hypot(x - px, z - pz), near = smooth(S.clamp((18 - d) / 10, 0, 1)), w = near / (d * d + 2) ** 2;
+        const d = hypot(x - px, z - pz), near = smooth(S.clamp((NEAR - d) / 10, 0, 1));
+        if (!near) continue;
+        // The street you are on decides, so that a neighbour higher up the slope tilts it little. A tunnel gives way to real streets.
+        const edge = max(0, d - (s.w ?? 0) / 2), w = near / ((edge * edge + 0.3) ** 2 * (d * d + 2)) * (s.tunnel ? 0.02 : 1);
         sum += w * land.raw(px, pz); weight += w; pull = max(pull, near);
       }
       const h = pull < 1 ? land.raw(x, z) : 0;
       heights[j * n + i] = weight ? S.lerp(h, sum / weight, pull) : h;
     }
+    yield;
+  }
+  // Streets side by side at different heights would leave a saw edge between them. Each pass spoils one more row at the rim, which nobody uses.
+  for (let pass = 0; pass < SMOOTHING; pass++) for (const step of [1, n]) {
+    const from = heights; heights = from.slice();
+    for (let k = step; k < n * n - step; k++) heights[k] = (from[k - step] + 2 * from[k] + from[k + step]) / 4;
     yield;
   }
   // The height exactly on the triangles that are drawn. Points outside take the slope of the nearest edge.
@@ -77,6 +118,6 @@ export function* shapeGround(land, streets, x0, z0, size) {
     const h00 = heights[k], h10 = heights[k + 1], h01 = heights[k + n], h11 = heights[k + n + 1];
     return a + b < 1 ? h00 + (h10 - h00) * a + (h01 - h00) * b : h11 + (h01 - h11) * (1 - a) + (h10 - h11) * (1 - b);
   };
-  return { n, heights, height };
+  return { height };
 }
 export const slopeOf = (height, x, z, d = 2.5) => [(height(x + d, z) - height(x - d, z)) / (2 * d), (height(x, z + d) - height(x, z - d)) / (2 * d)];
