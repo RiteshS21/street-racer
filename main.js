@@ -13,7 +13,10 @@ const MONACO = { latitude: 43.7347, longitude: 7.4213, accuracy: 0 };
 const OVERPASS = 'https://overpass.private.coffee/api/interpreter';
 
 /* ---------- renderer, sky, sun ---------- */
-const renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: true });
+const flags = new URLSearchParams(location.search);
+// ?display: test for browsers that draw the picture but fail to show it. Keeps each frame and stops the canvas getting its own screen layer.
+const renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: true, preserveDrawingBuffer: flags.has('display') });
+if (flags.has('display')) $('view').style.filter = 'brightness(1.001)';
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 0.6;
 renderer.shadowMap.enabled = true;
@@ -328,7 +331,7 @@ function frame(now) {
   cars[0].tilt.rotation.x = S.lerp(cars[0].tilt.rotation.x, -me.ax * 0.0025, min(1, dt * 8));
   race.rivals.forEach((a, i) => placeCar(cars[i + 1], a, a.v, 0, dt));
   moveCamera(dt); drawHud(); sound(me, race.gas ?? 0);
-  draw(); checkPicture(now);
+  draw(); checkPicture(now); globalThis.game?.record(now);
 }
 
 /* ---------- start screen ---------- */
@@ -402,9 +405,16 @@ async function play(getPlace) {
   }
 }
 // For finding faults on someone else's computer: add ?debug to the address, then read `game` in the browser console.
-if (new URLSearchParams(location.search).has('debug')) {
-  globalThis.game = { renderer, scene, camera, sky, sun, isBlack, setQuality, plainPicture, lost: 0, get race() { return race; }, get town() { return town; }, get cars() { return cars; }, get level() { return level; } };
+if (flags.has('debug')) {
+  globalThis.game = { renderer, scene, camera, sky, sun, isBlack, setQuality, plainPicture, lost: 0, log: [], record, get race() { return race; }, get town() { return town; }, get cars() { return cars; }, get level() { return level; } };
   $('view').addEventListener('webglcontextlost', () => { game.lost++; });
+}
+function record(now) { // average brightness of the drawn picture (0-255), twice a second, for the last ten minutes
+  if (now < (game.next ?? 0)) return;
+  game.next = now + 500;
+  const gl = renderer.getContext(), w = gl.drawingBufferWidth, row = new Uint8Array(w * 4); let sum = 0;
+  for (const y of [0.2, 0.4, 0.6, 0.8]) { gl.readPixels(0, floor(gl.drawingBufferHeight * y), w, 1, gl.RGBA, gl.UNSIGNED_BYTE, row); for (let i = 0; i < row.length; i += 4) sum += max(row[i], row[i + 1], row[i + 2]); }
+  game.log.push(Math.round(sum / w / 4)); if (game.log.length > 1200) game.log.shift();
 }
 $('go').addEventListener('click', () => play(locate));
 $('demo').addEventListener('click', () => play(async () => MONACO));
