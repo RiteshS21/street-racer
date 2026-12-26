@@ -380,7 +380,7 @@ export function* buildSection(section, { world, land, grounds, roadGrid, walls }
 
   const kerb = new Flat(height), pave = new Flat(height), gutter = new Flat(height), road = new Flat(height), edge = new Flat(height), inner = new Flat(height), paint = new Flat(height), tracks = new Flat(height);
   for (const r of section.roads) {
-    r.pts.forEach((p, i) => { path[i ? 'lineTo' : 'moveTo'](...p); if (i) segments.push([roadGrid, roadGrid.add(r.pts[i - 1], p, { w: r.w, name: r.name })]); });
+    r.pts.forEach((p, i) => { path[i ? 'lineTo' : 'moveTo'](...p); if (i) segments.push([roadGrid, roadGrid.add(r.pts[i - 1], p, { w: r.w, name: r.name, type: r.type, oneway: r.oneway })]); });
     const strip = (soup, w) => { soup.ribbon(r.pts, w); soup.disc(...r.pts[0], w / 2); soup.disc(...r.pts.at(-1), w / 2); };
     const big = /motorway|trunk/.test(r.type);
     if (r.town && !big) { strip(pave, r.w + 4); yield; strip(kerb, r.w + 0.36); yield; } // no pavement in open country

@@ -1,11 +1,14 @@
 import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
-import carGlb from './assets/car.glb';
-import { buildWorld, buildSection, dropSection, loadModel } from './world.js';
+import { buildWorld, buildSection, dropSection } from './world.js';
+import { makeView, makeFleet } from './models.js';
+import { VEHICLES, vehicle } from './vehicles.js';
+import { busyness, createTraffic, drivesLeft, fetchFlow } from './traffic.js';
 import { createStream, split, REGION, RIM, SECTION } from './stream.js';
 import { fetchTown } from './overture.js';
 import { createLand, REACH, slopeOf } from './land.js';
 import * as S from './sim.js';
+import * as PICTURES from './pictures.js';
 
 const { hypot, sin, cos, min, max, abs, PI, floor, ceil } = Math;
 const $ = id => document.getElementById(id);
@@ -124,26 +127,14 @@ function checkPicture(now) {
 }
 
 /* ---------- cars ---------- */
-let carModel;
-async function makeCar(color) {
-  carModel ??= await loadModel(carGlb);
-  const model = carModel.clone();
-  model.getObjectByName('body').material = new THREE.MeshPhysicalMaterial({ color, metalness: 0.5, roughness: 0.4, clearcoat: 1, clearcoatRoughness: 0.03, side: THREE.DoubleSide });
-  model.getObjectByName('glass').material = new THREE.MeshPhysicalMaterial({ color: 0x0b0f12, metalness: 0.2, roughness: 0.02, transparent: true, opacity: 0.78 });
-  model.traverse(o => { o.castShadow = /^(body|tire|glass)/.test(o.name); }); // the rest is hidden inside that outline
-  const tilt = new THREE.Group(), root = new THREE.Group();
-  tilt.add(model); root.add(tilt);
-  const wheels = ['fl', 'fr', 'rl', 'rr'].map(n => { const w = model.getObjectByName('wheel_' + n); w.rotation.order = 'YXZ'; return w; });
-  return { root, tilt, wheels, spin: 0, up: new THREE.Vector3(0, 1, 0) };
-}
 const UP = new THREE.Vector3(0, 1, 0), spin = new THREE.Quaternion();
 function placeCar(view, c, v, steer, dt) {
   const [sx, sz] = slopeOf(town.height, c.x, c.z);
   view.up.lerp(look.set(-sx, 1, -sz).normalize(), dt ? min(1, dt * 12) : 1).normalize(); // rounds off the edges between ground triangles
   view.root.position.set(c.x, town.height(c.x, c.z) + 0.02, c.z);
   view.root.quaternion.setFromUnitVectors(UP, view.up).multiply(spin.setFromAxisAngle(UP, c.yaw));
-  view.spin += v * dt / 0.384;
-  view.wheels.forEach((w, i) => w.rotation.set(view.spin, i < 2 ? steer : 0, 0));
+  view.spin += v * dt;
+  for (const w of view.wheels) w.turn.rotation.set(view.spin / w.radius, w.front ? steer : 0, 0);
 }
 
 /* ---------- sound ---------- */
@@ -165,15 +156,15 @@ function startAudio() {
   };
   audio = { ctx, master, low, engine, osc, skid: noise(1100, 6), wind: noise(500, 0.5), thud: noise(90, 1) };
 }
-const GEARS = [18, 29, 41, 54, 68, 84, 105]; // top speed of each gear, m/s
-function drivetrain(v) {
-  const g = GEARS.findIndex(top => v < top * 0.96);
-  return { gear: g + 1, rpm: 1000 + 7600 * v / GEARS[g < 0 ? 6 : g] };
+function drivetrain(v, { gears, top, rpm: [idle, most] }) {
+  const reach = g => top * 1.08 * ((g + 1.5) / (gears + 0.5)) ** 1.1; // top speed of each gear
+  let g = 0; while (g < gears - 1 && v > reach(g) * 0.96) g++;
+  return { gear: g + 1, rpm: idle + (most - idle) * min(1, v / reach(g)) };
 }
 function sound(c, gas) {
   if (!audio) return;
-  const t = audio.ctx.currentTime, v = abs(c.vx), { rpm } = drivetrain(v), set = (p, x, k = 0.04) => p.setTargetAtTime(x, t, k);
-  for (const [o, k] of audio.osc) set(o.frequency, rpm / 15 * k);
+  const t = audio.ctx.currentTime, v = abs(c.vx), { rpm } = drivetrain(v, c.spec), set = (p, x, k = 0.04) => p.setTargetAtTime(x, t, k);
+  for (const [o, k] of audio.osc) set(o.frequency, rpm * max(2, c.spec.cylinders) / 120 * k);
   set(audio.low.frequency, 350 + rpm * 0.12 + gas * 1500);
   set(audio.engine.gain, 0.1 + gas * 0.16);
   set(audio.skid.gain, S.clamp((c.slip - 0.13) * 2.5, 0, 0.5));
@@ -206,22 +197,26 @@ let race, town, cars;
 const COLORS = [0xb5121b, 0xf2b705, 0x1b4fa8, 0xe9ecef], NAMES = ['You', 'Yellow', 'Blue', 'White'];
 
 function startRace() {
-  const { route } = town, p = S.routeAt(route, 2, 1.7);
+  const { route, traffic } = town, side = traffic.left ? 1.7 : -1.7, spec = cars.spec, p = S.routeAt(route, 2, side); // starts on the side people drive on
   race = {
-    me: S.newCar(p.x, p.z, p.yaw), s: 2, off: false, time: -3.5, finish: null,
-    free: false, lostFor: 0, rivals: [0.8, 0.85, 0.9].map((skill, i) => S.newRival(23 - i * 7, i % 2 ? 1.7 : -1.7, skill)),
+    me: S.newCar(p.x, p.z, p.yaw, spec), s: 2, off: false, time: -3.5, finish: null,
+    free: false, lostFor: 0, rivals: [0.8, 0.85, 0.9].map((skill, i) => S.newRival(9 + spec.long / 2 + (2 - i) * (spec.long / 2 + 4.7), i % 2 ? side : -side, skill, spec)),
   };
   race.street = S.roadAt(town.roadGrid, p.x, p.z);
   for (const a of race.rivals) Object.assign(a, S.routeAt(route, a.s, a.lat));
+  traffic.clear(p.x, p.z, 60); traffic.fill(racer(race.me), 60);
   camPos.set(p.x - sin(p.yaw) * 7, 2.4, p.z - cos(p.yaw) * 7);
   camYaw = p.yaw;
-  $('result').hidden = $('restart').hidden = true;
+  $('result').hidden = $('restart').hidden = true; $('change').hidden = false; $('choose').append($('garage'));
   $('hud').hidden = false;
 }
+// The player as the traffic sees them: speed over the ground, as one number.
+const racer = c => c.v === undefined ? { x: c.x, z: c.z, yaw: c.yaw, v: c.vx, spec: c.spec } : c;
+function renew(p) { race.me = S.newCar(p.x, p.z, p.yaw, race.me.spec); town.traffic.clear(p.x, p.z, 12); }
 function putBack() {
   if (!race || race.time < 0 || (race.finish && !race.free)) return;
   const p = race.free ? nearestStreet() : S.routeAt(town.route, race.s);
-  race.me = S.newCar(p.x, p.z, p.yaw);
+  renew(p);
   race.off = false;
 }
 
@@ -238,7 +233,7 @@ function nearestStreet() {
 }
 
 function tick(DT) {
-  const { me, rivals } = race, { route, walls, roadGrid } = town;
+  const { me, rivals } = race, { route, walls, roadGrid, traffic } = town;
   race.time += DT;
   race.street = S.roadAt(roadGrid, me.x, me.z);
   if (race.time < 0) return;
@@ -249,7 +244,8 @@ function tick(DT) {
   if (!input.steer && !done && !race.off && !race.free) input.steer = S.followStreet(me, route, race.s);
   S.stepCar(me, input, !!race.street, DT, race.slope, race.side);
   S.collideWalls(me, walls);
-  const all = [...rivals, { s: race.s, v: me.vx, lat: lateral(route, me) }];
+  for (const t of traffic.all) if (abs(t.x - me.x) + abs(t.z - me.z) < 18) S.collideTraffic(me, t);
+  const all = [...rivals, { s: race.s, v: me.vx, lat: lateral(route, me), spec: me.spec }, ...race.ahead];
   for (const a of rivals) {
     S.stepRival(a, route, all, DT, a.slope);
     S.collideRival(me, a);
@@ -282,7 +278,8 @@ function moveCamera(dt) {
   const { me } = race, v = hypot(me.vx, me.vy);
   const heading = v > 3 && me.vx > 0 ? me.yaw + Math.atan2(me.vy, me.vx) * 0.6 : me.yaw;
   camYaw += S.wrap(heading - camYaw) * (1 - Math.exp(-6 * dt));
-  let back = 5.6 + v * 0.02;
+  const { long, tall } = me.spec, high = max(0, tall - 1.6) * 0.8;
+  let back = long / 2 + 3.25 + high + v * 0.02;
   // Pull in when a building is between the camera and the car.
   for (let d = 2; d < back; d += 0.5) {
     let blocked = false;
@@ -292,12 +289,12 @@ function moveCamera(dt) {
   camBack = back < camBack ? back : S.lerp(camBack, back, 1 - Math.exp(-3 * dt)); // in at once, out gently
   camPos.set(me.x - sin(camYaw) * camBack, 0, me.z - cos(camYaw) * camBack);
   const here = town.height(me.x, me.z), behind = town.height(camPos.x, camPos.z), ahead = town.height(me.x + sin(camYaw) * 6, me.z + cos(camYaw) * 6);
-  const rise = max((here + behind) / 2 + 1.95, behind + 1.3) - here; // smoothed relative to the car, so it neither lags on a climb nor shakes
+  const rise = max((here + behind) / 2 + 1.95 + high, behind + 1.3) - here; // smoothed relative to the car, so it neither lags on a climb nor shakes
   camRise = dt ? S.lerp(camRise, rise, 1 - Math.exp(-6 * dt)) : rise; camPos.y = max(here + camRise, behind + 0.8);
   aim = dt ? S.lerp(aim, ahead - here, 1 - Math.exp(-6 * dt)) : ahead - here;
   camera.position.copy(camPos);
   sky.position.copy(camPos); // or you could drive out of it, into black
-  camera.lookAt(look.set(me.x + sin(camYaw) * 6, here + aim * 0.8 + 0.9, me.z + cos(camYaw) * 6));
+  camera.lookAt(look.set(me.x + sin(camYaw) * 6, here + aim * 0.8 + 0.9 + high * 0.6, me.z + cos(camYaw) * 6));
   const fov = (innerWidth < innerHeight ? 75 : 56) + min(22, v * 0.35);
   if (abs(camera.fov - fov) > 0.05) { camera.fov = fov; camera.updateProjectionMatrix(); }
   // Shadows cover the street ahead. Moving the lamp in whole shadow pixels keeps their edges from crawling.
@@ -323,12 +320,13 @@ const text = (id, v) => { if ($(id).textContent !== v) $(id).textContent = v; };
 function drawHud() {
   const { me, time } = race, v = abs(me.vx);
   text('speed', String(Math.round(v * 3.6)));
-  text('gear', me.vx < -0.5 ? 'R' : v < 0.5 ? 'N' : String(drivetrain(v).gear));
+  text('gear', me.vx < -0.5 ? 'R' : v < 0.5 ? 'N' : String(drivetrain(v, me.spec).gear));
   text('pos', race.free ? '' : `${place()}/4`);
   text('time', race.free ? '' : S.clock(max(0, race.finish ?? time)));
   text('left', race.free ? 'Free drive' : `${max(0, Math.round(town.route.length - race.s))} m to go`);
   text('street', race.street?.name || (race.street ? 'Unnamed road' : 'Off road'));
   text('count', time < 0 ? String(min(3, ceil(-time))) : time < 1 ? 'Go' : '');
+  text('flow', town.traffic.flow?.lines ? 'Traffic: live speeds © TomTom, vehicles simulated.' : `Traffic: simulated${town.traffic.note ? ` (${town.traffic.note})` : ''}, not live.`);
   text('warn', problem || (!town.stream.ready(me.x, me.z) ? (mapDown ? 'The map ends here for now: the map server does not answer.' : 'Loading the streets ahead…') : race.off && !race.free && race.lostFor < 8 ? 'Off the route. Press R, or tap Reset, to return.' : ''));
   drawMap();
 }
@@ -373,6 +371,30 @@ function askRegion(lat, lon) {
   return (x, z) => new Promise((ok, no) => { waiting.set(++asked, [ok, no]); helper.postMessage({ id: asked, lat, lon, x, z }); });
 }
 
+// The traffic that the rivals will meet, as places along the route.
+function onRoute() {
+  const { route, traffic } = town, found = [];
+  for (const t of traffic.all) {
+    const a = race.rivals.find(a => abs(a.x - t.x) + abs(a.z - t.z) < 70); if (!a) continue;
+    let best = 7, at = null;
+    for (let s = max(0, a.s - 6); s < min(route.length, a.s + 60); s += S.STEP) { const p = S.routeAt(route, s), d = hypot(p.x - t.x, p.z - t.z); if (d < best) { best = d; at = { s, p }; } }
+    if (at) { const turn = cos(t.yaw - at.p.yaw); found.push({ s: at.s, v: t.v * turn, lat: (t.x - at.p.x) * cos(at.p.yaw) - (t.z - at.p.z) * sin(at.p.yaw), spec: { long: S.lerp(t.spec.wide, t.spec.long, abs(turn)), wide: S.lerp(t.spec.long, t.spec.wide, abs(turn)) } }); }
+  }
+  return found;
+}
+// Live speeds are asked for again every 3 minutes, or after 500 m.
+let flowJob = null, flowNext = 0;
+function followFlow(now) {
+  const { traffic, here } = town, { me } = race; if (!key() || flowJob || document.hidden) return;
+  const gone = traffic.flow ? hypot(traffic.flow.x - me.x, traffic.flow.z - me.z) : 0;
+  if (now < flowNext && !(gone > 500 && now > flowNext - 165e3)) return;
+  const x = me.x, z = me.z, [lat, lon] = S.unproject(x, z, here.latitude, here.longitude); flowNext = now + 180e3;
+  flowJob = fetchFlow(lat, lon, key(), AbortSignal.timeout(20000)).then(f => {
+    traffic.flow = { ...f, x, z }; if (f.left !== null) traffic.left = f.left; if (!f.lines) traffic.note = 'no live data here'; else traffic.note = null;
+  }, e => { console.warn(e); traffic.note = e.status === 401 || e.status === 403 ? 'TomTom refused the key' : e.status === 429 ? 'TomTom’s free limit is used up' : 'TomTom does not answer'; if (e.status === 401 || e.status === 403) flowNext = Infinity; }).finally(() => { flowJob = null; });
+}
+const ground = (x, z) => [town.height(x, z), ...slopeOf(town.height, x, z)];
+
 let last = 0;
 function frame(now) {
   const dt = min(0.1, (now - last) / 1000); last = now;
@@ -380,17 +402,23 @@ function frame(now) {
   // Whole steps per frame: leftover time would make the car judder against the road.
   const [sx, sz] = slopeOf(town.height, race.me.x, race.me.z); race.slope = sx * sin(race.me.yaw) + sz * cos(race.me.yaw); race.side = sx * cos(race.me.yaw) - sz * sin(race.me.yaw);
   for (const a of race.rivals) { const [ax, az] = slopeOf(town.height, a.x, a.z); a.slope = ax * sin(a.yaw) + az * cos(a.yaw); }
+  if (race.time > -3) town.traffic.step(dt, race.me, [racer(race.me), ...race.rivals]);
+  race.ahead = onRoute();
   const steps = max(1, ceil(dt / DT - 0.01));
   for (let i = 0; i < steps; i++) tick(dt / steps);
   keepSmooth(dt);
   if (!Number.isFinite(race.me.x + race.me.z + race.me.yaw + race.me.vx)) { // a broken position would blank the picture and stop the game
-    const p = S.routeAt(town.route, race.s); race.me = S.newCar(p.x, p.z, p.yaw); camYaw = p.yaw;
+    const p = S.routeAt(town.route, race.s); renew(p); camYaw = p.yaw;
   }
   const { me } = race;
   placeCar(cars[0], me, me.vx, me.steer, dt);
-  cars[0].tilt.rotation.z = S.lerp(cars[0].tilt.rotation.z, -me.ay * 0.0035, min(1, dt * 8));
+  cars[0].tilt.rotation.z = S.lerp(cars[0].tilt.rotation.z, me.spec.lean ? -Math.atan(me.ay / S.G) * 0.75 : -me.ay * 0.0035, min(1, dt * 8));
   cars[0].tilt.rotation.x = S.lerp(cars[0].tilt.rotation.x, -me.ax * 0.0025, min(1, dt * 8));
-  race.rivals.forEach((a, i) => placeCar(cars[i + 1], a, a.v, 0, dt));
+  race.rivals.forEach((a, i) => {
+    const view = cars[i + 1], turn = dt ? S.wrap(a.yaw - (view.yaw ?? a.yaw)) / dt : 0; view.yaw = a.yaw; placeCar(view, a, a.v, 0, dt);
+    if (a.spec.lean) view.tilt.rotation.z = S.lerp(view.tilt.rotation.z, -Math.atan(a.v * turn / S.G) * 0.75, min(1, dt * 6));
+  });
+  town.fleet.draw(town.traffic.all, ground); followFlow(now);
   streamMap(race.time < 0 ? 12 : 4);
   moveCamera(dt); drawHud(); sound(me, race.gas ?? 0);
   draw(); checkPicture(now); globalThis.game?.record(now);
@@ -426,6 +454,25 @@ async function fetchMap(query) {
   }
 }
 
+// Makes the player's and the rivals' vehicles, all of the chosen type.
+async function chooseCars() {
+  const spec = vehicle(chosen());
+  if (cars?.spec === spec) return;
+  const made = await Promise.all(COLORS.map(c => makeView(spec, c)));
+  for (const c of cars ?? []) scene.remove(c.root);
+  cars = Object.assign(made, { spec }); scene.add(...cars.map(c => c.root));
+}
+// The choice of vehicle and the traffic key stay in this browser. It may refuse to store them, in private windows for example.
+const saved = name => { try { return localStorage.getItem(name) ?? ''; } catch { return ''; } }, save = (name, v) => { try { if (v) localStorage.setItem(name, v); else localStorage.removeItem(name); } catch { /* not kept */ } };
+const chosen = () => $('garage').querySelector(':checked').value, key = () => $('key').value.trim();
+$('garage').append(...VEHICLES.map(v => {
+  const label = document.createElement('label'), input = Object.assign(document.createElement('input'), { type: 'radio', name: 'vehicle', value: v.id, checked: v === vehicle(saved('vehicle')) }), pic = Object.assign(new Image(120, 80), { src: PICTURES[v.id], alt: '' });
+  const name = document.createElement('b'), about = document.createElement('span'); name.textContent = v.name; about.textContent = `${v.about}. ${Math.round(v.top * 3.6)} km/h`;
+  label.append(input, pic, name, about); return label;
+}));
+$('garage').addEventListener('change', () => save('vehicle', chosen()));
+$('key').value = saved('tomtom'); $('key').addEventListener('change', () => save('tomtom', key()));
+
 async function play(getPlace) {
   const buttons = document.querySelectorAll('#start button');
   buttons.forEach(b => { b.disabled = true; });
@@ -450,16 +497,19 @@ async function play(getPlace) {
     const land = createLand(here.latitude, here.longitude);
     await land.fetch(0, 0, KNOWN);
     if (!land.ready(0, 0, KNOWN)) land.goFlat(); // no heights, so no hills this time
-    town = { route, routePath, ...await buildWorld(land) };
+    town = { route, routePath, here, ...await buildWorld(land) };
+    town.fleet = await makeFleet(PHONE ? 20 : 40);
     town.stream = createStream(split(map, -KNOWN, -KNOWN, 2 * KNOWN), {
       ask: askRegion(here.latitude, here.longitude), build: s => buildSection(s, town, route), drop: s => dropSection(s, town),
       ready: s => land.ready((s.i + 0.5) * SECTION, (s.j + 0.5) * SECTION, SECTION / 2 + REACH) });
-    cars = await Promise.all(COLORS.map(makeCar));
-    scene.add(town.world, ...cars.map(c => c.root));
+    town.traffic = createTraffic(town.roadGrid, { left: drivesLeft(here.latitude, here.longitude), count: PHONE ? 20 : 40, busy: busyness(here.longitude) });
+    scene.add(town.world, town.fleet.group);
+    await chooseCars();
     say('Matching the picture to your graphics card…');
     await new Promise(r => setTimeout(r, 50));
     startRace(); $('hud').hidden = true;
     streamMap(Infinity);
+    town.traffic.fill(racer(race.me), 60); town.fleet.draw(town.traffic.all, ground); // the streets exist only now
     race.rivals.forEach((a, i) => placeCar(cars[i + 1], a, 0, 0, 0)); placeCar(cars[0], race.me, 0, 0, 0); moveCamera(0);
     chooseQuality();
     if (isBlack()) { plainPicture(); draw(); }
@@ -475,7 +525,7 @@ async function play(getPlace) {
 }
 // For finding faults on someone else's computer: add ?debug to the address, then read `game` in the browser console.
 if (flags.has('debug')) {
-  globalThis.game = { renderer, scene, camera, sky, sun, isBlack, setQuality, plainPicture, lost: 0, log: [], record, view: dt => { placeCar(cars[0], race.me, 0, 0, dt); moveCamera(dt); }, get race() { return race; }, get town() { return town; }, get cars() { return cars; }, get level() { return level; } };
+  globalThis.game = { renderer, scene, camera, sky, sun, isBlack, setQuality, plainPicture, lost: 0, log: [], record, view: dt => { placeCar(cars[0], race.me, 0, 0, dt); moveCamera(dt); }, get race() { return race; }, get town() { return town; }, get cars() { return cars; }, startRace, get level() { return level; } };
   $('view').addEventListener('webglcontextlost', () => { game.lost++; });
 }
 function record(now) { // average brightness of the drawn picture (0-255), twice a second, for the last ten minutes
@@ -487,6 +537,7 @@ function record(now) { // average brightness of the drawn picture (0-255), twice
 }
 $('go').addEventListener('click', () => play(locate));
 $('demo').addEventListener('click', () => play(async () => MONACO));
-$('again').addEventListener('click', startRace);
+$('again').addEventListener('click', async () => { $('again').disabled = true; try { await chooseCars(); startRace(); } finally { $('again').disabled = false; } });
+$('change').addEventListener('click', () => { $('change').hidden = true; $('swap').append($('garage')); $('garage').querySelector(':checked').focus(); });
 $('free').addEventListener('click', () => { race.free = true; $('result').hidden = true; $('restart').hidden = false; $('free').blur(); });
 $('restart').addEventListener('click', () => { $('restart').blur(); startRace(); });

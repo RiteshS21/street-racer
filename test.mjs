@@ -3,14 +3,17 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fetchTown, readRoads } from './overture.js';
 import * as S from './sim.js';
+import { VEHICLES } from './vehicles.js';
+import { PbfWriter } from 'pbf';
+import { createTraffic, drivesLeft, fetchFlow, flowAt } from './traffic.js';
 import { createLand, cutToGround, shapeGround, slopeOf } from './land.js';
 import { clipArea, createStream, split, REGION, SECTION } from './stream.js';
 
-const DT = 1 / 120, idle = { gas: 0, brake: 0, steer: 0, handbrake: false };
+const [car] = VEHICLES, DT = 1 / 120, idle = { gas: 0, brake: 0, steer: 0, handbrake: false };
 const run = (c, input, secs) => { for (let i = 0; i < secs * 120; i++) S.stepCar(c, { ...idle, ...input }, true, DT); return c; };
 
 { // straight line: quick, with stronger brakes and grip than a real car, because town streets are tight
-  const c = S.newCar(0, 0, 0); let t = 0;
+  const c = S.newCar(0, 0, 0, car); let t = 0;
   while (c.vx < 100 / 3.6 && t < 20) { S.stepCar(c, { ...idle, gas: 1 }, true, DT); t += DT; }
   assert(t > 2.2 && t < 5, `0-100 took ${t}`);
   const z = c.z; while (c.vx > 0.5) S.stepCar(c, { ...idle, brake: 1 }, true, DT);
@@ -18,30 +21,30 @@ const run = (c, input, secs) => { for (let i = 0; i < secs * 120; i++) S.stepCar
   run(c, { brake: 1 }, 2); assert(c.vx < -3, 'reverses');
 }
 { // cornering: turns the way you steer, within tyre grip, without spinning at full lock and full throttle
-  const c = S.newCar(0, 0, 0); c.vx = 25; run(c, { gas: 1, steer: 1 }, 3);
+  const c = S.newCar(0, 0, 0, car); c.vx = 25; run(c, { gas: 1, steer: 1 }, 3);
   assert(c.r > 0.2 && Math.abs(c.ay) < 2.3 * S.G, `r ${c.r} ay ${c.ay}`);
   assert(Math.abs(c.vy / c.vx) < 0.35, 'no spin');
-  const d = S.newCar(0, 0, 0); d.vx = 22; run(d, { steer: 1, handbrake: true }, 0.8);
+  const d = S.newCar(0, 0, 0, car); d.vx = 22; run(d, { steer: 1, handbrake: true }, 0.8);
   assert(Math.abs(Math.atan2(d.vy, d.vx)) > 0.3, 'handbrake slides');
 }
 { // flat out with the turn key held, at 80 km/h, the car still gets round a street corner and does not slide
-  const c = S.newCar(0, 0, 0); c.vx = 22; let t = 0, slide = 0;
+  const c = S.newCar(0, 0, 0, car); c.vx = 22; let t = 0, slide = 0;
   while (c.yaw < Math.PI / 2 && t < 3) { S.stepCar(c, { ...idle, gas: 1, steer: 1 }, true, DT); t += DT; slide = Math.max(slide, Math.abs(Math.atan2(c.vy - c.r * 1.3, c.vx))); }
   assert(t < 1.6 && c.z < 26 && slide < 0.09, `corner took ${t} s and ${c.z} m, slide ${slide}`);
 }
 for (const v of [14, 22, 32]) { // holding a turn settles near the grip limit without an early snap, and lets go promptly
-  const c = S.newCar(0, 0, 0); c.vx = v; let peak = 0;
+  const c = S.newCar(0, 0, 0, car); c.vx = v; let peak = 0;
   for (let i = 0; i < 180; i++) { S.stepCar(c, { ...idle, steer: 1, gas: c.vx < v ? 1 : 0 }, true, DT); peak = Math.max(peak, c.r); }
   assert(c.r > 0.7 * 1.15 * S.G / v && peak < 1.35 * c.r, `at ${v} m/s: turn ${c.r}, peak ${peak}`);
   run(c, {}, 0.5); assert(Math.abs(c.r) < 0.05, `at ${v} m/s still turning at ${c.r}`);
 }
 { // on a steep bank the car really moves at the speed on the dial, up as well as down
-  for (const [slope, gas] of [[-1, 0], [0.61, 1]]) { const c = S.newCar(0, 0, 0); let z; for (let i = 0; i < 360; i++) { z = c.z; S.stepCar(c, { ...idle, gas }, false, DT, slope); } assert(c.vx > 1 && Math.abs((c.z - z) / DT - c.vx) < 0.2, `slope ${slope}: ${c.vx} m/s, really ${(c.z - z) / DT}`); }
+  for (const [slope, gas] of [[-1, 0], [0.61, 1]]) { const c = S.newCar(0, 0, 0, car); let z; for (let i = 0; i < 360; i++) { z = c.z; S.stepCar(c, { ...idle, gas }, false, DT, slope); } assert(c.vx > 1 && Math.abs((c.z - z) / DT - c.vx) < 0.2, `slope ${slope}: ${c.vx} m/s, really ${(c.z - z) / DT}`); }
 }
 assert.deepEqual([0, 59.94, 59.97, 119.96, 605].map(S.clock), ['0:00.0', '0:59.9', '1:00.0', '2:00.0', '10:05.0']);
 { // walls stop the car
   const g = new S.SegmentGrid(); g.add([-50, 30], [50, 30]);
-  const c = S.newCar(0, 0, 0);
+  const c = S.newCar(0, 0, 0, car);
   for (let i = 0; i < 1200; i++) { S.stepCar(c, { ...idle, gas: 1 }, true, DT); S.collideWalls(c, g); }
   assert(c.z < 30 && Number.isFinite(c.yaw));
 }
@@ -52,10 +55,10 @@ assert.deepEqual([0, 59.94, 59.97, 119.96, 605].map(S.clock), ['0:00.0', '0:59.9
 { assert.equal(S.findRoute([], 900), null); assert.deepEqual(S.parseMap({}, 0, 0).roads, []); }
 
 { // A quick tap only nudges the car, holding the key turns it properly, and with no key it lines up with the street.
-  const turned = secs => { const c = S.newCar(0, 0, 0); c.vx = 25; run(c, { steer: 1 }, secs); run(c, {}, 0.5); return c.yaw; };
+  const turned = secs => { const c = S.newCar(0, 0, 0, car); c.vx = 25; run(c, { steer: 1 }, secs); run(c, {}, 0.5); return c.yaw; };
   assert(turned(0.1) < 0.05 && turned(0.8) > 0.25, `tap ${turned(0.1)}, hold ${turned(0.8)}`);
   const road = { length: 1000, pts: [], yaw: [], speed: [] }; for (let i = 0; i < 501; i++) { road.pts.push([0, i * S.STEP]); road.yaw.push(0); road.speed.push(30); }
-  const c = S.newCar(0, 10, 0.2); c.vx = 20;
+  const c = S.newCar(0, 10, 0.2, car); c.vx = 20;
   for (let i = 0; i < 240; i++) S.stepCar(c, { ...idle, steer: S.followStreet(c, road, c.z) }, true, DT);
   assert(Math.abs(c.yaw) < 0.02, `still ${c.yaw} off the street`);
 }
@@ -123,9 +126,9 @@ assert.deepEqual([0, 59.94, 59.97, 119.96, 605].map(S.clock), ['0:00.0', '0:59.9
   }
   const broken = createLand(45, 7, async () => { throw new Error('test'); }), warn = console.warn; console.warn = () => {}; await broken.fetch(0, 0, 10); console.warn = warn;
   assert(!broken.ready(0, 0, 10)); broken.goFlat(); assert(broken.ready(0, 0, 10) && broken.raw(5, 5) === 0);
-  const go = (slope, input, secs) => { const c = S.newCar(0, 0, 0); for (let i = 0; i < secs * 120; i++) S.stepCar(c, { ...idle, ...input }, true, DT, slope); return c.vx; };
+  const go = (slope, input, secs) => { const c = S.newCar(0, 0, 0, car); for (let i = 0; i < secs * 120; i++) S.stepCar(c, { ...idle, ...input }, true, DT, slope); return c.vx; };
   assert(go(0.3, { gas: 1 }, 3) < go(0, { gas: 1 }, 3) - 5 && go(0.3, { gas: 1 }, 3) > 5, 'climbs, but slower'); assert(Math.abs(go(0.3, {}, 3)) < 0.1, 'stays parked on a hill'); assert(go(0.5, { gas: 1 }, 4) > 3, 'gets up the steepest street');
-  const left = (side, road) => { const c = S.newCar(0, 0, 0); for (let i = 0; i < 240; i++) S.stepCar(c, idle, road, DT, 0, side); return c.x; }; assert(left(1.2, false) < -3 && Math.abs(left(0.3, false)) < 1e-9 && Math.abs(left(1.2, true)) < 1e-9, 'slides off a bank, but not off a street');
+  const left = (side, road) => { const c = S.newCar(0, 0, 0, car); for (let i = 0; i < 240; i++) S.stepCar(c, idle, road, DT, 0, side); return c.x; }; assert(left(1.2, false) < -3 && Math.abs(left(0.3, false)) < 1e-9 && Math.abs(left(1.2, true)) < 1e-9, 'slides off a bank, but not off a street');
 }
 { // Driving 6 km in a straight line: there is always map under the car, old sections go, and a failed download is tried again.
   const empty = { roads: [], areas: [], trees: [], buildings: [] }, live = new Set(); let calls = 0, clock = 0;
@@ -137,6 +140,42 @@ assert.deepEqual([0, 59.94, 59.97, 119.96, 605].map(S.clock), ['0:00.0', '0:59.9
   for (let z = 0; z < 6000; z += 10) { clock += 200; stream.update(10, z, 10, z + 100, 0); stream.update(10, z, 10, z + 100, Infinity); await new Promise(setImmediate); assert(stream.ready(10, z), `no map at ${z} m`); }
   console.warn = warn; performance.now = real;
   assert(calls > 10 && live.size === stream.built.size && live.size < 60 && !live.has('0,0'), `${live.size} sections loaded`);
+}
+for (const car of VEHICLES) { // every vehicle gets close to its top speed and no further, stops, turns without spinning or falling over its own wheels, and climbs
+  const c = S.newCar(0, 0, 0, car); run(c, { gas: 1 }, 150); assert(c.vx > 0.93 * car.top && c.vx < 1.02 * car.top, `${car.id} reaches ${c.vx * 3.6} km/h`);
+  const z = c.z; let t = 0; while (c.vx > 0.5 && t < 20) { S.stepCar(c, { ...idle, brake: 1 }, true, DT); t += DT; } assert(c.z - z < car.top ** 2 / (1.3 * car.grip * S.G), `${car.id} needs ${c.z - z} m to stop`);
+  const d = S.newCar(0, 0, 0, car); d.vx = 11; run(d, { gas: 1, steer: 1 }, 2); assert(d.r > 0.25 && Math.abs(d.vy / d.vx) < 0.4 && Number.isFinite(d.x), `${car.id} turns at ${d.r}`);
+  const e = S.newCar(0, 0, 0, car); for (let i = 0; i < 600; i++) S.stepCar(e, { ...idle, gas: 1 }, true, DT, 0.25); assert(e.vx > 2, `${car.id} climbs at ${e.vx}`);
+  const w = new S.SegmentGrid(); w.add([-50, 40], [50, 40]); const f = S.newCar(0, 0, 0, car); f.vx = 12; for (let i = 0; i < 700; i++) { S.stepCar(f, { ...idle, gas: 1 }, true, DT); S.collideWalls(f, w); } assert(f.z < 40 - car.long / 2 + 1.2 && f.z > 15, `${car.id} is at ${f.z}`);
+}
+{ // a scooter that runs into a standing lorry stops; a lorry that runs into a scooter does not
+  const crash = (a, b) => { const [p, q] = [a, b].map(id => VEHICLES.find(v => v.id === id)), c = S.newCar(0, 0, 0, p), t = { spec: q, x: 0.1, z: (p.long + q.long) / 2 + 1, yaw: 0, v: 0, kx: 0, kz: 0, kr: 0 }; c.vx = 10; for (let i = 0; i < 60; i++) { S.stepCar(c, idle, true, DT); S.collideTraffic(c, t); } return [c.vx, t.kz]; };
+  const [scooter, still] = crash('scooter', 'truck'), [lorry, thrown] = crash('truck', 'scooter');
+  assert(scooter < 1 && still < 0.4 && lorry > 8.5 && thrown > 8, `${[scooter, still, lorry, thrown]}`);
+}
+{ // traffic: keeps to its side and to one-way streets, slows with live speeds, stops for a parked player and drives on afterwards
+  const grid = new S.SegmentGrid(), line = (a, b, more) => { const n = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 25), at = k => [S.lerp(a[0], b[0], k / n), S.lerp(a[1], b[1], k / n)]; for (let k = 0; k < n; k++) grid.add(at(k), at(k + 1), { w: 9, type: 'residential', oneway: 0, ...more }); };
+  for (let i = -4; i <= 4; i++) { line([i * 100, -400], [i * 100, 400], { oneway: i === 1 ? 1 : 0 }); line([-400, i * 100], [400, i * 100]); }
+  let seed = 7; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647, me = { x: 50, z: 50, yaw: 0, v: 0, spec: car }, traffic = createTraffic(grid, { left: true, count: 40, busy: 1, rnd }); traffic.fill(me);
+  assert(traffic.all.length > 30, `${traffic.all.length} vehicles`);
+  const mean = secs => { let sum = 0, n = 0; for (let i = 0; i < secs * 30; i++) { traffic.step(1 / 30, me, [me]); for (const t of traffic.all) { sum += t.v; n++; } } return sum / n; };
+  const free = mean(40); assert(free > 4, `free speed ${free}`); let side = 0, n = 0, wrong = 0, off = 0;
+  for (let i = 0; i < 300; i++) { traffic.step(1 / 30, me, [me]); for (const t of traffic.all) { let d = 99; for (const s of grid.near(t.x, t.z, 15)) d = Math.min(d, S.distToSegment(t.x, t.z, s)); n++; off += d > 5; const mid = Math.abs(((t.x % 100) + 100) % 100 - 50) < 35 ? null : t; if (mid && Math.abs(Math.sin(t.yaw)) < 0.05) { const lane = (t.x - Math.round(t.x / 100) * 100) * Math.cos(t.yaw); if (Math.round(t.x / 100) === 1) wrong += Math.cos(t.yaw) < 0; else side += lane > 0 ? 1 : -1; } } }
+  assert(off / n < 0.03 && wrong === 0 && side > 100, `off the street ${off / n}, wrong way ${wrong}, side ${side}`);
+  const jam = new S.SegmentGrid(); for (let i = -5; i <= 5; i++) { jam.add([i * 100, -500], [i * 100, 500], { level: 0.2 }); jam.add([-500, i * 100], [500, i * 100], { level: 0.2 }); }
+  traffic.flow = { grid: jam, x: 0, z: 0, lines: 22 }; for (const t of traffic.all) t.checked = null; const slow = mean(20); assert(slow < free * 0.5, `in a jam ${slow}, free ${free}`);
+  traffic.flow = null; const t = traffic.all.find(t => Math.hypot(t.x, t.z) < 300), block = { x: t.x + Math.sin(t.yaw) * 14, z: t.z + Math.cos(t.yaw) * 14, yaw: t.yaw, v: 0, spec: car }; traffic.all.splice(0, 99, t); for (let i = 0; i < 300; i++) { traffic.step(1 / 30, block, [block]); } assert(t.v < 0.3 && Math.hypot(t.x - block.x, t.z - block.z) > (t.spec.long + car.long) / 2 - 0.2, `ran into the player: ${t.v} m/s, ${Math.hypot(t.x - block.x, t.z - block.z)} m`);
+  assert(drivesLeft(28.6, 77.2) && drivesLeft(12.9, 77.6) && drivesLeft(51.5, -0.1) && !drivesLeft(43.7, 7.4) && !drivesLeft(48.9, 2.3) && !drivesLeft(40.7, -74));
+}
+{ // a TomTom tile, written here byte by byte as their format describes: one slow street through the middle of the tile, driven on the left
+  const lat = 25.45, lon = 81.84, n = 2 ** 14, x = Math.floor((lon + 180) / 360 * n), y = Math.floor((1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) / 2 * n), zig = v => (v << 1) ^ (v >> 31), pbf = new PbfWriter();
+  pbf.writeMessage(3, (_, p) => { p.writeVarintField(15, 2); p.writeStringField(1, 'Traffic flow');
+    p.writeMessage(2, (_, f) => { f.writePackedVarint(2, [0, 0, 1, 1]); f.writeVarintField(3, 2); f.writePackedVarint(4, [9, zig(0), zig(2048), 10, zig(4096), zig(0)]); });
+    p.writeStringField(3, 'traffic_level'); p.writeStringField(3, 'left_hand_traffic'); p.writeMessage(4, (_, v) => v.writeDoubleField(3, 0.25)); p.writeMessage(4, (_, v) => v.writeBooleanField(7, true)); p.writeVarintField(5, 4096); });
+  const tile = pbf.finish(), real = globalThis.fetch, asked = []; globalThis.fetch = async url => { asked.push(url); return url.includes(`/${x}/${y}.pbf`) ? new Response(tile) : new Response(new Uint8Array()); };
+  const flow = await fetchFlow(lat, lon, 'a&b'); globalThis.fetch = async () => new Response('', { status: 403 }); await assert.rejects(fetchFlow(lat, lon, 'x'), { status: 403 }); globalThis.fetch = real;
+  const mid = 180 / Math.PI * Math.atan(Math.sinh(Math.PI * (1 - 2 * (y + 0.5) / n))), found = flowAt({ ...flow, x: 0, z: 0 }, 0, (lat - mid) * 110540 + 3, Math.PI / 2);
+  assert(flow.lines === 1 && flow.left === true && found?.level === 0.25 && !found.closed && asked[0].endsWith('key=a%26b'), JSON.stringify([flow.lines, found]));
 }
 if (process.argv[2] === 'live') {
   const town = S.parseMap(await fetchTown(43.735, 7.421, 900, AbortSignal.timeout(30000)), 43.735, 7.421), route = S.findRoute(town.roads, 900);
@@ -167,8 +206,8 @@ kept.push(...invented);
 for (const b of kept) b.pts.forEach((p, i) => walls.add(p, b.pts[(i + 1) % b.pts.length]));
 
 // A simple driver must be able to finish the race against three rivals.
-const c = S.newCar(route.pts[0][0], route.pts[0][1], route.yaw[0]);
-const rivals = [0.8, 0.84, 0.88].map((k, i) => S.newRival(20 - i * 6, i % 2 ? 1.6 : -1.6, k));
+const c = S.newCar(route.pts[0][0], route.pts[0][1], route.yaw[0], car);
+const rivals = [0.8, 0.84, 0.88].map((k, i) => S.newRival(20 - i * 6, i % 2 ? 1.6 : -1.6, k, car));
 let s = 0, t = 0, onRoad = 0, n = 0, hits = 0; const done = [];
 while (s < route.length - 4 && t < 400) {
   const v = Math.hypot(c.vx, c.vy), look = S.routeAt(route, s + 5 + v * 0.35);
@@ -177,7 +216,7 @@ while (s < route.length - 4 && t < 400) {
   c.hit = 0;
   S.stepCar(c, { gas: v < want ? 1 : 0, brake: v > want + 1.5 ? 1 : 0, steer: S.clamp(err * 3, -1, 1), handbrake: false }, road, DT);
   S.collideWalls(c, walls);
-  const me = { s, lat: 0, v };
+  const me = { s, lat: 0, v, spec: car };
   for (const a of rivals) { S.stepRival(a, route, [...rivals, me], DT); S.collideRival(c, a); if (a.s >= route.length - 4 && a.time == null) done.push(a.time = t); }
   if (c.hit > 3) hits++;
   s = S.advance(route, s, c.x, c.z).s; t += DT;

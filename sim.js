@@ -34,7 +34,8 @@ export function parseMap(osm, lat0, lon0) {
     const pts = e.geometry.map(project);
     if (t.highway) {
       const w = max(WIDTH[t.highway.replace('_link', '')] ?? 7, min(parseInt(t.lanes) || 0, 6) * 3.2);
-      roads.push({ pts, ids: e.nodes, w, type: t.highway, name: t.name ?? '', tunnel: !!t.tunnel && t.tunnel !== 'no' });
+      roads.push({ pts, ids: e.nodes, w, type: t.highway, name: t.name ?? '', tunnel: !!t.tunnel && t.tunnel !== 'no',
+        oneway: t.oneway === '-1' ? -1 : t.oneway === 'yes' || t.junction === 'roundabout' || t.highway === 'motorway' ? 1 : 0 }); // 1: only in the direction it is drawn
       continue;
     }
     pts.pop(); // closed ways repeat their first point
@@ -266,13 +267,12 @@ export function inside(pts, x, z) {
 }
 
 /* ---------- vehicle: bicycle model with load transfer, saturating tyres and a friction circle ---------- */
-const M = 1480, IZ = 2300, A = 1.35, B = 1.3, L = A + B, CG = 0.45, POWER = 400e3, DRAG = 0.43;
-const GRIP = 2.1, EASE = 7, STIFF = 24;
+const EASE = 7, STIFF = 24, TIP = 0.17; // TIP: height of the centre of mass over the wheelbase
 const tyre = alpha => sin(1.4 * atan(STIFF * alpha));
 
-export const newCar = (x, z, yaw) => ({ x, z, yaw, vx: 0, vy: 0, r: 0, steer: 0, ax: 0, ay: 0, slip: 0, hit: 0 });
+// spec: one of VEHICLES in vehicles.js
+export const newCar = (x, z, yaw, spec) => ({ spec, x, z, yaw, vx: 0, vy: 0, r: 0, steer: 0, ax: 0, ay: 0, slip: 0, hit: 0 });
 
-const TURN_IN = 5; // full locks per second
 // With no steering key held, gently line the car up with the street ahead, as a driver's hands would.
 export function followStreet(c, route, s) {
   const v = hypot(c.vx, c.vy), off = wrap(routeAt(route, s + v * 0.35).yaw - c.yaw);
@@ -282,15 +282,16 @@ export function followStreet(c, route, s) {
 // slope, side: how steeply the ground rises ahead of the car and to its left, 0.1 is 10%.
 // input: { gas 0..1, brake 0..1, steer -1..1 (left positive), handbrake bool }
 export function stepCar(c, input, onRoad, dt, slope = 0, side = 0) {
-  const v = hypot(c.vx, c.vy), mu = onRoad ? GRIP : GRIP * 0.65;
+  const { mass: M, inertia: IZ, a: A, b: B, power: POWER, drag: DRAG, grip, quick } = c.spec, L = A + B, light = 0.034 * M * G;
+  const v = hypot(c.vx, c.vy), mu = onRoad ? grip : grip * 0.65;
   // Steering lock shrinks with speed to roughly what the front tyres can use.
   const lock = min(0.6, atan(L * mu * G / max(v * v, 1)) + 0.02), goal = input.steer * lock;
   // A key is all or nothing, so the wheel turns in gradually: a tap is a nudge, holding builds up to full lock. It straightens fast.
-  const rate = lock * (abs(goal) < abs(c.steer) || goal * c.steer < 0 ? 8 : TURN_IN) * dt;
+  const rate = lock * (abs(goal) < abs(c.steer) || goal * c.steer < 0 ? 8 : quick) * dt;
   c.steer += clamp(goal - c.steer, -rate, rate);
 
-  const shift = M * c.ax * CG / L;
-  const gf = mu * max(M * G * B / L - shift, 500), gr = mu * 1.06 * max(M * G * A / L + shift, 500);
+  const shift = M * c.ax * TIP;
+  const gf = mu * max(M * G * B / L - shift, light), gr = mu * 1.06 * max(M * G * A / L + shift, light);
   const u = max(abs(c.vx), 2), dir = c.vx < -0.5 ? -1 : 1;
   const af = dir * c.steer - atan2(c.vy + A * c.r, u), ar = -atan2(c.vy - B * c.r, u);
   let fyf = gf * tyre(af), fyr = gr * tyre(ar);
@@ -300,13 +301,13 @@ export function stepCar(c, input, onRoad, dt, slope = 0, side = 0) {
   let fxf = 0, fxr = 0;
   const reversing = input.brake > 0 && c.vx < 0.5;
   if (input.gas > 0 && !input.handbrake) fxr += input.gas * min(POWER / max(v, 6), 0.65 * M * G, 0.92 * spare(gr, fyr));
-  if (reversing) fxr -= c.vx > -9 ? input.brake * 5000 : 0;
+  if (reversing) fxr -= c.vx > -9 ? input.brake * 3.4 * M : 0;
   else if (input.brake > 0) { fxf -= input.brake * spare(gf, fyf); fxr -= input.brake * 0.9 * spare(gr, fyr); }
   if (input.handbrake) { fxr -= sign(c.vx) * min(1, abs(c.vx)) * gr * 0.7; fyr *= 0.4; }
   const roll = (onRoad ? 0.015 : 0.05) * M * G * clamp(c.vx, -1, 1);
 
   // Holding a turn at a speed the tyres cannot manage makes the car slow itself until it can, instead of ploughing wide.
-c.held = abs(c.steer) > 0.9 * lock ? (c.held ?? 0) + dt : 0;
+  c.held = abs(c.steer) > 0.9 * lock ? (c.held ?? 0) + dt : 0;
   const pushing = input.handbrake || reversing ? 0 : clamp((c.held - 0.1) / 0.25, 0, 1) * clamp((v - 11) / 6, 0, 1);
   fxr = lerp(fxr, min(fxr, -EASE * M), pushing);
 
@@ -337,60 +338,89 @@ c.held = abs(c.steer) > 0.9 * lock ? (c.held ?? 0) + dt : 0;
   c.z += cos(c.yaw) * c.vx * dt - sin(c.yaw) * (c.vy * dt + dy);
 }
 
-// Pushes the car out along (nx,nz) and applies the impulse at offset `o` ahead of the centre.
-function resolve(c, o, nx, nz, depth, wallVx = 0, wallVz = 0) {
+// Pushes the car out along (nx,nz) and applies the impulse at offset `o` ahead of the centre. `other`: the mass of what it hit; returns the impulse.
+function resolve(c, o, nx, nz, depth, wallVx = 0, wallVz = 0, other = Infinity) {
+  const { mass: M, inertia: IZ } = c.spec;
   c.x += nx * depth; c.z += nz * depth;
   const fx = sin(c.yaw), fz = cos(c.yaw); // forward; left is (fz, -fx)
   const nl = nx * fx + nz * fz, nt = nx * fz - nz * fx; // normal in the car's frame
   const wl = wallVx * fx + wallVz * fz, wt = wallVx * fz - wallVz * fx;
   const vn = (c.vx - wl) * nl + (c.vy + c.r * o - wt) * nt;
-  if (vn >= 0) return;
-  const j = -1.25 * vn / (1 / M + (o * nt) ** 2 / IZ);
+  if (vn >= 0) return 0;
+  const j = -1.25 * vn / (1 / M + 1 / other + (o * nt) ** 2 / IZ);
   c.vx += j * nl / M; c.vy += j * nt / M; c.r += j * nt * o / IZ;
   const scrape = max(0, 1 - 0.25 * j / M / max(3, abs(c.vx)));
   c.vx *= scrape;
-  c.hit = max(c.hit, -vn);
+  c.hit = max(c.hit, -vn * min(1, other / M));
+  return j;
 }
 
 export function collideWalls(c, walls) {
-  for (const o of [1.35, -1.35]) {
+  const { hull, r } = c.spec;
+  for (const o of hull) {
     const x = c.x + sin(c.yaw) * o, z = c.z + cos(c.yaw) * o;
-    for (const s of walls.near(x, z, 1)) {
+    for (const s of walls.near(x, z, r)) {
       const px = c.x + sin(c.yaw) * o, pz = c.z + cos(c.yaw) * o; // may have moved since the last push
       const dx = s.bx - s.ax, dz = s.bz - s.az;
       const t = clamp(((px - s.ax) * dx + (pz - s.az) * dz) / (dx * dx + dz * dz || 1), 0, 1);
       const nx = px - s.ax - dx * t, nz = pz - s.az - dz * t, d = hypot(nx, nz);
-      if (d < 1 && d > 1e-6) resolve(c, o, nx / d, nz / d, 1 - d);
+      if (d < r && d > 1e-6) resolve(c, o, nx / d, nz / d, r - d);
     }
   }
 }
+// The deepest contact between two vehicles: normal from b to a, depth, and where along each it is.
+function contact(a, b) {
+  const near = a.spec.r + b.spec.r; let best = null;
+  if (hypot(a.x - b.x, a.z - b.z) > (a.spec.long + b.spec.long) / 2) return null;
+  for (const o of a.spec.hull) for (const p of b.spec.hull) {
+    const nx = a.x + sin(a.yaw) * o - b.x - sin(b.yaw) * p, nz = a.z + cos(a.yaw) * o - b.z - cos(b.yaw) * p, d = hypot(nx, nz);
+    if (d < near && d > 1e-6 && !(best && best.depth > near - d)) best = { nx: nx / d, nz: nz / d, depth: near - d, o, p };
+  }
+  return best;
+}
+// The player against a vehicle in the traffic: both are thrown by their weight. kx, kz, kr: how fast that vehicle is being knocked away and spun.
+export function collideTraffic(c, t) {
+  const hit = contact(c, t);
+  if (!hit) return;
+  const { nx, nz, depth, o, p } = hit, share = t.spec.mass / (t.spec.mass + c.spec.mass);
+  const j = resolve(c, o, nx, nz, depth * share, sin(t.yaw) * t.v + t.kx, cos(t.yaw) * t.v + t.kz, t.spec.mass);
+  t.x -= nx * depth * (1 - share); t.z -= nz * depth * (1 - share);
+  t.kx -= nx * j / t.spec.mass; t.kz -= nz * j / t.spec.mass;
+  t.kr = clamp(t.kr - (nx * cos(t.yaw) - nz * sin(t.yaw)) * p * j / t.spec.inertia, -3, 3);
+}
 
 /* ---------- rivals: follow the route's speed profile, pass slower cars ---------- */
-export const newRival = (s, lane, skill) => ({ s, lat: lane, lane, skill, v: 0, x: 0, z: 0, yaw: 0, time: null });
+export const newRival = (s, lane, skill, spec) => ({ spec, s, lat: lane, lane, skill, v: 0, x: 0, z: 0, yaw: 0, time: null });
 
+// others: { s, v, lat, spec } along the route; v is negative for something coming the other way
 export function stepRival(a, route, others, dt, slope = 0) {
-  let target = routeAt(route, a.s + a.v * 0.1).speed * a.skill, lane = a.lane;
-  for (const o of others) {
-    const gap = o.s - a.s;
-    if (o === a || gap <= 0 || gap > 6 + a.v * 0.6) continue;
-    lane = o.lat > 0 ? -1.7 : 1.7;
-    if (abs(o.lat - a.lat) < 2 && gap < 6 + a.v * 0.25) target = min(target, o.v * 0.95);
-  }
+  const { mass, power, grip, top, long, wide } = a.spec, limit = sqrt(grip / 2.1);
+  let target = min(top * 0.95, routeAt(route, a.s + a.v * 0.1).speed * limit) * a.skill;
+  const room = lane => { // metres free ahead in that lane, and what ends them
+    let free = Infinity, by = null;
+    for (const o of others) {
+      const gap = o.s - a.s - (long + o.spec.long) / 2;
+      if (o === a || o.s <= a.s || gap > 6 + a.v * 0.6 + max(0, -o.v) * 1.5 || abs(o.lat - lane) > (wide + o.spec.wide) / 2 + 0.3) continue;
+      if (gap < free) { free = gap; by = o; }
+    }
+    return { lane, free, by };
+  };
+  const best = [a.lane, -a.lane].map(room).reduce((x, y) => y.free > x.free ? y : x), now = room(a.lat);
+  // Shut in for a few seconds: it pushes through, or a jam would end its race.
+  a.shut = a.v < 0.5 && now.by ? (a.shut ?? 0) + dt : max(0, min(a.shut ?? 0, 5) - dt);
+  if (now.by && !(a.shut > 4)) target = min(target, max(0, now.by.v * 0.95) + sqrt(2 * 5 * max(0, now.free - 1.5)));
   if (a.s >= route.length - 3) target = 0;
-  a.v = max(0, a.v + clamp(target - a.v, -9 * dt, max(0.5, min(7.5, POWER * 0.8 / M / max(a.v, 1)) - G * slope) * dt)); // hills slow them down too
-  a.lat += clamp(lane - a.lat, -2 * dt, 2 * dt) * min(1, a.v / 5);
+  a.v = max(0, a.v + clamp(target - a.v, -9 * dt, max(0.5, min(7.5, 0.6 * grip * G, power * 0.8 / mass / max(a.v, 1)) - G * slope) * dt)); // hills slow them down too
+  a.lat += clamp(best.lane - a.lat, -2 * dt, 2 * dt) * clamp(a.v / 5, 0.25, 1);
   a.s = min(route.length, a.s + a.v * dt);
   Object.assign(a, (({ x, z, yaw }) => ({ x, z, yaw }))(routeAt(route, a.s, a.lat)));
 }
 
 export function collideRival(c, a) {
-  for (const o of [1.35, -1.35]) for (const p of [1.35, -1.35]) {
-    const nx = c.x + sin(c.yaw) * o - a.x - sin(a.yaw) * p, nz = c.z + cos(c.yaw) * o - a.z - cos(a.yaw) * p;
-    const d = hypot(nx, nz);
-    if (!(d < 2 && d > 1e-6)) continue;
-    const ahead = (nx * sin(a.yaw) + nz * cos(a.yaw)) / d; // >0: the player is in front of the rival
-    resolve(c, o, nx / d, nz / d, 2 - d, sin(a.yaw) * a.v, cos(a.yaw) * a.v);
-    if (ahead > 0.3) a.v *= 0.9;
-    a.lat = clamp(a.lat - (nx * cos(a.yaw) - nz * sin(a.yaw)) / d * 0.05, -2.2, 2.2);
-  }
+  const hit = contact(c, a);
+  if (!hit) return;
+  const { nx, nz, depth, o } = hit, ahead = nx * sin(a.yaw) + nz * cos(a.yaw); // >0: the player is in front of the rival
+  resolve(c, o, nx, nz, depth, sin(a.yaw) * a.v, cos(a.yaw) * a.v);
+  if (ahead > 0.3) a.v *= 0.9;
+  a.lat = clamp(a.lat - (nx * cos(a.yaw) - nz * sin(a.yaw)) * 0.05, -2.2, 2.2);
 }

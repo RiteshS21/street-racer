@@ -4,6 +4,19 @@ Third-party work in this game
 - Land heights: Terrain Tiles hosted by Amazon, made by Mapzen (https://github.com/tilezen/joerd/blob/master/docs/attribution.md), from: ArcticDEM (DigitalGlobe, Inc., funded by National Science Foundation awards 1043681, 1559691 and 1542736); Australia (c) Commonwealth of Australia (Geoscience Australia) 2017; Austria (c) offene Daten Oesterreichs - Digitales Gelaendemodell (DGM) Oesterreich; Canada, Open Government Licence - Canada; Europe, produced using Copernicus data and information funded by the European Union - EU-DEM layers; ETOPO1, U.S. National Oceanic and Atmospheric Administration; Mexico, INEGI, Continental relief, 2016; New Zealand, Copyright 2011 Crown copyright (c) Land Information New Zealand and the New Zealand Government (All rights reserved); Norway (c) Kartverket; United Kingdom (c) Environment Agency copyright and/or database right 2015, All rights reserved; 3DEP, GMTED2010 and SRTM courtesy of the U.S. Geological Survey
 - Tile reading: pmtiles (Copyright Protomaps LLC), vector-tile and pbf (Copyright Mapbox), BSD-3-Clause
 - Racing car: "Car Concept" by Eric Chadwick, (c) 2024 Darmstadt Graphics Group GmbH, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CarConcept, based on a public domain model by Unity Fan. Modified: simplified, recoloured, textures, logos and licence plate removed
+- Other vehicles, all CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), from Sketchfab by way of the Objaverse collection. All modified: simplified, repainted, resized, some parts, logos and licence plates removed
+  - City hatchback: "Tata Nano" by BumpkinCZ, https://sketchfab.com/3d-models/b40695a12723449dbdc5976700c8f1b6
+  - Sedan: "Suzuki Esteem 1998" by Artem P, https://sketchfab.com/3d-models/d0ef65285179484191b75602d67804a1
+  - SUV: "2015 Hyundai Tucson" by razor24, https://sketchfab.com/3d-models/7674a3bd168a451daf73fc0a33d39589
+  - Minivan: "Suzuki Carry Minivan" by ProPolyModels, https://sketchfab.com/3d-models/5c0007c0c6ed4d298b8c80646efa09d2
+  - Auto-rickshaw: "Autorickshaw1" by IanWhittaker, https://sketchfab.com/3d-models/51e82b5a013e4eb182a5ba69cef13b5a
+  - Scooter: "SM Vintage Scooter 01 A" by SANYABEAST, https://sketchfab.com/3d-models/91b031e0cc1b438b8c94bcb6e87aa381
+  - Motorcycle: "125cc Naked Motorcycle" by drydoctoregg, https://sketchfab.com/3d-models/c8c2a4c00c464c99969b1fc7503b14d2
+  - Mini truck: "Mini-Truck" by ROY, https://sketchfab.com/3d-models/71e499219de548a7a1be74c237b6a2fb
+  - Painted lorry: "TATA 2515" by danieljorge435, https://sketchfab.com/3d-models/be4e08a68a0441f8a41619c3abd73a3a
+  - Coach: "Indonesia Ecolin Bus" by Aditya Graphical, https://sketchfab.com/3d-models/08d4c1b35f82404e9f6b50e970baadb9
+- Riders and rickshaw driver: "Male_Adult_12" from the Microsoft Rocketbox avatar library (https://github.com/microsoft/Microsoft-Rocketbox), MIT, licence below. Modified: posed, simplified, helmet added
+- Live traffic speeds, only when the player enters a key: (c) TomTom
 - Ground, slate, door and manhole photos, parked cars: OSM2World default style (ambientCG and OpenStreetMap contributors), CC0
 - Graphics library: three.js, MIT, Copyright 2010-2026 three.js authors
 - Wall, clay tile and concrete textures: Streets GL, licence below
@@ -13,6 +26,29 @@ Streets GL
 MIT License
 
 Copyright (c) 2020-2023 StrandedKitty
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Microsoft Rocketbox
+MIT License
+
+Copyright (c) Microsoft Corporation.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

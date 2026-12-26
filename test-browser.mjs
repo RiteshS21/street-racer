@@ -16,6 +16,9 @@ const status = (page, words) => page.waitForFunction(w => document.querySelector
 await Promise.all([
   open(soft, null, async page => {
     const errors = []; page.on('pageerror', e => errors.push(e.message));
+    await page.context().route(/api\.tomtom\.com/, r => r.fulfill({ status: 403, headers: { 'access-control-allow-origin': '*' } }));
+    assert.equal(await page.locator('#garage input').count(), 11); await page.check('#garage input[value=scooter]', { force: true });
+    await page.evaluate(() => { document.querySelector('details').open = true; }); await page.fill('#key', 'wrong'); await page.keyboard.press('Tab');
     await page.click('#demo'); await page.waitForSelector('#hud:not([hidden])', { timeout: 70000 });
     const { pieces, covers, broken } = await page.evaluate(() => {
       const out = { pieces: 0, covers: 0, broken: [] };
@@ -27,6 +30,11 @@ await Promise.all([
       return out;
     });
     assert(pieces > 200 && covers > 5, `${pieces} pieces, ${covers} with manhole covers`); assert.deepEqual(broken, [], 'pieces without valid points, by renderOrder');
+    await page.waitForFunction(() => document.querySelector('#flow').textContent.includes('refused the key'), null, { timeout: 20000 });
+    // Another vehicle for the next race.
+    await page.evaluate(() => { document.querySelector('#result').hidden = false; document.querySelector('#change').click(); document.querySelector('#garage input[value=bus]').click(); document.querySelector('#again').click(); });
+    await page.waitForFunction(() => game.race.me.spec.id === 'bus' && game.cars.spec.id === 'bus' && document.querySelector('#result').hidden, null, { timeout: 20000 });
+    assert(await page.evaluate(() => game.town.traffic.all.length > 5 && localStorage.getItem('vehicle') === 'bus'));
     // The map server goes away and the car drives off the known map.
     await page.context().route(/overturemaps/, r => r.abort());
     await page.evaluate(() => { game.race.free = true; game.race.me.x = 9000; });
