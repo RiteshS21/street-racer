@@ -177,8 +177,7 @@ export async function buildWorld(map, route) {
   const urban = min(1, map.buildings.length / 700); // dense towns are paved between buildings, open country is grass
   const grassLook = surface(art.grass, art.grassN, 5), paved = surface(art.asphalt, art.asphaltN, 2.6), slabs = surface(art.paving, art.pavingN, 1.6);
 
-  const ground = new THREE.PlaneGeometry(9000, 9000).rotateX(-PI / 2), uv = ground.attributes.uv;
-  for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 9000, uv.getY(i) * 9000);
+  const ground = new THREE.PlaneGeometry(9000, 9000).rotateX(-PI / 2);
   const base = new THREE.Mesh(ground, urban > 0.85 ? patchy(std({ ...paved, color: 0xd8d0c4, normalScale: new THREE.Vector2(0.4, 0.4) }), 2) : patchy(std({ ...grassLook, color: 0xb9c296 }), 1.6));
   base.receiveShadow = true; base.renderOrder = -10;
   world.add(base);
@@ -229,7 +228,18 @@ export async function buildWorld(map, route) {
   addStreetFurniture(world, map, route, near, roadGrid, walls);
   addFinish(world, route);
   world.traverse(o => { o.matrixAutoUpdate = false; o.updateMatrix(); });
-  return { world, roadGrid, walls };
+  // The ground moves along in 1 km steps, so its edge stays beyond the fog however far you drive. The texture stays put.
+  let gx, gz;
+  const moveGround = (x, z) => {
+    const nx = Math.round(x / 1000) * 1000, nz = Math.round(z / 1000) * 1000, { position, uv } = ground.attributes;
+    if (nx === gx && nz === gz) return;
+    gx = nx; gz = nz;
+    base.position.set(gx, 0, gz); base.updateMatrix();
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, position.getX(i) + gx, -position.getZ(i) - gz);
+    uv.needsUpdate = true;
+  };
+  moveGround(0, 0);
+  return { world, roadGrid, walls, moveGround };
 }
 function clearOfOthers(roadGrid, id, p, margin) {
   for (const s of roadGrid.near(...p, 14)) if (s.id !== id && S.distToSegment(...p, s) < s.w / 2 + margin) return false;

@@ -38,6 +38,7 @@ sky.scale.setScalar(5000);
 sky.material.uniforms.sunPosition.value.copy(sunDir);
 scene.environmentIntensity = 0.22; // the sky shader outputs far more light than the sun lamp below expects
 const lightFromSky = () => {
+  sky.position.set(0, 0, 0); // the light is measured from the centre of the map
   sky.material.uniforms.showSunDisc.value = 0; // the disc would burn hot spots into the reflections
   scene.environment = new THREE.PMREMGenerator(renderer).fromScene(sky).texture;
   sky.material.uniforms.showSunDisc.value = 1;
@@ -269,6 +270,7 @@ function moveCamera(dt) {
   camBack = back < camBack ? back : S.lerp(camBack, back, 1 - Math.exp(-3 * dt)); // in at once, out gently
   camPos.set(me.x - sin(camYaw) * camBack, 1.95, me.z - cos(camYaw) * camBack);
   camera.position.copy(camPos);
+  sky.position.copy(camPos); town.moveGround(me.x, me.z); // or you could drive out of both, into black
   camera.lookAt(look.set(me.x + sin(camYaw) * 6, 0.9, me.z + cos(camYaw) * 6));
   const fov = (innerWidth < innerHeight ? 75 : 56) + min(22, v * 0.35);
   if (abs(camera.fov - fov) > 0.05) { camera.fov = fov; camera.updateProjectionMatrix(); }
