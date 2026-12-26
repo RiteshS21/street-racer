@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fetchTown, readRoads } from './overture.js';
 import * as S from './sim.js';
+import { clipArea, createStream, split, REGION, SECTION } from './stream.js';
 
 const DT = 1 / 120, idle = { gas: 0, brake: 0, steer: 0, handbrake: false };
 const run = (c, input, secs) => { for (let i = 0; i < secs * 120; i++) S.stepCar(c, { ...idle, ...input }, true, DT); return c; };
@@ -70,6 +71,31 @@ for (const v of [14, 22, 32]) { // holding a turn settles near the grip limit wi
   assert.equal(left[0].ids[1], left[1].ids[0], 'side street joins the main one');
   assert.equal(left[0].ids[2], right[0].ids[0], 'street continues in the next tile');
   assert.equal(right[0].pts[0].x, 4096);
+}
+{ // Cutting the map into sections loses and repeats nothing.
+  const long = pts => pts.reduce((sum, p, i) => i ? sum + Math.hypot(p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]) : 0, 0);
+  const size = pts => Math.abs(pts.reduce((sum, p, i) => { const q = pts[(i + 1) % pts.length]; return sum + p[0] * q[1] - q[0] * p[1]; }, 0)) / 2;
+  const street = [[-900, -700], [130, 40], [130, 400], [980, 990]], lake = [[-600, -600], [600, -600], [0, 700]], house = [[300, 300], [310, 300], [310, 310]];
+  const all = split({ roads: [{ pts: street, w: 7, type: 'residential', name: 'A' }], areas: [{ pts: lake, water: true }], trees: [[-1, -1], [0, 0]],
+    buildings: [{ pts: house, h: 30 }, { pts: [[125, 200], [140, 200], [140, 210]], h: 9 }] }, -REGION, -REGION, 2 * REGION);
+  assert.equal(all.length, (2 * REGION / SECTION) ** 2);
+  const total = f => all.reduce((sum, s) => sum + f(s), 0);
+  assert(Math.abs(total(s => s.roads.reduce((q, r) => q + long(r.pts), 0)) - long(street)) < 0.01, 'street length kept');
+  assert(Math.abs(total(s => s.areas.reduce((q, a) => q + size(a.pts), 0)) - size(lake)) < 0.01, 'lake area kept');
+  assert.equal(total(s => s.trees.length), 2);
+  assert.equal(total(s => s.buildings.length), 1, 'the house stays, the one across the street goes');
+  assert.equal(clipArea(lake, 5000, 5000, 100), null);
+}
+{ // Driving 6 km in a straight line: there is always map under the car, old sections go, and a failed download is tried again.
+  const empty = { roads: [], areas: [], trees: [], buildings: [] }, live = new Set(); let calls = 0, clock = 0;
+  const real = performance.now; performance.now = () => clock;
+  const stream = createStream(split(empty, -REGION, -REGION, 2 * REGION), {
+    ask: async (x, z) => { if (++calls === 3) throw new Error('test: download fails once'); return split(empty, x, z, REGION); },
+    build: function* (s) { yield; live.add(s.key); return s.key; }, drop: key => live.delete(key) });
+  const warn = console.warn; console.warn = () => {};
+  for (let z = 0; z < 6000; z += 10) { clock += 200; stream.update(10, z, 10, z + 100, 0); stream.update(10, z, 10, z + 100, Infinity); await new Promise(setImmediate); assert(stream.ready(10, z), `no map at ${z} m`); }
+  console.warn = warn; performance.now = real;
+  assert(calls > 10 && live.size === stream.built.size && live.size < 60 && !live.has('0,0'), `${live.size} sections loaded`);
 }
 if (process.argv[2] === 'live') {
   const town = S.parseMap(await fetchTown(43.735, 7.421, 900), 43.735, 7.421), route = S.findRoute(town.roads, 900);

@@ -17,6 +17,9 @@ export function overpassQuery(lat, lon, radius) {
 }
 
 // shortcut: bridges are flattened to ground level and courtyards inside buildings are filled in, add elevation when it matters.
+// The place on Earth of a point on the game's map. shortcut: one flat map for the whole drive, streets are 1% off about 100 km north or south of the start.
+export const unproject = (x, z, lat0, lon0) => [lat0 - z / 110540, lon0 + x / (111320 * cos(lat0 * PI / 180))];
+
 export function parseMap(osm, lat0, lon0) {
   const kx = 111320 * cos(lat0 * PI / 180);
   const project = p => [(p.lon - lon0) * kx, (lat0 - p.lat) * 110540];
@@ -58,13 +61,22 @@ export function distToSegment(x, z, s) {
 export class SegmentGrid {
   cells = new Map();
   add([ax, az], [bx, bz], data) {
-    const s = { ax, az, bx, bz, ...data }, c = v => Math.floor(v / 20);
-    for (let i = c(min(ax, bx)); i <= c(max(ax, bx)); i++)
-      for (let j = c(min(az, bz)); j <= c(max(az, bz)); j++) {
-        const k = i + ',' + j;
-        if (!this.cells.has(k)) this.cells.set(k, []);
-        this.cells.get(k).push(s);
-      }
+    const s = { ax, az, bx, bz, ...data };
+    for (const k of this.keys(s)) {
+      if (!this.cells.has(k)) this.cells.set(k, []);
+      this.cells.get(k).push(s);
+    }
+    return s;
+  }
+  *keys({ ax, az, bx, bz }) {
+    const c = v => Math.floor(v / 20);
+    for (let i = c(min(ax, bx)); i <= c(max(ax, bx)); i++) for (let j = c(min(az, bz)); j <= c(max(az, bz)); j++) yield i + ',' + j;
+  }
+  remove(s) {
+    for (const k of this.keys(s)) {
+      const left = this.cells.get(k).filter(o => o !== s);
+      if (left.length) this.cells.set(k, left); else this.cells.delete(k);
+    }
   }
   // Every segment within r of the point. May repeat a segment that spans cells.
   *near(x, z, r) {
@@ -171,9 +183,13 @@ export const inView = (buildings, route) => buildings.filter(b =>
 export function clearRoute(buildings, route) {
   const grid = new SegmentGrid();
   for (let i = 1; i < route.pts.length; i++) grid.add(route.pts[i - 1], route.pts[i]);
+  return clearLines(buildings, grid, 4);
+}
+// The buildings whose walls stay `margin` metres clear of every line in the grid.
+export function clearLines(buildings, grid, margin) {
   return buildings.filter(b => !b.pts.some((p, i) => {
     const q = b.pts[(i + 1) % b.pts.length], n = Math.ceil(hypot(q[0] - p[0], q[1] - p[1])) + 1;
-    for (let k = 0; k < n; k++) for (const _ of grid.near(lerp(p[0], q[0], k / n), lerp(p[1], q[1], k / n), 4)) return true;
+    for (let k = 0; k < n; k++) for (const _ of grid.near(lerp(p[0], q[0], k / n), lerp(p[1], q[1], k / n), margin)) return true;
     return false;
   }));
 }

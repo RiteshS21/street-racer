@@ -9,20 +9,34 @@ const ROADS = /^(motorway|trunk|primary|secondary|tertiary|unclassified|resident
 const GREEN = /^(park|garden|pitch|golf_course|grass|meadow|forest|wood|grassland)$/;
 const size = ring => Math.abs(ring.reduce((sum, p, i) => { const q = ring[(i + 1) % ring.length]; return sum + (p.x - ring[0].x) * (q.y - ring[0].y) - (q.x - ring[0].x) * (p.y - ring[0].y); }, 0));
 
-export async function fetchTown(lat, lon, radius, signal) {
+// Remembers what is already downloaded: driving on asks for the same few map tiles again and again.
+const memory = new Map();
+function remember(key, get) {
+  const hit = memory.get(key) ?? get();
+  memory.delete(key); memory.set(key, hit); // newest last
+  hit.catch(() => { if (memory.get(key) === hit) memory.delete(key); }); // so that a failure can be retried
+  if (memory.size > 40) memory.delete(memory.keys().next().value);
+  return hit;
+}
+async function findRelease(signal) {
   const list = await fetch(STORE + '?list-type=2&prefix=tiles/&delimiter=/', { signal });
   if (!list.ok) throw new Error(`Overture Maps: ${list.status}`);
   const newest = (await list.text()).match(/tiles\/\d{4}-\d\d-\d\d\.\d+\//g)?.sort().at(-1); // only the last two monthly releases are kept
   if (!newest) throw new Error('Overture Maps: no release found');
+  return newest;
+}
+
+export async function fetchTown(lat, lon, radius, signal) {
+  const newest = await remember('release', () => findRelease(signal));
   const dLat = radius / 110540, dLon = radius / (111320 * Math.cos(lat * Math.PI / 180));
 
   // Calls read(layers, tileX, tileY, toMap) for every tile of a theme that touches the area.
   async function theme(name, read) {
-    const tiles = new PMTiles(STORE + newest + name + '.pmtiles'), zoom = (await tiles.getHeader()).maxZoom, n = 2 ** zoom;
+    const { tiles, zoom } = await remember(name, async () => { const tiles = new PMTiles(STORE + newest + name + '.pmtiles'); return { tiles, zoom: (await tiles.getHeader()).maxZoom }; }), n = 2 ** zoom;
     const col = v => Math.floor((v + 180) / 360 * n), row = v => Math.floor((1 - Math.asinh(Math.tan(v * Math.PI / 180)) / Math.PI) / 2 * n);
     const jobs = [];
     for (let x = col(lon - dLon); x <= col(lon + dLon); x++) for (let y = row(lat + dLat); y <= row(lat - dLat); y++)
-      jobs.push(tiles.getZxy(zoom, x, y, signal).then(t => t && [new VectorTile(new PbfReader(new Uint8Array(t.data))).layers, x, y]));
+      jobs.push(remember([name, x, y].join(), () => tiles.getZxy(zoom, x, y, signal).then(t => t && new VectorTile(new PbfReader(new Uint8Array(t.data))).layers)).then(layers => layers && [layers, x, y]));
     const toMap = p => ({ lat: Math.atan(Math.sinh(Math.PI * (1 - 2 * p.y / UNITS / n))) * 180 / Math.PI, lon: p.x / UNITS / n * 360 - 180 });
     for (const tile of await Promise.all(jobs)) if (tile) read(...tile, toMap);
   }
@@ -126,13 +140,13 @@ function addJoint(pts, { x, y }, joint) {
   if (!end.joint && Math.hypot(end.x - x, end.y - y) < 0.5) end.joint = joint; else pts.splice(at, 0, { x, y, joint });
 }
 
-function cutToTile(pts) {
+export function cutToTile(pts, size = UNITS) {
   const pieces = []; let piece = null;
   for (let i = 1; i < pts.length; i++) {
     const a = pts[i - 1], b = pts[i], dx = b.x - a.x, dy = b.y - a.y; let from = 0, to = 1;
     for (const [v, d] of [[a.x, dx], [a.y, dy]]) {
-      if (!d) { if (v < 0 || v > UNITS) to = -1; continue; }
-      const t0 = -v / d, t1 = (UNITS - v) / d;
+      if (!d) { if (v < 0 || v > size) to = -1; continue; }
+      const t0 = -v / d, t1 = (size - v) / d;
       from = Math.max(from, Math.min(t0, t1)); to = Math.min(to, Math.max(t0, t1));
     }
     if (from > to || (from === to && (dx || dy))) { piece = null; continue; }

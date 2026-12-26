@@ -1,13 +1,15 @@
 import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
 import carGlb from './assets/car.glb';
-import { buildWorld, loadModel } from './world.js';
+import { buildWorld, buildSection, dropSection, loadModel } from './world.js';
+import { createStream, split, REGION } from './stream.js';
 import { fetchTown } from './overture.js';
 import * as S from './sim.js';
 
 const { hypot, sin, cos, min, max, abs, PI, floor, ceil } = Math;
 const $ = id => document.getElementById(id);
-const RADIUS = 900, DT = 1 / 120, PHONE = matchMedia('(pointer: coarse)').matches;
+const RADIUS = 900, KNOWN = REGION, // the race stays within RADIUS of the start; the map is known this far before it starts
+  DT = 1 / 120, PHONE = matchMedia('(pointer: coarse)').matches;
 const MONACO = { latitude: 43.7347, longitude: 7.4213, accuracy: 0 };
 // This mirror allows use by any project; the main overpass-api.de server asks apps not to use it.
 const OVERPASS = 'https://overpass.private.coffee/api/interpreter';
@@ -21,7 +23,7 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 0.6;
 renderer.shadowMap.enabled = true;
 const scene = new THREE.Scene();
-scene.fog = new THREE.Fog(0xc3ccd6, 150, 1100);
+scene.fog = new THREE.Fog(0xc3ccd6, 130, 720);
 const camera = new THREE.PerspectiveCamera(60, 1, 0.3, 6000);
 const sunDir = new THREE.Vector3().setFromSphericalCoords(1, THREE.MathUtils.degToRad(56), THREE.MathUtils.degToRad(130));
 const sun = new THREE.DirectionalLight(0xffdcb0, 5.5);
@@ -199,7 +201,7 @@ function startRace() {
   const { route } = town, p = S.routeAt(route, 2, 1.7);
   race = {
     me: S.newCar(p.x, p.z, p.yaw), s: 2, off: false, time: -3.5, finish: null,
-    rivals: [0.8, 0.85, 0.9].map((skill, i) => S.newRival(23 - i * 7, i % 2 ? 1.7 : -1.7, skill)),
+    free: false, lostFor: 0, rivals: [0.8, 0.85, 0.9].map((skill, i) => S.newRival(23 - i * 7, i % 2 ? 1.7 : -1.7, skill)),
   };
   race.street = S.roadAt(town.roadGrid, p.x, p.z);
   for (const a of race.rivals) Object.assign(a, S.routeAt(route, a.s, a.lat));
@@ -209,22 +211,31 @@ function startRace() {
   $('hud').hidden = false;
 }
 function putBack() {
-  if (!race || race.time < 0 || race.finish) return;
-  const p = S.routeAt(town.route, race.s);
+  if (!race || race.time < 0 || (race.finish && !race.free)) return;
+  const p = race.free ? nearestStreet() : S.routeAt(town.route, race.s);
   race.me = S.newCar(p.x, p.z, p.yaw);
   race.off = false;
+}
+
+function nearestStreet() {
+  const { me } = race; let best = Infinity, spot = me;
+  for (const s of town.roadGrid.near(me.x, me.z, 300)) {
+    const d = S.distToSegment(me.x, me.z, s);
+    if (d < best) { best = d; spot = { x: (s.ax + s.bx) / 2, z: (s.az + s.bz) / 2, yaw: Math.atan2(s.bx - s.ax, s.bz - s.az) }; }
+  }
+  return spot;
 }
 
 function tick(DT) {
   const { me, rivals } = race, { route, walls, roadGrid } = town;
   race.time += DT;
   if (race.time < 0) return;
-  const done = race.finish !== null;
+  const done = race.finish !== null && !race.free;
   const input = done ? { gas: 0, brake: me.vx > 0.6 ? 0.7 : 0, steer: 0, handbrake: false }
     : { gas: held.gas ? 1 : 0, brake: held.brake ? 1 : 0, steer: (held.left ? 1 : 0) - (held.right ? 1 : 0), handbrake: !!held.hand };
   race.gas = input.gas;
   race.street = S.roadAt(roadGrid, me.x, me.z);
-  if (!input.steer && !done && !race.off) input.steer = S.followStreet(me, route, race.s);
+  if (!input.steer && !done && !race.off && !race.free) input.steer = S.followStreet(me, route, race.s);
   S.stepCar(me, input, !!race.street, DT);
   S.collideWalls(me, walls);
   const all = [...rivals, { s: race.s, v: me.vx, lat: lateral(route, me) }];
@@ -234,7 +245,8 @@ function tick(DT) {
     if (a.time === null && a.s >= route.length - 4) { a.time = race.time; if (done) showResult(); }
   }
   ({ s: race.s, off: race.off } = S.advance(route, race.s, me.x, me.z));
-  if (!done && race.s >= route.length - 4) { race.finish = race.time; showResult(); }
+  race.lostFor = race.off ? race.lostFor + DT : 0;
+  if (race.finish === null && race.s >= route.length - 4) { race.finish = race.time; showResult(); }
 }
 function lateral(route, c) {
   const p = S.routeAt(route, race.s);
@@ -286,7 +298,7 @@ function drawMap() {
   mg.setTransform(1, 0, 0, 1, 0, 0); mg.clearRect(0, 0, n, n);
   mg.translate(n / 2, n * 0.62); mg.scale(k, k); mg.rotate(me.yaw + PI); mg.translate(-me.x, -me.z);
   mg.lineCap = mg.lineJoin = 'round';
-  mg.lineWidth = 9; mg.strokeStyle = 'rgba(255,255,255,.38)'; mg.stroke(town.mapPath);
+  mg.lineWidth = 9; mg.strokeStyle = 'rgba(255,255,255,.38)'; for (const s of town.stream.built.values()) if (hypot(s.x - me.x, s.z - me.z) < 520) mg.stroke(s.path);
   mg.lineWidth = 11; mg.strokeStyle = '#ffd400'; mg.stroke(town.routePath);
   const dot = (x, z, r, c) => { mg.beginPath(); mg.arc(x, z, r, 0, 7); mg.fillStyle = c; mg.fill(); mg.lineWidth = 3; mg.strokeStyle = '#111'; mg.stroke(); };
   dot(...town.route.pts.at(-1), 14, '#fff');
@@ -300,10 +312,10 @@ function drawHud() {
   text('gear', me.vx < -0.5 ? 'R' : v < 0.5 ? 'N' : String(drivetrain(v).gear));
   text('pos', `${place()}/4`);
   text('time', clock(max(0, race.finish ?? time)));
-  text('left', `${max(0, Math.round(town.route.length - race.s))} m to go`);
+  text('left', race.free ? 'Free drive' : `${max(0, Math.round(town.route.length - race.s))} m to go`);
   text('street', race.street?.name || (race.street ? 'Unnamed road' : 'Off road'));
   text('count', time < 0 ? String(min(3, ceil(-time))) : time < 1 ? 'Go' : '');
-  text('warn', problem || (race.off ? 'Off the route. Press R, or tap Reset, to return.' : ''));
+  text('warn', problem || (!town.stream.ready(me.x, me.z) ? 'Loading the streets ahead…' : race.off && !race.free && race.lostFor < 8 ? 'Off the route. Press R, or tap Reset, to return.' : ''));
   drawMap();
 }
 
@@ -314,6 +326,21 @@ function keepSmooth(dt) {
   if (race.time < 1 || slow < 1 / 35 || softened === 2) return;
   slow = 0; softened++;
   renderer.setPixelRatio(renderer.getPixelRatio() * 0.8); resize();
+}
+
+function streamMap(budget) {
+  const { me } = race, ahead = 2, vx = sin(me.yaw) * me.vx, vz = cos(me.yaw) * me.vx; // aim at where the car is in 2 seconds
+  town.stream.update(me.x, me.z, me.x + vx * ahead, me.z + vz * ahead, budget);
+  for (const s of town.stream.built.values()) s.detail.visible = max(abs(s.x - me.x), abs(s.z - me.z)) < 300;
+}
+// The next stretches of map are downloaded and decoded in a second thread. WORKER_CODE is worker.js, put in by build.mjs.
+let helper, asked = 0; const waiting = new Map();
+function askRegion(lat, lon) {
+  if (!helper) {
+    helper = new Worker(URL.createObjectURL(new Blob([WORKER_CODE], { type: 'text/javascript' })));
+    helper.onmessage = ({ data: { id, sections, error } }) => { const [ok, no] = waiting.get(id); waiting.delete(id); if (error) no(new Error(error)); else ok(sections); };
+  }
+  return (x, z) => new Promise((ok, no) => { waiting.set(++asked, [ok, no]); helper.postMessage({ id: asked, lat, lon, x, z }); });
 }
 
 let last = 0;
@@ -332,6 +359,7 @@ function frame(now) {
   cars[0].tilt.rotation.z = S.lerp(cars[0].tilt.rotation.z, -me.ay * 0.0035, min(1, dt * 8));
   cars[0].tilt.rotation.x = S.lerp(cars[0].tilt.rotation.x, -me.ax * 0.0025, min(1, dt * 8));
   race.rivals.forEach((a, i) => placeCar(cars[i + 1], a, a.v, 0, dt));
+  streamMap(race.time < 0 ? 12 : 4);
   moveCamera(dt); drawHud(); sound(me, race.gas ?? 0);
   draw(); checkPicture(now); globalThis.game?.record(now);
 }
@@ -375,7 +403,7 @@ async function play(getPlace) {
     let here;
     try { here = await getPlace(); } catch (e) { throw new Error(GEO_ERRORS[e.code] ?? GEO_ERRORS[2]); }
     say(here.accuracy > 1000 ? `Your device only knows your location to within ${Math.round(here.accuracy / 1000)} km. Loading streets…` : 'Loading your streets…');
-    const spot = [+here.latitude.toFixed(3), +here.longitude.toFixed(3), RADIUS]; // rounded: no server gets your exact position
+    const spot = [+here.latitude.toFixed(3), +here.longitude.toFixed(3), KNOWN + 120]; // rounded: no server gets your exact position
     let osm, backup = false;
     try { osm = await fetchTown(...spot, AbortSignal.timeout(30000)); }
     catch (e) { console.warn(e); backup = true; osm = await fetchMap(S.overpassQuery(...spot)); }
@@ -383,20 +411,23 @@ async function play(getPlace) {
     await new Promise(r => setTimeout(r, 50)); // let the message paint before the heavy work
     const map = S.parseMap(osm, here.latitude, here.longitude), route = S.findRoute(map.roads, RADIUS);
     if (!route) throw new Error('There are not enough connected streets here for a race. Try somewhere else, or race in Monaco.');
-    map.buildings = S.clearRoute(S.inView(map.buildings, route), route);
-    if (backup || map.buildings.length < 100) map.buildings.push(...S.inventBuildings(map, route));
-    const mapPath = new Path2D(), routePath = new Path2D();
-    for (const r of map.roads) r.pts.forEach((p, i) => mapPath[i ? 'lineTo' : 'moveTo'](...p));
+    map.buildings = S.clearRoute(map.buildings, route);
+    if (backup || S.inView(map.buildings, route).length < 100) map.buildings.push(...S.inventBuildings(map, route));
+    const routePath = new Path2D();
     route.pts.forEach((p, i) => routePath[i ? 'lineTo' : 'moveTo'](...p));
-    town = { route, mapPath, routePath, ...await buildWorld(map, route) };
+    town = { route, routePath, ...await buildWorld(route) };
+    town.stream = createStream(split(map, -KNOWN, -KNOWN, 2 * KNOWN), {
+      ask: askRegion(here.latitude, here.longitude), build: s => buildSection(s, town, route), drop: dropSection });
     cars = await Promise.all(COLORS.map(makeCar));
     scene.add(town.world, ...cars.map(c => c.root));
     say('Matching the picture to your graphics card…');
     await new Promise(r => setTimeout(r, 50));
     startRace(); $('hud').hidden = true;
+    streamMap(Infinity);
     race.rivals.forEach((a, i) => placeCar(cars[i + 1], a, 0, 0, 0)); placeCar(cars[0], race.me, 0, 0, 0); moveCamera(0);
     chooseQuality();
     if (isBlack()) { plainPicture(); draw(); }
+    town.warmUp(renderer, camera, scene);
     $('start').hidden = true; $('hud').hidden = false;
     last = performance.now();
     renderer.setAnimationLoop(frame);
@@ -421,3 +452,4 @@ function record(now) { // average brightness of the drawn picture (0-255), twice
 $('go').addEventListener('click', () => play(locate));
 $('demo').addEventListener('click', () => play(async () => MONACO));
 $('again').addEventListener('click', startRace);
+$('free').addEventListener('click', () => { race.free = true; $('result').hidden = true; $('free').blur(); });

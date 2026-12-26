@@ -4,6 +4,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import * as S from './sim.js';
+import { SECTION } from './stream.js';
 import treesGlb from './assets/trees.glb';
 import parked1 from './assets/parked-car.glb';
 import parked2 from './assets/parked-car_hatchback.glb';
@@ -169,63 +170,77 @@ function facade(map, normalMap, mask) {
 }
 
 /* ---------- scene ---------- */
-let seed; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647; // the same town looks the same every time
-export async function buildWorld(map, route) {
-  art ??= await loadArt();
-  seed = 1;
-  const world = new THREE.Group(), roadGrid = new S.SegmentGrid(), walls = new S.SegmentGrid();
-  const urban = min(1, map.buildings.length / 700); // dense towns are paved between buildings, open country is grass
+let seed; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647; // the same place looks the same every time
+
+// Made once and shared by every section, so new sections need no new shaders.
+let mats, props;
+function prepare() {
   const grassLook = surface(art.grass, art.grassN, 5), paved = surface(art.asphalt, art.asphaltN, 2.6), slabs = surface(art.paving, art.pavingN, 1.6);
-
-  const ground = new THREE.PlaneGeometry(9000, 9000).rotateX(-PI / 2);
-  const base = new THREE.Mesh(ground, urban > 0.85 ? patchy(std({ ...paved, color: 0xd8d0c4, normalScale: new THREE.Vector2(0.4, 0.4) }), 2) : patchy(std({ ...grassLook, color: 0xb9c296 }), 1.6));
-  base.receiveShadow = true; base.renderOrder = -10;
-  world.add(base);
-
-  const green = new Soup(), water = new Soup();
-  for (const a of map.areas) (a.water ? water : green).polygon(a.pts, 0);
-  world.add(green.mesh(patchy(layer({ ...grassLook, color: 0xb4c48a }), 1.6), -9), water.mesh(layer({ color: 0x1d3a48, roughness: 0.06 }), -8));
-
-  const kerb = new Soup(), pave = new Soup(), gutter = new Soup(), road = new Soup(), edge = new Soup(), inner = new Soup(), paint = new Soup(), tracks = new Soup();
-  map.roads.forEach((r, id) => {
-    for (let i = 1; i < r.pts.length; i++) roadGrid.add(r.pts[i - 1], r.pts[i], { w: r.w, name: r.name, id });
-    const strip = (soup, w) => { soup.ribbon(r.pts, w); soup.disc(...r.pts[0], w / 2); soup.disc(...r.pts.at(-1), w / 2); };
-    strip(pave, r.w + 4); strip(kerb, r.w + 0.36); strip(gutter, r.w + 0.06); strip(road, r.w - 0.3);
-    // A white edge line is a road painted white with a slightly narrower road on top, which keeps junctions clean.
-    if (/motorway|trunk|primary|secondary/.test(r.type)) strip(edge, r.w - 0.7);
-    strip(inner, r.w - 0.95);
-    for (const lane of [-r.w / 4, r.w / 4]) for (const wheel of [-0.78, 0.78]) tracks.ribbon(r.pts, 0.5, { shift: lane + wheel });
-  });
-  // Dashed centre lines, left out wherever another street crosses.
-  map.roads.forEach((r, id) => {
-    let gap = 6;
-    for (let i = 1; i < r.pts.length; i++) {
-      const a = r.pts[i - 1], b = r.pts[i], d = dir(a, b), len = hypot(b[0] - a[0], b[1] - a[1]);
-      if (!d) continue;
-      let t = gap;
-      for (; t + 3 < len; t += 8) {
-        const p = [a[0] + d[0] * t, a[1] + d[1] * t], q = [p[0] + d[0] * 3, p[1] + d[1] * 3];
-        if (clearOfOthers(roadGrid, id, p, 1) && clearOfOthers(roadGrid, id, q, 1)) paint.ribbon([p, q], 0.14);
-      }
-      gap = max(0, t - len);
-    }
-  });
   const tar = () => patchy(layer({ ...paved, color: 0xb4b5ba, roughness: 0.86, normalScale: new THREE.Vector2(0.3, 0.3) }), 3);
   const white = { ...paved, color: 0xffffff, emissive: 0x8c8a82, emissiveIntensity: 0.35 };
-  world.add(
-    pave.mesh(patchy(layer({ ...slabs, color: 0xf2ebdf }), 1), -7), kerb.mesh(layer({ color: 0xa9a59c, roughness: 0.9 }), -6),
-    gutter.mesh(layer({ color: 0x24242a }), -5.9), road.mesh(tar(), -5.8), edge.mesh(layer(white), -5.7), inner.mesh(tar(), -5.6),
-    paint.mesh(layer(white), -5.5), tracks.mesh(decal({ color: 0x0c0c0e, opacity: 0.16, roughness: 0.7 }), -5.4));
+  const bars = document.createElement('canvas'); bars.width = bars.height = 128;
+  const g = bars.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 128, 9); g.fillRect(0, 112, 128, 7);
+  for (let x = 4; x < 128; x += 16) g.fillRect(x, 0, 4, 128);
+  const barTexture = new THREE.CanvasTexture(bars); barTexture.wrapS = THREE.RepeatWrapping; barTexture.anisotropy = 8;
+  art.concrete.repeat.set(0.25, 0.25);
+  for (const t of [art.tiles, art.tilesN]) t.repeat.set(1 / 2.2, 1 / 2.2);
+  for (const t of [art.slate, art.slateN]) t.repeat.set(1 / 2.5, 1 / 2.5);
+  const both = { side: THREE.DoubleSide };
+  mats = {
+    base: patchy(std({ ...grassLook, color: 0xb9c296 }), 1.6),
+    town: patchy(layer({ ...paved, color: 0xd8d0c4, normalScale: new THREE.Vector2(0.4, 0.4) }), 2),
+    green: patchy(layer({ ...grassLook, color: 0xb4c48a }), 1.6), water: layer({ color: 0x1d3a48, roughness: 0.06 }),
+    pave: patchy(layer({ ...slabs, color: 0xf2ebdf }), 1), kerb: layer({ color: 0xa9a59c, roughness: 0.9 }), gutter: layer({ color: 0x24242a }),
+    road: tar(), edge: layer(white), inner: tar(), paint: layer(white), tracks: decal({ color: 0x0c0c0e, opacity: 0.16, roughness: 0.7 }),
+    ...Object.fromEntries(FACADES.map(({ name }) => [name, facade(art[name], art[name + 'N'], art[name + 'M'])])),
+    tiled: std({ map: art.tiles, normalMap: art.tilesN, vertexColors: true, roughness: 0.85, ...both }), slated: std({ map: art.slate, normalMap: art.slateN, color: 0xffffff, roughness: 0.7, ...both }),
+    flat: std({ map: art.concrete, vertexColors: true }), trim: std({ map: art.concrete, vertexColors: true, roughness: 0.9, ...both }), slabs: std({ map: art.concrete, vertexColors: true, ...both }),
+    doors: std({ map: art.door, roughness: 0.55 }), rails: std({ color: 0x26282b, roughness: 0.5, metalness: 0.6, alphaMap: barTexture, alphaTest: 0.4, ...both }),
+    covers: decal({ map: art.manhole, roughness: 0.6, metalness: 0.4, color: 0xb0b0b0 }),
+  };
+  mats.covers.onBeforeCompile = s => { s.fragmentShader = s.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\nif (distance(vMapUv, vec2(0.5)) > 0.46) discard;'); };
+
+  const trees = art.trees.children.map(tree => {
+    const parts = partsOf(tree);
+    for (const p of parts) if (p.material.alphaTest) {
+      // Leaves glow a little when the sun is behind them.
+      Object.assign(p.material, { roughness: 0.75, emissiveMap: p.material.map, side: THREE.DoubleSide }); p.material.emissive.set(0x3d5210); p.material.color.set(0xd6dfb8);
+      // Hide leaves right in front of the camera, or a roadside tree blocks the view.
+      p.material.onBeforeCompile = s => { s.fragmentShader = s.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\nif (length(vViewPosition) < 6.5) discard;'); };
+    }
+    return parts;
+  });
+  const parked = art.parked.map(model => {
+    const parts = partsOf(model);
+    for (const p of parts) {
+      p.geometry = toCreasedNormals(p.geometry, 0.45); // crisp panel edges
+      if (p.material.name === 'body') { p.tinted = true; p.material = new THREE.MeshPhysicalMaterial({ metalness: 0.35, roughness: 0.4, clearcoat: 1, clearcoatRoughness: 0.05 }); }
+      if (p.material.name === 'windows') p.material = std({ color: 0x0a0d10, roughness: 0.05, metalness: 0.3 });
+    }
+    return parts;
+  });
+  const steel = std({ color: 0x3b4044, roughness: 0.5, metalness: 0.7 }), lens = std({ color: 0xf5efdc, roughness: 0.3 }), still = new THREE.Matrix4();
+  const lamp = [
+    { geometry: new THREE.CylinderGeometry(0.06, 0.1, 7, 8).translate(0, 3.5, 0), material: steel, matrix: still },
+    { geometry: new THREE.CylinderGeometry(0.04, 0.05, 1.8, 6).rotateX(PI / 2 - 0.12).translate(0, 7.05, 0.85), material: steel, matrix: still },
+    { geometry: new THREE.BoxGeometry(0.26, 0.1, 0.7).translate(0, 7.18, 1.9), material: steel, matrix: still },
+    { geometry: new THREE.BoxGeometry(0.2, 0.03, 0.56).translate(0, 7.12, 1.9), material: lens, matrix: still },
+  ];
+  props = { trees, parked, lamp };
+}
+// What is always there: open ground, the racing line and the finish. Sections of the real map are added with buildSection.
+export async function buildWorld(route) {
+  art ??= await loadArt();
+  if (!mats) prepare();
+  const world = new THREE.Group(), roadGrid = new S.SegmentGrid(), walls = new S.SegmentGrid();
+  const ground = new THREE.PlaneGeometry(9000, 9000).rotateX(-PI / 2), base = new THREE.Mesh(ground, mats.base);
+  base.receiveShadow = true; base.renderOrder = -10;
+  world.add(base);
 
   // Racing line: green to accelerate, red where you should already be braking.
   const line = new Soup(), go = new THREE.Color(0x1fd07a), stop = new THREE.Color(0xff3b1f);
   line.ribbon(route.pts, 0.35, { colorAt: i => go.clone().lerp(stop, S.clamp((route.speed[i] - route.speed[min(i + 6, route.speed.length - 1)]) / 4, 0, 1)) });
   world.add(line.mesh(decal({ vertexColors: true, opacity: 0.5 }), -5.2));
-
-  addBuildings(world, map, roadGrid, walls);
-  const near = nearRoute(route);
-  addTrees(world, map, near, roadGrid, walls, urban);
-  addStreetFurniture(world, map, route, near, roadGrid, walls);
   addFinish(world, route);
   world.traverse(o => { o.matrixAutoUpdate = false; o.updateMatrix(); });
   // The ground moves along in 1 km steps, so its edge stays beyond the fog however far you drive. The texture stays put.
@@ -239,45 +254,119 @@ export async function buildWorld(map, route) {
     uv.needsUpdate = true;
   };
   moveGround(0, 0);
-  return { world, roadGrid, walls, moveGround };
+  // Prepares every shader and texture before the race, so that the first lake or lamp on the way does not cause a hitch.
+  const warmUp = (renderer, camera, scene) => {
+    const all = new THREE.Group(), tri = new Soup(), white = new THREE.Color(1, 1, 1);
+    tri.tri(tri.vert(0, 0, 0, 0, 0, white), tri.vert(1, 0, 0, 1, 0, white), tri.vert(0, 0, 1, 0, 1, white));
+    for (const m of Object.values(mats)) all.add(tri.mesh(m));
+    for (const parts of [...props.trees, ...props.parked, props.lamp]) scatter(all, parts, [{ x: 0, z: 0, yaw: 0, color: white }]);
+    renderer.compile(all, camera, scene);
+    for (const t of Object.values(art)) if (t.isTexture) renderer.initTexture(t);
+    dispose(all);
+  };
+  return { world, roadGrid, walls, moveGround, warmUp };
+}
+function dispose(group) { // materials, and the shapes that instances copy, are shared and stay
+  group.traverse(o => { if (o.isInstancedMesh) o.dispose(); else if (o.isMesh) o.geometry.dispose(); });
+}
+
+const SMALL = new Set(['doors', 'slabs', 'rails', 'covers', 'paint']); // these, lamps and parked cars are only drawn nearby
+// Builds one section of the map a little at a time: every `yield` is a chance to go and draw a frame.
+export function* buildSection(section, { world, roadGrid, walls }, route) {
+  seed = 1 + abs(section.i * 7919 + section.j * 104729) % 2147483646;
+  const group = new THREE.Group(), detail = new THREE.Group(), segments = [], path = new Path2D();
+  const x0 = section.i * SECTION, z0 = section.j * SECTION, covered = section.buildings.reduce((sum, { pts }) => sum + abs(THREE.ShapeUtils.area(pts.map(([x, y]) => ({ x, y })))), 0) / SECTION ** 2;
+  const urban = min(1, covered / 0.25); // dense towns are paved between buildings, suburbs and open country are grass
+  const add = (to, meshes) => { for (const m of meshes) { m.matrixAutoUpdate = false; m.updateMatrix(); to.add(m); } };
+  const put = (soup, name, order) => { if (!soup.idx.length) return; const m = soup.mesh(mats[name], order); if (order === undefined) m.castShadow = true; add(SMALL.has(name) ? detail : group, [m]); };
+  // Streets here and just outside, for keeping things off them. Walls here only; both also go into the shared grids that the cars use.
+  const near = new S.SegmentGrid(), local = new S.SegmentGrid();
+  const wall = (a, b, data) => { local.add(a, b, data); segments.push([walls, walls.add(a, b, data)]); };
+  for (const r of section.around) for (let i = 1; i < r.pts.length; i++) near.add(r.pts[i - 1], r.pts[i], { w: r.w, id: r.id });
+  group.add(detail); world.add(group);
+
+  if (urban > 0.8) { const town = new Soup(); town.polygon([[x0, z0], [x0 + SECTION, z0], [x0 + SECTION, z0 + SECTION], [x0, z0 + SECTION]], 0); put(town, 'town', -9.5); }
+  const green = new Soup(), water = new Soup();
+  for (const a of section.areas) (a.water ? water : green).polygon(a.pts, 0);
+  put(green, 'green', -9); put(water, 'water', -8);
+  yield;
+
+  const kerb = new Soup(), pave = new Soup(), gutter = new Soup(), road = new Soup(), edge = new Soup(), inner = new Soup(), paint = new Soup(), tracks = new Soup();
+  for (const r of section.roads) {
+    r.pts.forEach((p, i) => { path[i ? 'lineTo' : 'moveTo'](...p); if (i) segments.push([roadGrid, roadGrid.add(r.pts[i - 1], p, { w: r.w, name: r.name })]); });
+    const strip = (soup, w) => { soup.ribbon(r.pts, w); soup.disc(...r.pts[0], w / 2); soup.disc(...r.pts.at(-1), w / 2); };
+    strip(pave, r.w + 4); strip(kerb, r.w + 0.36); strip(gutter, r.w + 0.06); strip(road, r.w - 0.3);
+    // A white edge line is a road painted white with a slightly narrower road on top, which keeps junctions clean.
+    if (/motorway|trunk|primary|secondary/.test(r.type)) strip(edge, r.w - 0.7);
+    strip(inner, r.w - 0.95);
+    for (const lane of [-r.w / 4, r.w / 4]) for (const wheel of [-0.78, 0.78]) tracks.ribbon(r.pts, 0.5, { shift: lane + wheel });
+    yield;
+  }
+  // Dashed centre lines, left out wherever another street crosses.
+  for (const r of section.roads) {
+    let next = 6;
+    for (let i = 1; i < r.pts.length; i++) {
+      const a = r.pts[i - 1], b = r.pts[i], d = dir(a, b), len = hypot(b[0] - a[0], b[1] - a[1]);
+      if (!d) continue;
+      let t = next;
+      for (; t + 3 < len; t += 8) {
+        const p = [a[0] + d[0] * t, a[1] + d[1] * t], q = [p[0] + d[0] * 3, p[1] + d[1] * 3];
+        if (clearOfOthers(near, r.id, p, 1) && clearOfOthers(near, r.id, q, 1)) paint.ribbon([p, q], 0.14);
+      }
+      next = max(0, t - len);
+    }
+    yield;
+  }
+  put(pave, 'pave', -7); put(kerb, 'kerb', -6); put(gutter, 'gutter', -5.9); put(road, 'road', -5.8); yield;
+  put(edge, 'edge', -5.7); put(inner, 'inner', -5.6); put(paint, 'paint', -5.5); put(tracks, 'tracks', -5.4); yield;
+
+  const here = route.pts.filter(([x, z]) => x > x0 - 10 && x < x0 + SECTION + 10 && z > z0 - 10 && z < z0 + SECTION + 10);
+  yield* addBuildings(section, put, near, wall);
+  yield* addTrees(section, m => add(group, m), near, local, wall, urban);
+  yield* addStreetFurniture(section, m => add(detail, m), put, here, near, local, wall, urban);
+  return { group, detail, segments, path, x: x0 + SECTION / 2, z: z0 + SECTION / 2 };
+}
+export function dropSection({ group, segments }) {
+  group.removeFromParent(); dispose(group);
+  for (const [grid, s] of segments) grid.remove(s);
 }
 function clearOfOthers(roadGrid, id, p, margin) {
   for (const s of roadGrid.near(...p, 14)) if (s.id !== id && S.distToSegment(...p, s) < s.w / 2 + margin) return false;
   return true;
 }
-const nearRoute = route => ([x, z], d) => route.pts.some((p, i) => i % 10 === 0 && hypot(p[0] - x, p[1] - z) < d);
 
 /* ---------- buildings ---------- */
 const FACADES = [['plaster', '#e9dcc4 #dcc6a4 #d3ad86 #ece7dc #c9c4ba #d19d7c #e2d09a #cfd4d2'], ['brick', '#9c5a43 #84452f #a9705a #b98a6a #cfc3b3'], ['block', '#ffffff #e8dcc8 #d4cabb']]
   .map(([name, list]) => ({ name, tints: list.split(' ').map(c => new THREE.Color(c)) }));
 
-function addBuildings(world, map, roadGrid, walls) {
+function* addBuildings({ buildings }, put, near, wall) {
   const sides = Object.fromEntries(FACADES.map(f => [f.name, new Soup()]));
   const tiled = new Soup(), slated = new Soup(), flat = new Soup(), trim = new Soup(), doors = new Soup(), slabs = new Soup(), rails = new Soup();
   const tileTints = ['#a5533a', '#8f4a37', '#b56a4a'].map(c => new THREE.Color(c)), stone = new THREE.Color('#b8b2a6'), dark = new THREE.Color('#77736c');
-  for (const b of map.buildings) {
+  for (const b of buildings) {
+    yield;
     const n = b.pts.length, pick = k => floor(abs(sin(b.seed * 913 + k) * 4375.5) % 1 * 1000);
-    const f = FACADES[b.h > 20 ? [0, 2, 2][pick(1) % 3] : [0, 0, 0, 1, 1][pick(1) % 5]], tint = f.tints[pick(2) % f.tints.length], wall = sides[f.name];
+    const f = FACADES[b.h > 20 ? [0, 2, 2][pick(1) % 3] : [0, 0, 0, 1, 1][pick(1) % 5]], tint = f.tints[pick(2) % f.tints.length], side = sides[f.name];
     const floors = max(1, Math.round(b.h / 3.2)), fh = b.h / floors, balconies = b.h > 8 && pick(3) % 5 < 2;
     b.pts.forEach((p, i) => {
       const q = b.pts[(i + 1) % n], d = dir(p, q), len = hypot(q[0] - p[0], q[1] - p[1]);
-      walls.add(p, q);
+      wall(p, q);
       if (!d) return;
       const bays = len < 2 ? 0 : max(1, Math.round(len / 3.2)), u = bays || 0.12, step = len / max(1, bays), out = [d[1], -d[0]];
-      const put = (soup, along, off, y, a, c, col) => soup.vert(p[0] + d[0] * along + out[0] * off, y, p[1] + d[1] * along + out[1] * off, a, c, col);
-      wall.quad(put(wall, 0, 0, 0, 0, 0, tint), put(wall, 0, 0, b.h, 0, floors, tint), put(wall, len, 0, b.h, u, floors, tint), put(wall, len, 0, 0, u, 0, tint));
+      const at = (soup, along, off, y, a, c, col) => soup.vert(p[0] + d[0] * along + out[0] * off, y, p[1] + d[1] * along + out[1] * off, a, c, col);
+      side.quad(at(side, 0, 0, 0, 0, 0, tint), at(side, 0, 0, b.h, 0, floors, tint), at(side, len, 0, b.h, u, floors, tint), at(side, len, 0, 0, u, 0, tint));
       let street = false;
-      for (const _ of roadGrid.near((p[0] + q[0]) / 2 + out[0] * 6, (p[1] + q[1]) / 2 + out[1] * 6, 14)) { street = true; break; }
+      for (const _ of near.near((p[0] + q[0]) / 2 + out[0] * 6, (p[1] + q[1]) / 2 + out[1] * 6, 14)) { street = true; break; }
       if (!street || bays < 2) return;
-      const at = step * max(1, floor(bays / 2)); // between two windows
-      doors.quad(put(doors, at - 0.5, 0.05, 0, 0, 0), put(doors, at - 0.5, 0.05, 2.25, 0, 1), put(doors, at + 0.5, 0.05, 2.25, 1, 1), put(doors, at + 0.5, 0.05, 0, 1, 0));
+      const mid = step * max(1, floor(bays / 2)); // between two windows
+      doors.quad(at(doors, mid - 0.5, 0.05, 0, 0, 0), at(doors, mid - 0.5, 0.05, 2.25, 0, 1), at(doors, mid + 0.5, 0.05, 2.25, 1, 1), at(doors, mid + 0.5, 0.05, 0, 1, 0));
       if (balconies) for (let fl = 1; fl < floors; fl++) for (let k = 0; k < bays; k++) {
         if ((k + pick(4)) % 2) continue;
         const a = step * (k + 0.5) - 1.05, e = a + 2.1, y = fl * fh + 0.12, r = 0.85;
-        for (const y1 of [y, y - 0.14]) slabs.quad(put(slabs, a, 0, y1, 0, 0, stone), put(slabs, e, 0, y1, 2, 0, stone), put(slabs, e, r, y1, 2, 1, stone), put(slabs, a, r, y1, 0, 1, stone));
-        slabs.quad(put(slabs, a, r, y - 0.14, 0, 0, stone), put(slabs, a, r, y, 0, 0.1, stone), put(slabs, e, r, y, 2, 0.1, stone), put(slabs, e, r, y - 0.14, 2, 0, stone));
-        rails.quad(put(rails, a, r, y, 0, 0), put(rails, a, r, y + 1, 0, 1), put(rails, e, r, y + 1, 2.1, 1), put(rails, e, r, y, 2.1, 0));
-        for (const x of [a, e]) rails.quad(put(rails, x, 0, y, 0, 0), put(rails, x, 0, y + 1, 0, 1), put(rails, x, r, y + 1, r, 1), put(rails, x, r, y, r, 0));
+        for (const y1 of [y, y - 0.14]) slabs.quad(at(slabs, a, 0, y1, 0, 0, stone), at(slabs, e, 0, y1, 2, 0, stone), at(slabs, e, r, y1, 2, 1, stone), at(slabs, a, r, y1, 0, 1, stone));
+        slabs.quad(at(slabs, a, r, y - 0.14, 0, 0, stone), at(slabs, a, r, y, 0, 0.1, stone), at(slabs, e, r, y, 2, 0.1, stone), at(slabs, e, r, y - 0.14, 2, 0, stone));
+        rails.quad(at(rails, a, r, y, 0, 0), at(rails, a, r, y + 1, 0, 1), at(rails, e, r, y + 1, 2.1, 1), at(rails, e, r, y, 2.1, 0));
+        for (const x of [a, e]) rails.quad(at(rails, x, 0, y, 0, 0), at(rails, x, 0, y + 1, 0, 1), at(rails, x, r, y + 1, r, 1), at(rails, x, r, y, r, 0));
       }
     });
     trim.band(b.pts, 0.05, 0, 0.45, dark);
@@ -290,22 +379,7 @@ function addBuildings(world, map, roadGrid, walls) {
       trim.band(b.pts, 0.28, b.h - 0.3, b.h + 0.12, f.name === 'plaster' ? tint : stone);
     }
   }
-  const bars = document.createElement('canvas'); bars.width = bars.height = 128;
-  const g = bars.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 128, 9); g.fillRect(0, 112, 128, 7);
-  for (let x = 4; x < 128; x += 16) g.fillRect(x, 0, 4, 128);
-  const barTexture = new THREE.CanvasTexture(bars); barTexture.wrapS = THREE.RepeatWrapping; barTexture.anisotropy = 8;
-  art.concrete.repeat.set(0.25, 0.25);
-  for (const t of [art.tiles, art.tilesN]) t.repeat.set(1 / 2.2, 1 / 2.2);
-  for (const t of [art.slate, art.slateN]) t.repeat.set(1 / 2.5, 1 / 2.5);
-  const both = { side: THREE.DoubleSide };
-  const meshes = [
-    ...FACADES.map(({ name }) => sides[name].mesh(facade(art[name], art[name + 'N'], art[name + 'M']))),
-    tiled.mesh(std({ map: art.tiles, normalMap: art.tilesN, vertexColors: true, roughness: 0.85, ...both })), slated.mesh(std({ map: art.slate, normalMap: art.slateN, color: 0xffffff, roughness: 0.7, ...both })),
-    flat.mesh(std({ map: art.concrete, vertexColors: true })), trim.mesh(std({ map: art.concrete, vertexColors: true, roughness: 0.9, ...both })), slabs.mesh(std({ map: art.concrete, vertexColors: true, ...both })),
-    doors.mesh(std({ map: art.door, roughness: 0.55 })), rails.mesh(std({ color: 0x26282b, roughness: 0.5, metalness: 0.6, alphaMap: barTexture, alphaTest: 0.4, ...both })),
-  ];
-  meshes.forEach(m => { m.castShadow = true; });
-  world.add(...meshes.filter(m => m.geometry.index.count));
+  for (const [name, soup] of Object.entries({ ...sides, tiled, slated, flat, trim, slabs, doors, rails })) { put(soup, name); yield; }
 }
 
 function hipRoof(roof, b, col) {
@@ -329,18 +403,18 @@ function hipRoof(roof, b, col) {
 
 /* ---------- repeated objects ---------- */
 // Copies `parts` to every spot, grouped into 90 m squares so that squares out of view cost nothing.
-function scatter(world, parts, spots) {
+function scatter(group, parts, spots) {
   const squares = new Map(), m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
   for (const s of spots) { const k = floor(s.x / 90) + ',' + floor(s.z / 90); squares.set(k, [...squares.get(k) ?? [], s]); }
-  for (const group of squares.values()) for (const part of parts) {
-    const mesh = new THREE.InstancedMesh(part.geometry, part.material, group.length);
-    group.forEach((s, i) => {
+  for (const some of squares.values()) for (const part of parts) {
+    const mesh = new THREE.InstancedMesh(part.geometry, part.material, some.length);
+    some.forEach((s, i) => {
       m.compose(new THREE.Vector3(s.x, 0, s.z), q.setFromAxisAngle(up, s.yaw), new THREE.Vector3().setScalar(s.scale ?? 1));
       mesh.setMatrixAt(i, m.multiply(part.matrix));
       if (part.tinted) mesh.setColorAt(i, s.color);
     });
     mesh.castShadow = mesh.receiveShadow = true;
-    world.add(mesh);
+    group.add(mesh);
   }
 }
 function partsOf(model) {
@@ -350,14 +424,14 @@ function partsOf(model) {
   return parts;
 }
 
-function addTrees(world, map, near, roadGrid, walls, urban) {
-  const spots = [...map.trees], free = (x, z) => {
-    for (const s of roadGrid.near(x, z, 14)) if (S.distToSegment(x, z, s) < s.w / 2 + 1) return false;
-    for (const _ of walls.near(x, z, 3)) return false;
-    return !map.buildings.some(b => abs(b.pts[0][0] - x) < 80 && abs(b.pts[0][1] - z) < 80 && S.inside(b.pts, x, z));
+function* addTrees({ trees, roads, buildings }, add, near, local, wall, urban) {
+  const spots = [...trees], free = (x, z) => {
+    for (const s of near.near(x, z, 14)) if (S.distToSegment(x, z, s) < s.w / 2 + 1) return false;
+    for (const _ of local.near(x, z, 3)) return false;
+    return !buildings.some(b => abs(b.pts[0][0] - x) < 80 && abs(b.pts[0][1] - z) < 80 && S.inside(b.pts, x, z));
   };
   // Mapped trees are rare, so line some of the streets as well.
-  for (const r of map.roads) for (let i = 1, along = 0, next = 6; i < r.pts.length; i++) {
+  for (const r of roads) for (let i = 1, along = 0, next = 6; i < r.pts.length; i++) {
     const a = r.pts[i - 1], b = r.pts[i], d = dir(a, b), len = hypot(b[0] - a[0], b[1] - a[1]);
     if (!d) continue;
     for (; next < along + len; next += 12) for (const side of [-1, 1]) {
@@ -368,28 +442,26 @@ function addTrees(world, map, near, roadGrid, walls, urban) {
     }
     along += len;
   }
-  // Only trees you can see from the race, and few enough for a phone.
-  const good = spots.filter(p => near(p, 110) && free(...p)).sort(() => rnd() - 0.5).slice(0, 700)
-    .map(([x, z]) => ({ x, z, yaw: rnd() * 6.3, scale: 0.095 + rnd() * 0.055 })); // the models are about 75 units tall
-  for (const s of good) walls.add([s.x, s.z], [s.x, s.z]);
-  art.trees.children.forEach((tree, i, all) => {
-    const parts = partsOf(tree);
-    for (const p of parts) if (p.material.alphaTest) {
-      // Leaves glow a little when the sun is behind them.
-      Object.assign(p.material, { roughness: 0.75, emissiveMap: p.material.map, side: THREE.DoubleSide }); p.material.emissive.set(0x3d5210); p.material.color.set(0xd6dfb8);
-      // Hide leaves right in front of the camera, or a roadside tree blocks the view.
-      p.material.onBeforeCompile = s => { s.fragmentShader = s.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\nif (length(vViewPosition) < 6.5) discard;'); };
-    }
-    scatter(world, parts, good.filter((_, k) => k % all.length === i));
-  });
+  for (let i = spots.length - 1; i > 0; i--) { const k = floor(rnd() * (i + 1)); [spots[i], spots[k]] = [spots[k], spots[i]]; }
+  const good = [];
+  for (const [x, z] of spots) {
+    if (good.length === 45) break; // few enough for a phone
+    if (free(x, z)) { good.push({ x, z, yaw: rnd() * 6.3, scale: 0.095 + rnd() * 0.055 }); wall([x, z], [x, z]); } // the models are about 75 units tall
+    yield;
+  }
+  for (const [i, parts] of props.trees.entries()) { yield* place(add, parts, good.filter((_, k) => k % props.trees.length === i)); }
+}
+function* place(add, parts, spots) {
+  const group = new THREE.Group(); scatter(group, parts, spots); yield;
+  add(group.children.slice());
 }
 
-function addStreetFurniture(world, map, route, near, roadGrid, walls) {
+function* addStreetFurniture({ roads }, add, put, route, near, local, wall, urban) {
   const parked = [], lamps = [], covers = new Soup();
   const paints = ['#d9dbdc', '#1a1c1f', '#7d8287', '#8e1f1c', '#23395c', '#b9b4a6', '#f1f1ee', '#3c4a3f'].map(c => new THREE.Color(c));
   // Free of walls, and clear of the line the rivals drive.
-  const open = ([x, z], r) => { for (const _ of walls.near(x, z, r)) return false; return !route.pts.some(p => hypot(p[0] - x, p[1] - z) < 3 + r * 0.5); };
-  map.roads.forEach((r, id) => {
+  const open = ([x, z], r) => { for (const _ of local.near(x, z, r)) return false; return !route.some(p => hypot(p[0] - x, p[1] - z) < 3 + r * 0.5); };
+  for (const r of roads) {
     let along = 0, nextCar = 10, nextLamp = 14, nextCover = 25, flip = 1;
     for (let i = 1; i < r.pts.length; i++) {
       const a = r.pts[i - 1], b = r.pts[i], d = dir(a, b), len = hypot(b[0] - a[0], b[1] - a[1]);
@@ -398,44 +470,27 @@ function addStreetFurniture(world, map, route, near, roadGrid, walls) {
       for (; nextCar < along + len; nextCar += 7) for (const side of [-1, 1]) {
         // Half on the pavement, so the road stays wide enough to race.
         const p = at(nextCar, side * (r.w / 2 + 0.95));
-        if (rnd() > 0.2 || !/residential|living|tertiary|unclassified/.test(r.type) || !near(p, 90) || !clearOfOthers(roadGrid, id, p, 6) || !open(p, 1.6)) continue;
+        if (rnd() > 0.2 * urban || parked.length === 16 || !/residential|living|tertiary|unclassified/.test(r.type) || !clearOfOthers(near, r.id, p, 6) || !open(p, 1.6)) continue;
         parked.push({ x: p[0], z: p[1], yaw: Math.atan2(d[0], d[1]) + (side > 0 ? PI : 0), color: paints[floor(rnd() * paints.length)] });
-        walls.add([p[0] - d[0] * 1.6, p[1] - d[1] * 1.6], [p[0] + d[0] * 1.6, p[1] + d[1] * 1.6], { low: true });
+        wall([p[0] - d[0] * 1.6, p[1] - d[1] * 1.6], [p[0] + d[0] * 1.6, p[1] + d[1] * 1.6], { low: true });
       }
       for (; nextLamp < along + len; nextLamp += 32, flip = -flip) {
         const p = at(nextLamp, flip * (r.w / 2 + 0.7));
-        if (!near(p, 110) || !clearOfOthers(roadGrid, id, p, 1) || !open(p, 0.8)) continue;
+        if (urban < 0.25 || !clearOfOthers(near, r.id, p, 1) || !open(p, 0.8)) continue; // country roads are not lit
         lamps.push({ x: p[0], z: p[1], yaw: Math.atan2(d[1] * flip, -d[0] * flip) }); // the arm reaches over the road
-        walls.add(p, p);
+        wall(p, p);
       }
       for (; nextCover < along + len; nextCover += 45) {
         const [x, z] = at(nextCover, r.w * 0.2), q = [[-1, -1], [-1, 1], [1, 1], [1, -1]].map(([u, v]) => covers.vert(x + u * 0.42, 0, z + v * 0.42, (u + 1) / 2, (v + 1) / 2));
-        covers.quad(...q);
+        if (urban) covers.quad(...q);
       }
       along += len;
     }
-  });
-  art.parked.forEach((model, i) => {
-    const parts = partsOf(model);
-    for (const p of parts) {
-      p.geometry = toCreasedNormals(p.geometry, 0.45); // crisp panel edges
-      if (p.material.name === 'body') { p.tinted = true; p.material = new THREE.MeshPhysicalMaterial({ metalness: 0.35, roughness: 0.4, clearcoat: 1, clearcoatRoughness: 0.05 }); }
-      if (p.material.name === 'windows') p.material = std({ color: 0x0a0d10, roughness: 0.05, metalness: 0.3 });
-    }
-    scatter(world, parts, parked.filter((_, k) => k % 2 === i));
-  });
-
-  const steel = std({ color: 0x3b4044, roughness: 0.5, metalness: 0.7 }), lens = std({ color: 0xf5efdc, roughness: 0.3 }), still = new THREE.Matrix4();
-  scatter(world, [
-    { geometry: new THREE.CylinderGeometry(0.06, 0.1, 7, 8).translate(0, 3.5, 0), material: steel, matrix: still },
-    { geometry: new THREE.CylinderGeometry(0.04, 0.05, 1.8, 6).rotateX(PI / 2 - 0.12).translate(0, 7.05, 0.85), material: steel, matrix: still },
-    { geometry: new THREE.BoxGeometry(0.26, 0.1, 0.7).translate(0, 7.18, 1.9), material: steel, matrix: still },
-    { geometry: new THREE.BoxGeometry(0.2, 0.03, 0.56).translate(0, 7.12, 1.9), material: lens, matrix: still },
-  ], lamps);
-
-  const coverMat = decal({ map: art.manhole, roughness: 0.6, metalness: 0.4, color: 0xb0b0b0 });
-  coverMat.onBeforeCompile = s => { s.fragmentShader = s.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\nif (distance(vMapUv, vec2(0.5)) > 0.46) discard;'); };
-  world.add(covers.mesh(coverMat, -5.3));
+    yield;
+  }
+  for (const [i, parts] of props.parked.entries()) { yield* place(add, parts, parked.filter((_, k) => k % 2 === i)); }
+  yield* place(add, props.lamp, lamps);
+  put(covers, 'covers', -5.3);
 }
 
 function addFinish(world, route) {
