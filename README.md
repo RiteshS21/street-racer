@@ -1,5 +1,7 @@
 # Street Racer
 
+**Play it: https://riteshs21.github.io/street-racer/**
+
 Open `index.html` in a browser and choose **Use my location**. The game loads the real streets, buildings, parks, water and trees around you from Overture Maps (OpenStreetMap plus Microsoft's and Google's satellite-traced buildings) and races you through them, in one of eleven vehicles common in India, from an auto-rickshaw to a painted lorry. Your rivals drive the same type. The map keeps loading ahead of the car, so you can leave the route, or choose **Keep driving** after the finish. If Overture is unreachable at the start, a free OpenStreetMap server supplies the start area only; beyond about 1 km the map then ends until Overture answers again.
 
 **Traffic.** Simulated vehicles share the streets, on the side people drive on there. How many there are depends on the time of day. With a free TomTom key, entered on the start screen, they follow the live speed of each street. Do not build a key into the page: it is public, so anyone could use it up.
