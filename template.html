@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Street Racer</title>
+<style>
+:root{--sign:#00539f;--ink:#fff;--line:#ffd400;--safe:env(safe-area-inset-bottom)}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{margin:0;height:100%;overflow:hidden;background:#2b2d30;color:var(--ink);font:500 17px/1.45 "Overpass","Highway Gothic","Arial Narrow","Roboto Condensed",Arial,sans-serif;overscroll-behavior:none}
+#view{position:fixed;inset:0;width:100%;height:100%;display:block}
+button{font:inherit;font-weight:700;min-height:48px;padding:10px 22px;border:0;border-radius:8px;cursor:pointer;color:#14171a;background:var(--line)}
+button:hover{background:#ffe250}button:disabled{opacity:.55;cursor:progress}
+button:focus-visible{outline:3px solid #fff;outline-offset:3px}
+button.quiet{background:none;color:#fff;box-shadow:inset 0 0 0 2px #fff}
+button.quiet:hover{background:#ffffff22}
+#start{position:fixed;inset:0;overflow:auto;display:grid;place-items:center;padding:24px 16px;
+ background:repeating-linear-gradient(0deg,var(--line) 0 90px,transparent 90px 190px) 50% 0/14px 100% no-repeat,linear-gradient(90deg,#3a3c40,#4a4c50 50%,#3a3c40)}
+.sign{width:min(560px,100%);background:var(--sign);border-radius:22px;padding:34px;box-shadow:inset 0 0 0 5px var(--sign),inset 0 0 0 9px #fff,0 24px 60px #0008}
+h1{margin:0 0 10px;font-size:clamp(40px,10vw,60px);line-height:1;letter-spacing:-.01em}
+.sign p{margin:0 0 20px;max-width:44ch}
+.row{display:flex;flex-wrap:wrap;gap:12px}
+#status{min-height:1.5em;margin:18px 0 0!important}#status.bad{color:#ffe250;font-weight:700}
+.sign small{display:block;margin-top:14px;font-size:14px;line-height:1.45;color:#dbe9f7}
+a{color:inherit}
+#hud{position:fixed;inset:0;pointer-events:none;text-shadow:0 1px 3px #000b}
+#hud>*{position:absolute}
+#rank{left:22px;top:16px}#pos{font-size:52px;font-weight:800;line-height:1}#time,#left{font-variant-numeric:tabular-nums}
+#name{top:18px;left:50%;transform:translateX(-50%);max-width:44vw;background:var(--sign);border-radius:7px;padding:6px 16px;box-shadow:inset 0 0 0 2px #fff;text-shadow:none;font-weight:700;text-align:center}
+#map{right:16px;top:16px;width:170px;height:170px;border-radius:50%;background:#15181cb0}
+#dial{right:26px;bottom:26px;text-align:right}#speed{font-size:84px;font-weight:800;line-height:.9;font-variant-numeric:tabular-nums}
+#count{inset:26% 0 auto;text-align:center;font-size:140px;font-weight:800;line-height:1}
+#warn{inset:auto 0 24%;text-align:center;font-weight:700;color:#ffe250;font-size:20px}
+#credit{left:22px;bottom:12px;font-size:13px;pointer-events:auto}
+#reset{right:16px;top:196px;pointer-events:auto;min-height:44px;padding:6px 16px;background:#15181cb0;color:#fff}
+#pads{display:none;inset:auto 14px calc(38px + var(--safe));justify-content:space-between}
+#pads div{display:flex;gap:10px}
+#pads button{pointer-events:auto;touch-action:none;user-select:none;-webkit-user-select:none;width:76px;height:76px;padding:0;border-radius:50%;background:#15181c99;color:#fff;box-shadow:inset 0 0 0 2px #fff9}
+@media(pointer:coarse){#pads{display:flex}#dial{bottom:calc(130px + var(--safe))}#speed{font-size:60px}}
+@media(max-width:600px){#map{width:118px;height:118px}#reset{top:142px}#rank{left:14px}#pos{font-size:40px}#name{top:112px;max-width:56vw;left:14px;transform:none;font-size:15px;padding:4px 12px}#pads{bottom:calc(58px + var(--safe))}#dial{bottom:calc(150px + var(--safe))}#count{font-size:100px}#credit{left:14px;bottom:8px}}
+#result{position:fixed;inset:0;display:grid;place-items:center;padding:16px;background:#0006}
+#result .sign{width:min(420px,100%)}h2{margin:0 0 12px;font-size:40px;line-height:1.05}
+#table{margin:0 0 22px;padding-left:1.4em;white-space:pre-wrap;font-variant-numeric:tabular-nums}.you{color:var(--line);font-weight:700}
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+<main id="start"><div class="sign">
+  <h1>Street Racer</h1>
+  <p>Race three rivals through the real streets around you. Your browser will ask for your location first.</p>
+  <div class="row"><button id="go">Use my location</button><button id="demo" class="quiet">Race in Monaco</button></div>
+  <p id="status" role="status"></p>
+  <small>Arrow keys or WASD to drive, Space for the handbrake, R to return to the route, M to mute. On a phone, use the buttons on screen.</small>
+  <small>The map comes from Overture Maps, stored on Amazon, which sees only the 2 km map squares you load. If that fails, your location, rounded to about 100 m, goes to a backup map server. This game stores nothing. Where no buildings are mapped at all, the game invents some. This is a game: don't play it while driving.</small>
+</div></main>
+<div id="hud" hidden>
+  <div id="rank"><div id="pos"></div><div id="time"></div><div id="left"></div></div>
+  <div id="name"><span id="street"></span></div>
+  <canvas id="map" width="340" height="340" aria-hidden="true"></canvas>
+  <button id="reset">Reset</button>
+  <div id="count" aria-live="assertive"></div>
+  <div id="warn" role="status"></div>
+  <div id="dial"><div id="speed"></div>km/h, gear <span id="gear"></span></div>
+  <div id="pads">
+    <div><button data-hold="left" aria-label="Steer left">Left</button><button data-hold="right" aria-label="Steer right">Right</button></div>
+    <div><button data-hold="brake">Brake</button><button data-hold="gas">Gas</button></div>
+  </div>
+  <div id="credit">Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>, <a href="https://docs.overturemaps.org/attribution/" target="_blank" rel="noopener">Overture Maps</a>, Microsoft, Google. <a href="https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CarConcept" target="_blank" rel="noopener">Car model</a> © Darmstadt Graphics Group, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>, modified</div>
+</div>
+<div id="result" hidden><div class="sign" role="dialog" aria-labelledby="place"><h2 id="place"></h2><ol id="table"></ol><button id="again">Race again</button></div></div>
+<script type="module">/*GAME*/</script>
+</body>
+</html>

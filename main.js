@@ -1,0 +1,406 @@
+import * as THREE from 'three';
+import { Sky } from 'three/addons/objects/Sky.js';
+import carGlb from './assets/car.glb';
+import { buildWorld, loadModel } from './world.js';
+import { fetchTown } from './overture.js';
+import * as S from './sim.js';
+
+const { hypot, sin, cos, min, max, abs, PI, floor, ceil } = Math;
+const $ = id => document.getElementById(id);
+const RADIUS = 900, DT = 1 / 120, PHONE = matchMedia('(pointer: coarse)').matches;
+const MONACO = { latitude: 43.7347, longitude: 7.4213, accuracy: 0 };
+// This mirror allows use by any project; the main overpass-api.de server asks apps not to use it.
+const OVERPASS = 'https://overpass.private.coffee/api/interpreter';
+
+/* ---------- renderer, sky, sun ---------- */
+const renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: true });
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.6;
+renderer.shadowMap.enabled = true;
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog(0xc3ccd6, 150, 1100);
+const camera = new THREE.PerspectiveCamera(60, 1, 0.3, 6000);
+const sunDir = new THREE.Vector3().setFromSphericalCoords(1, THREE.MathUtils.degToRad(56), THREE.MathUtils.degToRad(130));
+const sun = new THREE.DirectionalLight(0xffdcb0, 5.5);
+sun.castShadow = true;
+sun.shadow.mapSize.setScalar(2048);
+Object.assign(sun.shadow.camera, { left: -95, right: 95, top: 95, bottom: -95, near: 1, far: 500 });
+sun.shadow.normalBias = 0.08;
+scene.add(sun, sun.target);
+const sky = new Sky();
+// Rounding can push these out of range on some graphics cards, and one bad pixel here would turn all lighting black.
+sky.material.fragmentShader = sky.material.fragmentShader.replace('acos( zenithAngleCos )', 'acos( clamp( zenithAngleCos, -1.0, 1.0 ) )')
+  .replace('vec4( texColor, 1.0 )', 'vec4( min( max( texColor, vec3( 0.0 ) ), vec3( 60000.0 ) ), 1.0 )');
+sky.scale.setScalar(5000);
+sky.material.uniforms.sunPosition.value.copy(sunDir);
+scene.environmentIntensity = 0.22; // the sky shader outputs far more light than the sun lamp below expects
+const lightFromSky = () => {
+  sky.material.uniforms.showSunDisc.value = 0; // the disc would burn hot spots into the reflections
+  scene.environment = new THREE.PMREMGenerator(renderer).fromScene(sky).texture;
+  sky.material.uniforms.showSunDisc.value = 1;
+};
+lightFromSky();
+sky.renderOrder = -20; // before the ground, which writes no depth
+scene.add(sky);
+
+function resize() {
+  renderer.setSize(innerWidth, innerHeight, false);
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize);
+
+/* ---------- picture quality ---------- */
+// Chosen once, before the race: changing it while driving makes the scene visibly rebuild itself.
+const LEVELS = [{ ratio: 2 }, { ratio: 1.5 }, { ratio: 1 }, { ratio: 0.75, flat: true }];
+let level = 0;
+function setQuality(n) {
+  level = min(n, LEVELS.length - 1);
+  const { ratio, flat } = LEVELS[level];
+  sun.castShadow = !flat;
+  renderer.setPixelRatio(min(devicePixelRatio, ratio));
+  resize();
+}
+setQuality(PHONE ? 1 : 0);
+const draw = () => renderer.render(scene, camera);
+function chooseQuality() {
+  const gl = renderer.getContext(), timed = () => { const t = performance.now(); draw(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)); return performance.now() - t; }; // reading a pixel waits for the graphics card
+  while (true) {
+    timed(); // the first frame also prepares the shaders
+    if (level === LEVELS.length - 1) return;
+    const best = min(timed(), timed(), timed());
+    if (best < 13) return;
+    setQuality(level + (best > 40 ? 2 : 1));
+  }
+}
+// A card that is overloaded or reset by the system loses everything, which shows as a black screen. Rebuild and carry on.
+let lost = 0;
+$('view').addEventListener('webglcontextlost', () => {
+  renderer.setAnimationLoop(null);
+  text('warn', 'Your graphics card stopped. Restarting the picture…');
+  lost = setTimeout(() => text('warn', 'The picture could not be restarted. Reload the page to race again.'), 8000);
+});
+$('view').addEventListener('webglcontextrestored', () => {
+  clearTimeout(lost);
+  if (scene.environment) lightFromSky();
+  setQuality(level + 1);
+  if (race) { last = performance.now(); renderer.setAnimationLoop(frame); }
+});
+
+// Whatever the cause, never leave the player with a black picture: look at two rows of pixels now and then.
+let nextLook = 0, black = 0, problem = '';
+function isBlack() {
+  const gl = renderer.getContext(), w = gl.drawingBufferWidth, row = new Uint8Array(w * 4);
+  return [0.35, 0.7].every(y => {
+    gl.readPixels(0, floor(gl.drawingBufferHeight * y), w, 1, gl.RGBA, gl.UNSIGNED_BYTE, row);
+    return row.every((c, i) => i % 4 === 3 || c < 3);
+  });
+}
+function plainPicture() { // no sky shader, reflections or shadows
+  const card = renderer.getContext().getExtension('WEBGL_debug_renderer_info');
+  problem = `The picture went black, so the game switched to simpler graphics. Please report: level ${level}, ${card ? renderer.getContext().getParameter(card.UNMASKED_RENDERER_WEBGL) : 'unknown card'}`;
+  console.warn(problem); setTimeout(() => { problem = ''; }, 30000);
+  scene.remove(sky); scene.environment = null; scene.background = new THREE.Color(0x9fc0e0);
+  scene.add(new THREE.HemisphereLight(0xcfe0f5, 0x6b6458, 2.5));
+  setQuality(LEVELS.length - 1);
+}
+function checkPicture(now) {
+  if (now < nextLook) return;
+  const dark = isBlack();
+  nextLook = now + (dark ? 200 : 2000);
+  black = dark ? black + 1 : 0;
+  if (black === 2 && scene.environment) plainPicture();
+}
+
+/* ---------- cars ---------- */
+let carModel;
+async function makeCar(color) {
+  carModel ??= await loadModel(carGlb);
+  const model = carModel.clone();
+  model.getObjectByName('body').material = new THREE.MeshPhysicalMaterial({ color, metalness: 0.5, roughness: 0.4, clearcoat: 1, clearcoatRoughness: 0.03, side: THREE.DoubleSide });
+  model.getObjectByName('glass').material = new THREE.MeshPhysicalMaterial({ color: 0x0b0f12, metalness: 0.2, roughness: 0.02, transparent: true, opacity: 0.78 });
+  model.traverse(o => { o.castShadow = /^(body|tire|glass)/.test(o.name); }); // the rest is hidden inside that outline
+  const tilt = new THREE.Group(), root = new THREE.Group();
+  tilt.add(model); root.add(tilt);
+  const wheels = ['fl', 'fr', 'rl', 'rr'].map(n => { const w = model.getObjectByName('wheel_' + n); w.rotation.order = 'YXZ'; return w; });
+  return { root, tilt, wheels, spin: 0 };
+}
+function placeCar(view, c, v, steer, dt) {
+  view.root.position.set(c.x, 0, c.z);
+  view.root.rotation.y = c.yaw;
+  view.spin += v * dt / 0.384;
+  view.wheels.forEach((w, i) => w.rotation.set(view.spin, i < 2 ? steer : 0, 0));
+}
+
+/* ---------- sound ---------- */
+let audio;
+function startAudio() {
+  if (audio) return audio.ctx.resume();
+  const ctx = new AudioContext(), master = ctx.createGain(), low = ctx.createBiquadFilter(), engine = ctx.createGain();
+  master.gain.value = 0.5; low.type = 'lowpass'; engine.gain.value = 0;
+  low.connect(engine).connect(master).connect(ctx.destination);
+  const osc = [['sawtooth', 1, 0.5], ['sawtooth', 0.503, 0.6], ['square', 0.25, 0.25]].map(([type, k, g]) => {
+    const o = ctx.createOscillator(), a = ctx.createGain(); o.type = type; a.gain.value = g; o.connect(a).connect(low); o.start(); return [o, k];
+  });
+  const buf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate), d = buf.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  const noise = (freq, q) => {
+    const s = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+    s.buffer = buf; s.loop = true; f.type = 'bandpass'; f.frequency.value = freq; f.Q.value = q; g.gain.value = 0;
+    s.connect(f).connect(g).connect(master); s.start(); return g;
+  };
+  audio = { ctx, master, low, engine, osc, skid: noise(1100, 6), wind: noise(500, 0.5), thud: noise(90, 1) };
+}
+const GEARS = [18, 29, 41, 54, 68, 84, 105]; // top speed of each gear, m/s
+function drivetrain(v) {
+  const g = GEARS.findIndex(top => v < top * 0.96);
+  return { gear: g + 1, rpm: 1000 + 7600 * v / GEARS[g < 0 ? 6 : g] };
+}
+function sound(c, gas) {
+  if (!audio) return;
+  const t = audio.ctx.currentTime, v = abs(c.vx), { rpm } = drivetrain(v), set = (p, x, k = 0.04) => p.setTargetAtTime(x, t, k);
+  for (const [o, k] of audio.osc) set(o.frequency, rpm / 15 * k);
+  set(audio.low.frequency, 350 + rpm * 0.12 + gas * 1500);
+  set(audio.engine.gain, 0.1 + gas * 0.16);
+  set(audio.skid.gain, S.clamp((c.slip - 0.13) * 2.5, 0, 0.5));
+  set(audio.wind.gain, min(0.25, v * v / 9000));
+  if (c.hit > 1.5) { audio.thud.gain.setValueAtTime(min(3, c.hit * 0.3), t); audio.thud.gain.setTargetAtTime(0, t, 0.08); }
+}
+
+/* ---------- input ---------- */
+const KEYS = { ArrowUp: 'gas', KeyW: 'gas', ArrowDown: 'brake', KeyS: 'brake', ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right', Space: 'hand' };
+const held = {};
+addEventListener('keydown', e => {
+  if (!race) return;
+  if (KEYS[e.code] && !(e.target instanceof HTMLButtonElement)) { held[KEYS[e.code]] = true; e.preventDefault(); }
+  if (e.repeat) return;
+  if (e.code === 'KeyR') putBack();
+  if (e.code === 'KeyM' && audio) audio.master.gain.value = audio.master.gain.value ? 0 : 0.5;
+});
+addEventListener('keyup', e => { held[KEYS[e.code]] = false; });
+addEventListener('blur', () => { for (const k in held) held[k] = false; });
+document.querySelectorAll('[data-hold]').forEach(b => {
+  b.addEventListener('pointerdown', e => { e.preventDefault(); b.setPointerCapture(e.pointerId); held[b.dataset.hold] = true; });
+  for (const t of ['pointerup', 'pointercancel']) b.addEventListener(t, () => { held[b.dataset.hold] = false; });
+  b.addEventListener('contextmenu', e => e.preventDefault());
+});
+$('reset').addEventListener('click', () => { putBack(); $('reset').blur(); });
+document.addEventListener('visibilitychange', () => { if (audio) document.hidden ? audio.ctx.suspend() : audio.ctx.resume(); });
+
+/* ---------- race ---------- */
+let race, town, cars;
+const COLORS = [0xb5121b, 0xf2b705, 0x1b4fa8, 0xe9ecef], NAMES = ['You', 'Yellow', 'Blue', 'White'];
+
+function startRace() {
+  const { route } = town, p = S.routeAt(route, 2, 1.7);
+  race = {
+    me: S.newCar(p.x, p.z, p.yaw), s: 2, off: false, time: -3.5, finish: null,
+    rivals: [0.8, 0.85, 0.9].map((skill, i) => S.newRival(23 - i * 7, i % 2 ? 1.7 : -1.7, skill)),
+  };
+  race.street = S.roadAt(town.roadGrid, p.x, p.z);
+  for (const a of race.rivals) Object.assign(a, S.routeAt(route, a.s, a.lat));
+  camPos.set(p.x - sin(p.yaw) * 7, 2.4, p.z - cos(p.yaw) * 7);
+  camYaw = p.yaw;
+  $('result').hidden = true;
+  $('hud').hidden = false;
+}
+function putBack() {
+  if (!race || race.time < 0 || race.finish) return;
+  const p = S.routeAt(town.route, race.s);
+  race.me = S.newCar(p.x, p.z, p.yaw);
+  race.off = false;
+}
+
+function tick(DT) {
+  const { me, rivals } = race, { route, walls, roadGrid } = town;
+  race.time += DT;
+  if (race.time < 0) return;
+  const done = race.finish !== null;
+  const input = done ? { gas: 0, brake: me.vx > 0.6 ? 0.7 : 0, steer: 0, handbrake: false }
+    : { gas: held.gas ? 1 : 0, brake: held.brake ? 1 : 0, steer: (held.left ? 1 : 0) - (held.right ? 1 : 0), handbrake: !!held.hand };
+  race.gas = input.gas;
+  race.street = S.roadAt(roadGrid, me.x, me.z);
+  if (!input.steer && !done && !race.off) input.steer = S.followStreet(me, route, race.s);
+  S.stepCar(me, input, !!race.street, DT);
+  S.collideWalls(me, walls);
+  const all = [...rivals, { s: race.s, v: me.vx, lat: lateral(route, me) }];
+  for (const a of rivals) {
+    S.stepRival(a, route, all, DT);
+    S.collideRival(me, a);
+    if (a.time === null && a.s >= route.length - 4) { a.time = race.time; if (done) showResult(); }
+  }
+  ({ s: race.s, off: race.off } = S.advance(route, race.s, me.x, me.z));
+  if (!done && race.s >= route.length - 4) { race.finish = race.time; showResult(); }
+}
+function lateral(route, c) {
+  const p = S.routeAt(route, race.s);
+  return (c.x - p.x) * cos(p.yaw) - (c.z - p.z) * sin(p.yaw);
+}
+const place = () => 1 + race.rivals.filter(a => race.finish === null ? a.s > race.s : a.time !== null && a.time < race.finish).length;
+const clock = t => `${floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
+
+function showResult() {
+  const rows = [[race.finish, 0], ...race.rivals.map((a, i) => [a.time, i + 1])].sort((a, b) => (a[0] ?? Infinity) - (b[0] ?? Infinity));
+  $('place').textContent = ['You won', 'Second place', 'Third place', 'Fourth place'][place() - 1];
+  $('table').replaceChildren(...rows.map(([t, i]) => {
+    const li = document.createElement('li'); li.textContent = `${NAMES[i]}  ${t === null ? 'still racing' : clock(t)}`;
+    if (!i) li.className = 'you'; return li;
+  }));
+  $('result').hidden = false; $('again').focus();
+}
+
+/* ---------- camera and HUD ---------- */
+const sunRight = new THREE.Vector3(0, 1, 0).cross(sunDir).normalize(), sunUp = sunDir.clone().cross(sunRight);
+const camPos = new THREE.Vector3(), look = new THREE.Vector3(); let camYaw = 0, camBack = 6;
+function moveCamera(dt) {
+  const { me } = race, v = hypot(me.vx, me.vy);
+  const heading = v > 3 && me.vx > 0 ? me.yaw + Math.atan2(me.vy, me.vx) * 0.6 : me.yaw;
+  camYaw += S.wrap(heading - camYaw) * (1 - Math.exp(-6 * dt));
+  let back = 5.6 + v * 0.02;
+  // Pull in when a building is between the camera and the car.
+  for (let d = 2; d < back; d += 0.5) {
+    let blocked = false;
+    for (const s of town.walls.near(me.x - sin(camYaw) * d, me.z - cos(camYaw) * d, 0.5)) if (!s.low && (s.ax !== s.bx || s.az !== s.bz)) { blocked = true; break; }
+    if (blocked) { back = d - 0.5; break; }
+  }
+  camBack = back < camBack ? back : S.lerp(camBack, back, 1 - Math.exp(-3 * dt)); // in at once, out gently
+  camPos.set(me.x - sin(camYaw) * camBack, 1.95, me.z - cos(camYaw) * camBack);
+  camera.position.copy(camPos);
+  camera.lookAt(look.set(me.x + sin(camYaw) * 6, 0.9, me.z + cos(camYaw) * 6));
+  const fov = (innerWidth < innerHeight ? 75 : 56) + min(22, v * 0.35);
+  if (abs(camera.fov - fov) > 0.05) { camera.fov = fov; camera.updateProjectionMatrix(); }
+  // Shadows cover the street ahead. Moving the lamp in whole shadow pixels keeps their edges from crawling.
+  const grid = 190 / 2048, right = sunRight.dot(look.set(me.x + sin(camYaw) * 55, 0, me.z + cos(camYaw) * 55)), up = sunUp.dot(look), depth = sunDir.dot(look);
+  sun.target.position.set(0, 0, 0).addScaledVector(sunRight, Math.round(right / grid) * grid).addScaledVector(sunUp, Math.round(up / grid) * grid).addScaledVector(sunDir, depth);
+  sun.position.copy(sun.target.position).addScaledVector(sunDir, 250);
+}
+
+const mini = $('map'), mg = mini.getContext('2d');
+function drawMap() {
+  const n = mini.width, { me } = race, k = n / 420;
+  mg.setTransform(1, 0, 0, 1, 0, 0); mg.clearRect(0, 0, n, n);
+  mg.translate(n / 2, n * 0.62); mg.scale(k, k); mg.rotate(me.yaw + PI); mg.translate(-me.x, -me.z);
+  mg.lineCap = mg.lineJoin = 'round';
+  mg.lineWidth = 9; mg.strokeStyle = 'rgba(255,255,255,.38)'; mg.stroke(town.mapPath);
+  mg.lineWidth = 11; mg.strokeStyle = '#ffd400'; mg.stroke(town.routePath);
+  const dot = (x, z, r, c) => { mg.beginPath(); mg.arc(x, z, r, 0, 7); mg.fillStyle = c; mg.fill(); mg.lineWidth = 3; mg.strokeStyle = '#111'; mg.stroke(); };
+  dot(...town.route.pts.at(-1), 14, '#fff');
+  race.rivals.forEach((a, i) => dot(a.x, a.z, 11, '#' + COLORS[i + 1].toString(16).padStart(6, '0')));
+  dot(me.x, me.z, 14, '#e0202b');
+}
+const text = (id, v) => { if ($(id).textContent !== v) $(id).textContent = v; };
+function drawHud() {
+  const { me, time } = race, v = abs(me.vx);
+  text('speed', String(Math.round(v * 3.6)));
+  text('gear', me.vx < -0.5 ? 'R' : v < 0.5 ? 'N' : String(drivetrain(v).gear));
+  text('pos', `${place()}/4`);
+  text('time', clock(max(0, race.finish ?? time)));
+  text('left', `${max(0, Math.round(town.route.length - race.s))} m to go`);
+  text('street', race.street?.name || (race.street ? 'Unnamed road' : 'Off road'));
+  text('count', time < 0 ? String(min(3, ceil(-time))) : time < 1 ? 'Go' : '');
+  text('warn', problem || (race.off ? 'Off the route. Press R, or tap Reset, to return.' : ''));
+  drawMap();
+}
+
+// If the race still runs slowly for seconds on end, soften the picture a little, twice at most.
+let slow = 0, softened = 0;
+function keepSmooth(dt) {
+  slow = S.lerp(slow, dt, 0.01);
+  if (race.time < 1 || slow < 1 / 35 || softened === 2) return;
+  slow = 0; softened++;
+  renderer.setPixelRatio(renderer.getPixelRatio() * 0.8); resize();
+}
+
+let last = 0;
+function frame(now) {
+  const dt = min(0.1, (now - last) / 1000); last = now;
+  race.me.hit = 0;
+  // Whole steps per frame: leftover time would make the car judder against the road.
+  const steps = max(1, ceil(dt / DT - 0.01));
+  for (let i = 0; i < steps; i++) tick(dt / steps);
+  keepSmooth(dt);
+  if (!Number.isFinite(race.me.x + race.me.z + race.me.yaw + race.me.vx)) { // a broken position would blank the picture and stop the game
+    const p = S.routeAt(town.route, race.s); race.me = S.newCar(p.x, p.z, p.yaw); camYaw = p.yaw;
+  }
+  const { me } = race;
+  placeCar(cars[0], me, me.vx, me.steer, dt);
+  cars[0].tilt.rotation.z = S.lerp(cars[0].tilt.rotation.z, -me.ay * 0.0035, min(1, dt * 8));
+  cars[0].tilt.rotation.x = S.lerp(cars[0].tilt.rotation.x, -me.ax * 0.0025, min(1, dt * 8));
+  race.rivals.forEach((a, i) => placeCar(cars[i + 1], a, a.v, 0, dt));
+  moveCamera(dt); drawHud(); sound(me, race.gas ?? 0);
+  draw(); checkPicture(now);
+}
+
+/* ---------- start screen ---------- */
+const say = (msg, bad = false) => { $('status').textContent = msg; $('status').classList.toggle('bad', bad); };
+const locate = () => new Promise((ok, no) => navigator.geolocation
+  ? navigator.geolocation.getCurrentPosition(p => ok(p.coords), no, { enableHighAccuracy: true, timeout: 20000, maximumAge: 60000 })
+  : no({ code: 0 }));
+const GEO_ERRORS = {
+  0: 'This browser has no location support. You can race in Monaco instead.',
+  1: 'Location access is blocked. Allow it in your browser’s site settings and try again, or race in Monaco.',
+  2: 'Your device could not work out where it is. Check that location is switched on, or race in Monaco.',
+  3: 'Finding your location took too long. Try again, or race in Monaco.',
+};
+
+// Backup only: this free map server is often busy for a few seconds, so ask up to four times.
+async function fetchMap(query) {
+  for (let tries = 1; ; tries++) {
+    try {
+      const r = await fetch(OVERPASS, { method: 'POST', body: new URLSearchParams({ data: query }), signal: AbortSignal.timeout(45000) });
+      if (!r.ok) throw new Error(`map server: ${r.status}`);
+      const osm = await r.json();
+      if (osm.remark?.includes('error')) throw new Error(osm.remark); // timeouts arrive as a normal reply
+      return osm;
+    } catch (e) {
+      console.warn(e);
+      if (tries === 4) throw new Error('The map server is too busy or unreachable. Check your connection and try again in a minute.');
+      say(`The map server is busy. Trying again in 10 seconds (${tries} of 3)…`);
+      await new Promise(r => setTimeout(r, 10000));
+    }
+  }
+}
+
+async function play(getPlace) {
+  const buttons = document.querySelectorAll('#start button');
+  buttons.forEach(b => { b.disabled = true; });
+  startAudio();
+  try {
+    say('Finding where you are…');
+    let here;
+    try { here = await getPlace(); } catch (e) { throw new Error(GEO_ERRORS[e.code] ?? GEO_ERRORS[2]); }
+    say(here.accuracy > 1000 ? `Your device only knows your location to within ${Math.round(here.accuracy / 1000)} km. Loading streets…` : 'Loading your streets…');
+    const spot = [+here.latitude.toFixed(3), +here.longitude.toFixed(3), RADIUS]; // rounded: no server gets your exact position
+    let osm, backup = false;
+    try { osm = await fetchTown(...spot, AbortSignal.timeout(30000)); }
+    catch (e) { console.warn(e); backup = true; osm = await fetchMap(S.overpassQuery(...spot)); }
+    say('Building your neighbourhood…');
+    await new Promise(r => setTimeout(r, 50)); // let the message paint before the heavy work
+    const map = S.parseMap(osm, here.latitude, here.longitude), route = S.findRoute(map.roads, RADIUS);
+    if (!route) throw new Error('There are not enough connected streets here for a race. Try somewhere else, or race in Monaco.');
+    map.buildings = S.clearRoute(S.inView(map.buildings, route), route);
+    if (backup || map.buildings.length < 100) map.buildings.push(...S.inventBuildings(map, route));
+    const mapPath = new Path2D(), routePath = new Path2D();
+    for (const r of map.roads) r.pts.forEach((p, i) => mapPath[i ? 'lineTo' : 'moveTo'](...p));
+    route.pts.forEach((p, i) => routePath[i ? 'lineTo' : 'moveTo'](...p));
+    town = { route, mapPath, routePath, ...await buildWorld(map, route) };
+    cars = await Promise.all(COLORS.map(makeCar));
+    scene.add(town.world, ...cars.map(c => c.root));
+    say('Matching the picture to your graphics card…');
+    await new Promise(r => setTimeout(r, 50));
+    startRace(); $('hud').hidden = true;
+    race.rivals.forEach((a, i) => placeCar(cars[i + 1], a, 0, 0, 0)); placeCar(cars[0], race.me, 0, 0, 0); moveCamera(0);
+    chooseQuality();
+    if (isBlack()) { plainPicture(); draw(); }
+    $('start').hidden = true; $('hud').hidden = false;
+    last = performance.now();
+    renderer.setAnimationLoop(frame);
+  } catch (e) {
+    console.error(e);
+    say(e.message, true);
+    buttons.forEach(b => { b.disabled = false; });
+  }
+}
+$('go').addEventListener('click', () => play(locate));
+$('demo').addEventListener('click', () => play(async () => MONACO));
+$('again').addEventListener('click', startRace);

@@ -1,0 +1,348 @@
+// Map parsing, route finding, vehicle physics. No rendering here, so test.mjs can run it in Node.
+// World axes: metres, x = east, z = south, y = up. yaw 0 faces +z; positive yaw turns left.
+const { hypot, sin, cos, atan, atan2, min, max, abs, sign, sqrt, PI } = Math;
+export const clamp = (v, lo, hi) => max(lo, min(hi, v));
+export const lerp = (a, b, t) => a + (b - a) * t;
+
+export const G = 9.81;
+const WIDTH = { motorway: 14, trunk: 12, primary: 11, secondary: 9.5, tertiary: 8.5 };
+
+export function overpassQuery(lat, lon, radius) {
+  const dLat = radius / 110540, dLon = radius / (111320 * cos(lat * PI / 180));
+  const box = [lat - dLat, lon - dLon, lat + dLat, lon + dLon].map(v => v.toFixed(4)).join(',');
+  return `[out:json][timeout:25][bbox:${box}];(` +
+    'way[highway~"^((motorway|trunk|primary|secondary|tertiary)(_link)?|unclassified|residential|living_street)$"][tunnel!=yes];' +
+    'way[building];rel[building];way[leisure~"^(park|garden|pitch|golf_course)$"];way[landuse~"^(grass|forest|meadow)$"];' +
+    'way[natural~"^(water|wood)$"];node[natural=tree];);out geom qt;';
+}
+
+// shortcut: bridges are flattened to ground level and courtyards inside buildings are filled in, add elevation when it matters.
+export function parseMap(osm, lat0, lon0) {
+  const kx = 111320 * cos(lat0 * PI / 180);
+  const project = p => [(p.lon - lon0) * kx, (lat0 - p.lat) * 110540];
+  const roads = [], buildings = [], areas = [], trees = [];
+  const elements = (osm.elements ?? []).flatMap(e => e.type !== 'relation' ? e : (e.members ?? [])
+    .filter(m => m.role === 'outer' && m.geometry?.length > 3 && m.geometry[0].lat === m.geometry.at(-1).lat && m.geometry[0].lon === m.geometry.at(-1).lon)
+    .map(m => ({ id: m.ref, tags: e.tags, geometry: m.geometry })));
+  for (const e of elements) {
+    const t = e.tags ?? {};
+    if (e.type === 'node') { trees.push(project(e)); continue; }
+    if (!e.geometry || e.geometry.length < 2) continue;
+    const pts = e.geometry.map(project);
+    if (t.highway) {
+      const w = max(WIDTH[t.highway.replace('_link', '')] ?? 7, min(parseInt(t.lanes) || 0, 6) * 3.2);
+      roads.push({ pts, ids: e.nodes, w, type: t.highway, name: t.name ?? '' });
+      continue;
+    }
+    pts.pop(); // closed ways repeat their first point
+    if (pts.length < 3) continue;
+    let area = 0;
+    pts.forEach((p, i) => { const q = pts[(i + 1) % pts.length]; area += p[0] * q[1] - q[0] * p[1]; });
+    if (area < 0) pts.reverse();
+    if (!t.building) { areas.push({ pts, water: t.natural === 'water' }); continue; }
+    if (t.building === 'roof' || t.building === 'no') continue;
+    const seed = abs(sin(e.id * 12.9898) * 43758.5453) % 1;
+    const h = parseFloat(t.height) || (parseFloat(t['building:levels']) || (abs(area) < 80 ? 1 : 2 + seed * 3 | 0)) * 3.2;
+    buildings.push({ pts, h: clamp(h, 2.8, 400), seed });
+  }
+  return { roads, buildings, areas, trees };
+}
+
+export function distToSegment(x, z, s) {
+  const dx = s.bx - s.ax, dz = s.bz - s.az;
+  const t = clamp(((x - s.ax) * dx + (z - s.az) * dz) / (dx * dx + dz * dz || 1), 0, 1);
+  return hypot(x - s.ax - dx * t, z - s.az - dz * t);
+}
+
+// Uniform grid of line segments, for "what is near this point" queries.
+export class SegmentGrid {
+  cells = new Map();
+  add([ax, az], [bx, bz], data) {
+    const s = { ax, az, bx, bz, ...data }, c = v => Math.floor(v / 20);
+    for (let i = c(min(ax, bx)); i <= c(max(ax, bx)); i++)
+      for (let j = c(min(az, bz)); j <= c(max(az, bz)); j++) {
+        const k = i + ',' + j;
+        if (!this.cells.has(k)) this.cells.set(k, []);
+        this.cells.get(k).push(s);
+      }
+  }
+  // Every segment within r of the point. May repeat a segment that spans cells.
+  *near(x, z, r) {
+    const c = v => Math.floor(v / 20);
+    for (let i = c(x - r); i <= c(x + r); i++)
+      for (let j = c(z - r); j <= c(z + r); j++)
+        for (const s of this.cells.get(i + ',' + j) ?? []) if (distToSegment(x, z, s) < r) yield s;
+  }
+}
+
+// The 2 m of pavement on each side counts: it is paved, so it should grip.
+export function roadAt(grid, x, z) {
+  for (const s of grid.near(x, z, 12)) if (distToSegment(x, z, s) < s.w / 2 + 2) return s;
+  return null;
+}
+
+// The race is the longest shortest-path from the street nearest to you, capped at maxLength.
+export function findRoute(roads, radius, maxLength = 2600) {
+  const pos = new Map(), adj = new Map();
+  const link = (a, b, d) => { if (!adj.has(a)) adj.set(a, []); adj.get(a).push([b, d]); };
+  for (const { pts, ids } of roads)
+    for (let i = 0; i < pts.length; i++) {
+      pos.set(ids[i], pts[i]);
+      if (!i || max(hypot(...pts[i]), hypot(...pts[i - 1])) > radius) continue;
+      const d = hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+      link(ids[i], ids[i - 1], d); link(ids[i - 1], ids[i], d);
+    }
+  // Start in the biggest connected street network, not on an isolated scrap next door.
+  const seen = new Set(); let biggest = [];
+  for (const id of adj.keys()) {
+    if (seen.has(id)) continue;
+    const group = [id]; seen.add(id);
+    for (const a of group) for (const [b] of adj.get(a)) if (!seen.has(b)) { seen.add(b); group.push(b); }
+    if (group.length > biggest.length) biggest = group;
+  }
+  if (!biggest.length) return null;
+  const away = id => hypot(...pos.get(id));
+  const start = biggest.reduce((a, b) => away(b) < away(a) ? b : a);
+  const dist = new Map([[start, 0]]), prev = new Map(), queue = [start];
+  for (const a of queue) for (const [b, d] of adj.get(a)) {
+    const nd = dist.get(a) + d;
+    if (nd < (dist.get(b) ?? Infinity) - 1e-6) { dist.set(b, nd); prev.set(b, a); queue.push(b); }
+  }
+  let end = start;
+  for (const [id, d] of dist) if (d <= maxLength && d > dist.get(end)) end = id;
+  if (dist.get(end) < 250) return null;
+  const line = [];
+  for (let id = end; id !== undefined; id = prev.get(id)) line.unshift(pos.get(id));
+  return buildRoute(line);
+}
+
+export const STEP = 2; // metres between route samples
+function buildRoute(line) {
+  const raw = []; let carry = 0;
+  for (let i = 1; i < line.length; i++) {
+    const [ax, az] = line[i - 1], [bx, bz] = line[i], d = hypot(bx - ax, bz - az);
+    for (; carry < d; carry += STEP) raw.push([lerp(ax, bx, carry / d), lerp(az, bz, carry / d)]);
+    carry -= d;
+  }
+  const n = raw.length;
+  // Moving average rounds the map's sharp corners into a line a car can follow.
+  const pts = raw.map((_, i) => {
+    const k = min(4, i, n - 1 - i); let x = 0, z = 0;
+    for (let j = i - k; j <= i + k; j++) { x += raw[j][0]; z += raw[j][1]; }
+    return [x / (2 * k + 1), z / (2 * k + 1)];
+  });
+  const yaw = pts.map((_, i) => {
+    const a = pts[max(0, i - 1)], b = pts[min(n - 1, i + 1)];
+    return atan2(b[0] - a[0], b[1] - a[1]);
+  });
+  const speed = yaw.map((_, i) => {
+    const turn = abs(wrap(yaw[min(n - 1, i + 2)] - yaw[max(0, i - 2)])) / (4 * STEP);
+    return min(75, sqrt(1.15 * G / max(turn, 1e-4)));
+  });
+  for (let i = n - 2; i >= 0; i--) speed[i] = min(speed[i], sqrt(speed[i + 1] ** 2 + 2 * 8 * STEP));
+  speed[0] = min(speed[0], 14);
+  for (let i = 1; i < n; i++) speed[i] = min(speed[i], sqrt(speed[i - 1] ** 2 + 2 * 6 * STEP));
+  return { pts, yaw, speed, length: (n - 1) * STEP };
+}
+export const wrap = a => atan2(sin(a), cos(a));
+
+export function routeAt(route, s, lateral = 0) {
+  const f = clamp(s / STEP, 0, route.pts.length - 1.001), i = f | 0, t = f - i;
+  const [ax, az] = route.pts[i], [bx, bz] = route.pts[i + 1];
+  const yaw = route.yaw[i] + wrap(route.yaw[i + 1] - route.yaw[i]) * t;
+  return { x: lerp(ax, bx, t) + cos(yaw) * lateral, z: lerp(az, bz, t) - sin(yaw) * lateral, yaw, speed: route.speed[i] };
+}
+
+// Progress only moves to samples close by, so cutting across the map does not count.
+export function advance(route, s, x, z) {
+  const i0 = s / STEP | 0; let best = 25, at = s;
+  for (let i = max(0, i0 - 10); i <= min(route.pts.length - 1, i0 + 20); i++) {
+    const d = hypot(route.pts[i][0] - x, route.pts[i][1] - z);
+    if (d < best) { best = d; at = i * STEP; }
+  }
+  return { s: at, off: best >= 25 };
+}
+
+// Buildings mapped on top of the route (arches, passages) would block the race.
+// Low buildings several streets away are hidden behind nearer ones, and dense cities have thousands of them.
+export const inView = (buildings, route) => buildings.filter(b =>
+  route.pts.some((p, i) => i % 15 === 0 && hypot(p[0] - b.pts[0][0], p[1] - b.pts[0][1]) < (b.h > 20 ? 400 : 110)));
+
+export function clearRoute(buildings, route) {
+  const grid = new SegmentGrid();
+  for (let i = 1; i < route.pts.length; i++) grid.add(route.pts[i - 1], route.pts[i]);
+  return buildings.filter(b => !b.pts.some((p, i) => {
+    const q = b.pts[(i + 1) % b.pts.length], n = Math.ceil(hypot(q[0] - p[0], q[1] - p[1])) + 1;
+    for (let k = 0; k < n; k++) for (const _ of grid.near(lerp(p[0], q[0], k / n), lerp(p[1], q[1], k / n), 4)) return true;
+    return false;
+  }));
+}
+
+// Many places have streets but no buildings on the map. Line those streets with invented ones.
+export function inventBuildings(map, route) {
+  const cell = (x, z) => Math.floor(x / 100) + ',' + Math.floor(z / 100);
+  const mapped = new Map(), roads = new SegmentGrid(), walls = new SegmentGrid(), out = [];
+  const addWalls = pts => pts.forEach((p, i) => walls.add(p, pts[(i + 1) % pts.length]));
+  for (const b of map.buildings) { const k = cell(...b.pts[0]); mapped.set(k, (mapped.get(k) ?? 0) + 1); addWalls(b.pts); }
+  for (const r of map.roads) for (let i = 1; i < r.pts.length; i++) roads.add(r.pts[i - 1], r.pts[i], { w: r.w });
+  let n = 1; const rnd = () => abs(sin(n++ * 12.9898) * 43758.5453) % 1; // same place, same town
+  for (const r of map.roads) {
+    const homes = /residential|living/.test(r.type), next = [0, 0]; let along = 0;
+    for (let i = 1; i < r.pts.length; i++) {
+      const [ax, az] = r.pts[i - 1], [bx, bz] = r.pts[i], len = hypot(bx - ax, bz - az);
+      if (len < 0.01) continue;
+      const dx = (bx - ax) / len, dz = (bz - az) / len;
+      for (const side of [0, 1]) for (; next[side] < along + len; next[side] += 4) {
+        const t = next[side] - along, x = ax + dx * t, z = az + dz * t, sg = side ? 1 : -1;
+        const front = 8 + rnd() * 9, depth = 8 + rnd() * 5, gap = r.w / 2 + 3.2 + rnd() * (homes ? 3 : 1.5);
+        if (rnd() > (homes ? 0.85 : 0.5)) { next[side] += 10; continue; }
+        const at = (f, o) => [x + dx * f - dz * o * sg, z + dz * f + dx * o * sg];
+        const pts = [at(-front / 2, gap), at(front / 2, gap), at(front / 2, gap + depth), at(-front / 2, gap + depth)];
+        const c = at(0, gap + depth / 2);
+        if ((mapped.get(cell(...c)) ?? 0) > 2 || !route.pts.some((p, j) => j % 15 === 0 && hypot(p[0] - c[0], p[1] - c[1]) < 140)) continue;
+        if (map.areas.some(a => inside(a.pts, ...c))) continue;
+        const reach = hypot(front, depth) / 2;
+        let ok = true;
+        for (const s of roads.near(...c, 24)) if (distToSegment(...c, s) < reach + s.w / 2 + 2.5 && [...pts, at(0, gap), at(0, gap + depth), c].some(p => distToSegment(...p, s) < s.w / 2 + 2.5)) { ok = false; break; }
+        if (ok) for (const _ of walls.near(...c, reach + 0.5)) { ok = false; break; }
+        if (!ok) continue;
+        if (!side) pts.reverse(); // same winding as parsed buildings
+        out.push({ pts, h: (homes ? 1 + (rnd() * 2.6 | 0) : 2 + (rnd() * 3 | 0)) * 3.2, seed: rnd() });
+        addWalls(pts);
+        next[side] += front;
+      }
+      along += len;
+    }
+  }
+  return out;
+}
+
+export function inside(pts, x, z) {
+  let r = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) if ((pts[i][1] > z) !== (pts[j][1] > z) && x < (pts[j][0] - pts[i][0]) * (z - pts[i][1]) / (pts[j][1] - pts[i][1]) + pts[i][0]) r = !r;
+  return r;
+}
+
+/* ---------- vehicle: bicycle model with load transfer, saturating tyres and a friction circle ---------- */
+const M = 1480, IZ = 2300, A = 1.35, B = 1.3, L = A + B, CG = 0.45, POWER = 400e3, DRAG = 0.43;
+const GRIP = 2.1, EASE = 7, STIFF = 24;
+const tyre = alpha => sin(1.4 * atan(STIFF * alpha));
+
+export const newCar = (x, z, yaw) => ({ x, z, yaw, vx: 0, vy: 0, r: 0, steer: 0, ax: 0, ay: 0, slip: 0, hit: 0 });
+
+const TURN_IN = 5; // full locks per second
+// With no steering key held, gently line the car up with the street ahead, as a driver's hands would.
+export function followStreet(c, route, s) {
+  const v = hypot(c.vx, c.vy), off = wrap(routeAt(route, s + v * 0.35).yaw - c.yaw);
+  return c.vx < 4 || abs(off) > 0.6 ? 0 : clamp(off * 4, -0.5, 0.5);
+}
+
+// input: { gas 0..1, brake 0..1, steer -1..1 (left positive), handbrake bool }
+export function stepCar(c, input, onRoad, dt) {
+  const v = hypot(c.vx, c.vy), mu = onRoad ? GRIP : GRIP * 0.65;
+  // Steering lock shrinks with speed to roughly what the front tyres can use.
+  const lock = min(0.6, atan(L * mu * G / max(v * v, 1)) + 0.02), goal = input.steer * lock;
+  // A key is all or nothing, so the wheel turns in gradually: a tap is a nudge, holding builds up to full lock. It straightens fast.
+  const rate = lock * (abs(goal) < abs(c.steer) || goal * c.steer < 0 ? 8 : TURN_IN) * dt;
+  c.steer += clamp(goal - c.steer, -rate, rate);
+
+  const shift = M * c.ax * CG / L;
+  const gf = mu * max(M * G * B / L - shift, 500), gr = mu * 1.06 * max(M * G * A / L + shift, 500);
+  const u = max(abs(c.vx), 2), dir = c.vx < -0.5 ? -1 : 1;
+  const af = dir * c.steer - atan2(c.vy + A * c.r, u), ar = -atan2(c.vy - B * c.r, u);
+  let fyf = gf * tyre(af), fyr = gr * tyre(ar);
+  // Traction control and ABS: pedals only get the grip that cornering leaves over.
+  const spare = (g, fy) => g * sqrt(max(0.04, 1 - (fy / g) ** 2));
+
+  let fxf = 0, fxr = 0;
+  const reversing = input.brake > 0 && c.vx < 0.5;
+  if (input.gas > 0 && !input.handbrake) fxr += input.gas * min(POWER / max(v, 6), 0.65 * M * G, 0.92 * spare(gr, fyr));
+  if (reversing) fxr -= c.vx > -9 ? input.brake * 5000 : 0;
+  else if (input.brake > 0) { fxf -= input.brake * spare(gf, fyf); fxr -= input.brake * 0.9 * spare(gr, fyr); }
+  if (input.handbrake) { fxr -= sign(c.vx) * min(1, abs(c.vx)) * gr * 0.7; fyr *= 0.4; }
+  const roll = (onRoad ? 0.015 : 0.05) * M * G * clamp(c.vx, -1, 1);
+
+  // Holding a turn at a speed the tyres cannot manage makes the car slow itself until it can, instead of ploughing wide.
+c.held = abs(c.steer) > 0.9 * lock ? (c.held ?? 0) + dt : 0;
+  const pushing = input.handbrake || reversing ? 0 : clamp((c.held - 0.1) / 0.25, 0, 1) * clamp((v - 11) / 6, 0, 1);
+  fxr = lerp(fxr, min(fxr, -EASE * M), pushing);
+
+  c.ax = (fxf * cos(c.steer) - fyf * dir * sin(c.steer) + fxr - DRAG * c.vx * abs(c.vx) - roll) / M;
+  c.ay = (fyf * cos(c.steer) + fyr) / M;
+  c.vx += (c.ax + c.r * c.vy) * dt;
+  c.vy += (c.ay - c.r * c.vx) * dt;
+  c.r += (A * fyf * cos(c.steer) - B * fyr) / IZ * dt;
+  // Stability control: steer the rotation towards what the wheels ask for and the tyres can hold. Off while drifting.
+  const hold = 0.95 * mu * G / max(v, 3);
+  if (!input.handbrake) c.r += (clamp(c.vx * Math.tan(c.steer) / L, -hold, hold) - c.r) * min(1, 7 * dt);
+  // Keep the car pointing where it goes, so it corners instead of sliding. The handbrake is for sliding.
+  if (!input.handbrake) c.vy += (c.r * B - c.vy) * min(1, 8 * dt);
+  // Slip angles are meaningless near standstill, so blend to pure rolling geometry there.
+  const t = clamp((v - 1) / 4, 0, 1);
+  c.r = lerp(c.vx * Math.tan(c.steer) / L, c.r, t);
+  c.vy = lerp(c.r * B, c.vy, t);
+  if (v < 0.3 && !input.gas && !input.brake) c.vx *= 0.9;
+  c.slip = v > 4 ? max(abs(ar), abs(af) - 0.05, input.handbrake ? 0.3 : 0) : 0;
+
+  c.yaw += c.r * dt;
+  c.x += (sin(c.yaw) * c.vx + cos(c.yaw) * c.vy) * dt;
+  c.z += (cos(c.yaw) * c.vx - sin(c.yaw) * c.vy) * dt;
+}
+
+// Pushes the car out along (nx,nz) and applies the impulse at offset `o` ahead of the centre.
+function resolve(c, o, nx, nz, depth, wallVx = 0, wallVz = 0) {
+  c.x += nx * depth; c.z += nz * depth;
+  const fx = sin(c.yaw), fz = cos(c.yaw); // forward; left is (fz, -fx)
+  const nl = nx * fx + nz * fz, nt = nx * fz - nz * fx; // normal in the car's frame
+  const wl = wallVx * fx + wallVz * fz, wt = wallVx * fz - wallVz * fx;
+  const vn = (c.vx - wl) * nl + (c.vy + c.r * o - wt) * nt;
+  if (vn >= 0) return;
+  const j = -1.25 * vn / (1 / M + (o * nt) ** 2 / IZ);
+  c.vx += j * nl / M; c.vy += j * nt / M; c.r += j * nt * o / IZ;
+  const scrape = max(0, 1 - 0.25 * j / M / max(3, abs(c.vx)));
+  c.vx *= scrape;
+  c.hit = max(c.hit, -vn);
+}
+
+export function collideWalls(c, walls) {
+  for (const o of [1.35, -1.35]) {
+    const x = c.x + sin(c.yaw) * o, z = c.z + cos(c.yaw) * o;
+    for (const s of walls.near(x, z, 1)) {
+      const px = c.x + sin(c.yaw) * o, pz = c.z + cos(c.yaw) * o; // may have moved since the last push
+      const dx = s.bx - s.ax, dz = s.bz - s.az;
+      const t = clamp(((px - s.ax) * dx + (pz - s.az) * dz) / (dx * dx + dz * dz || 1), 0, 1);
+      const nx = px - s.ax - dx * t, nz = pz - s.az - dz * t, d = hypot(nx, nz);
+      if (d < 1 && d > 1e-6) resolve(c, o, nx / d, nz / d, 1 - d);
+    }
+  }
+}
+
+/* ---------- rivals: follow the route's speed profile, pass slower cars ---------- */
+export const newRival = (s, lane, skill) => ({ s, lat: lane, lane, skill, v: 0, x: 0, z: 0, yaw: 0, time: null });
+
+export function stepRival(a, route, others, dt) {
+  let target = routeAt(route, a.s + a.v * 0.1).speed * a.skill, lane = a.lane;
+  for (const o of others) {
+    const gap = o.s - a.s;
+    if (o === a || gap <= 0 || gap > 6 + a.v * 0.6) continue;
+    lane = o.lat > 0 ? -1.7 : 1.7;
+    if (abs(o.lat - a.lat) < 2 && gap < 6 + a.v * 0.25) target = min(target, o.v * 0.95);
+  }
+  if (a.s >= route.length - 3) target = 0;
+  a.v = max(0, a.v + clamp(target - a.v, -9 * dt, min(7.5, POWER * 0.8 / M / max(a.v, 1)) * dt));
+  a.lat += clamp(lane - a.lat, -2 * dt, 2 * dt) * min(1, a.v / 5);
+  a.s = min(route.length, a.s + a.v * dt);
+  Object.assign(a, (({ x, z, yaw }) => ({ x, z, yaw }))(routeAt(route, a.s, a.lat)));
+}
+
+export function collideRival(c, a) {
+  for (const o of [1.35, -1.35]) for (const p of [1.35, -1.35]) {
+    const nx = c.x + sin(c.yaw) * o - a.x - sin(a.yaw) * p, nz = c.z + cos(c.yaw) * o - a.z - cos(a.yaw) * p;
+    const d = hypot(nx, nz);
+    if (!(d < 2 && d > 1e-6)) continue;
+    const ahead = (nx * sin(a.yaw) + nz * cos(a.yaw)) / d; // >0: the player is in front of the rival
+    resolve(c, o, nx / d, nz / d, 2 - d, sin(a.yaw) * a.v, cos(a.yaw) * a.v);
+    if (ahead > 0.3) a.v *= 0.9;
+    a.lat = clamp(a.lat - (nx * cos(a.yaw) - nz * sin(a.yaw)) / d * 0.05, -2.2, 2.2);
+  }
+}

@@ -1,0 +1,120 @@
+// node test.mjs [overpass.json lat lon]   With no arguments it uses a made-up grid town.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fetchTown, readRoads } from './overture.js';
+import * as S from './sim.js';
+
+const DT = 1 / 120, idle = { gas: 0, brake: 0, steer: 0, handbrake: false };
+const run = (c, input, secs) => { for (let i = 0; i < secs * 120; i++) S.stepCar(c, { ...idle, ...input }, true, DT); return c; };
+
+{ // straight line: quick, with stronger brakes and grip than a real car, because town streets are tight
+  const c = S.newCar(0, 0, 0); let t = 0;
+  while (c.vx < 100 / 3.6 && t < 20) { S.stepCar(c, { ...idle, gas: 1 }, true, DT); t += DT; }
+  assert(t > 2.2 && t < 5, `0-100 took ${t}`);
+  const z = c.z; while (c.vx > 0.5) S.stepCar(c, { ...idle, brake: 1 }, true, DT);
+  assert(c.z - z > 15 && c.z - z < 30, `100-0 took ${c.z - z} m`);
+  run(c, { brake: 1 }, 2); assert(c.vx < -3, 'reverses');
+}
+{ // cornering: turns the way you steer, within tyre grip, without spinning at full lock and full throttle
+  const c = S.newCar(0, 0, 0); c.vx = 25; run(c, { gas: 1, steer: 1 }, 3);
+  assert(c.r > 0.2 && Math.abs(c.ay) < 2.3 * S.G, `r ${c.r} ay ${c.ay}`);
+  assert(Math.abs(c.vy / c.vx) < 0.35, 'no spin');
+  const d = S.newCar(0, 0, 0); d.vx = 22; run(d, { steer: 1, handbrake: true }, 0.8);
+  assert(Math.abs(Math.atan2(d.vy, d.vx)) > 0.3, 'handbrake slides');
+}
+{ // flat out with the turn key held, at 80 km/h, the car still gets round a street corner and does not slide
+  const c = S.newCar(0, 0, 0); c.vx = 22; let t = 0, slide = 0;
+  while (c.yaw < Math.PI / 2 && t < 3) { S.stepCar(c, { ...idle, gas: 1, steer: 1 }, true, DT); t += DT; slide = Math.max(slide, Math.abs(Math.atan2(c.vy - c.r * 1.3, c.vx))); }
+  assert(t < 1.6 && c.z < 26 && slide < 0.09, `corner took ${t} s and ${c.z} m, slide ${slide}`);
+}
+for (const v of [14, 22, 32]) { // holding a turn settles near the grip limit without an early snap, and lets go promptly
+  const c = S.newCar(0, 0, 0); c.vx = v; let peak = 0;
+  for (let i = 0; i < 180; i++) { S.stepCar(c, { ...idle, steer: 1, gas: c.vx < v ? 1 : 0 }, true, DT); peak = Math.max(peak, c.r); }
+  assert(c.r > 0.7 * 1.15 * S.G / v && peak < 1.35 * c.r, `at ${v} m/s: turn ${c.r}, peak ${peak}`);
+  run(c, {}, 0.5); assert(Math.abs(c.r) < 0.05, `at ${v} m/s still turning at ${c.r}`);
+}
+{ // walls stop the car
+  const g = new S.SegmentGrid(); g.add([-50, 30], [50, 30]);
+  const c = S.newCar(0, 0, 0);
+  for (let i = 0; i < 1200; i++) { S.stepCar(c, { ...idle, gas: 1 }, true, DT); S.collideWalls(c, g); }
+  assert(c.z < 30 && Number.isFinite(c.yaw));
+}
+{ // a building with a courtyard arrives as a relation
+  const g = [[0, 0], [0, 1e-4], [1e-4, 1e-4], [0, 0]].map(([lat, lon]) => ({ lat, lon }));
+  assert.equal(S.parseMap({ elements: [{ type: 'relation', id: 1, tags: { building: 'yes' }, members: [{ ref: 2, role: 'outer', geometry: g }, { ref: 3, role: 'inner', geometry: g }] }] }, 0, 0).buildings.length, 1);
+}
+{ assert.equal(S.findRoute([], 900), null); assert.deepEqual(S.parseMap({}, 0, 0).roads, []); }
+
+{ // A quick tap only nudges the car, holding the key turns it properly, and with no key it lines up with the street.
+  const turned = secs => { const c = S.newCar(0, 0, 0); c.vx = 25; run(c, { steer: 1 }, secs); run(c, {}, 0.5); return c.yaw; };
+  assert(turned(0.1) < 0.05 && turned(0.8) > 0.25, `tap ${turned(0.1)}, hold ${turned(0.8)}`);
+  const road = { length: 1000, pts: [], yaw: [], speed: [] }; for (let i = 0; i < 501; i++) { road.pts.push([0, i * S.STEP]); road.yaw.push(0); road.speed.push(30); }
+  const c = S.newCar(0, 10, 0.2); c.vx = 20;
+  for (let i = 0; i < 240; i++) S.stepCar(c, { ...idle, steer: S.followStreet(c, road, c.z) }, true, DT);
+  assert(Math.abs(c.yaw) < 0.02, `still ${c.yaw} off the street`);
+}
+{ // Low buildings far from the route are dropped, tall ones stay on the skyline.
+  const at = (x, h) => ({ h, pts: [[x, 0]] }), r = { pts: [[0, 0]] };
+  assert.deepEqual(S.inView([at(50, 5), at(200, 5), at(200, 30), at(900, 30)], r).map(b => b.pts[0][0]), [50, 200]);
+}
+{ // One street crosses a tile edge and meets another mid-line: the pieces must join up, and tunnels must go.
+  const street = (id, pts, joints, more) => ({ properties: { id, subtype: 'road', class: 'residential', connectors: JSON.stringify(joints.map(connector_id => ({ connector_id }))), ...more }, loadGeometry: () => [pts.map(([x, y]) => ({ x, y }))] });
+  const layer = all => ({ length: all.length, feature: i => all[i] }), joint = (id, x, y) => ({ properties: { id }, loadGeometry: () => [[{ x, y }]] });
+  const nodes = { next: 1, joints: new Map(), cuts: new Map() };
+  const left = [...readRoads({ connector: layer([joint('j', 4000, 101)]), segment: layer([
+    street('main', [[3900, 100], [4160, 100]], ['j']), street('side', [[4000, 101], [4000, 300]], ['j']),
+    street('tube', [[0, 0], [9, 9]], [], { road_flags: '[{"values":["is_tunnel"]}]' })]) }, 0, 0, nodes)];
+  const right = [...readRoads({ segment: layer([street('main', [[-64, 101], [200, 101]], ['j'])]) }, 1, 0, nodes)];
+  assert.equal(left.length, 2);
+  assert.deepEqual(left[0].pts.map(p => p.x), [3900, 4000, 4096]);
+  assert.equal(left[0].ids[1], left[1].ids[0], 'side street joins the main one');
+  assert.equal(left[0].ids[2], right[0].ids[0], 'street continues in the next tile');
+  assert.equal(right[0].pts[0].x, 4096);
+}
+if (process.argv[2] === 'live') {
+  const town = S.parseMap(await fetchTown(43.735, 7.421, 900), 43.735, 7.421), route = S.findRoute(town.roads, 900);
+  assert(town.buildings.length > 1500 && town.areas.some(a => a.water) && town.trees.length > 50 && route?.length > 1500);
+  console.log(`ok  live map: ${town.buildings.length} buildings, ${town.roads.length} streets, route ${route.length} m in Monaco`); process.exit();
+}
+
+let osm, lat = 50, lon = 8;
+if (process.argv[2]) { osm = JSON.parse(readFileSync(process.argv[2])); lat = +process.argv[3]; lon = +process.argv[4]; }
+else {
+  const elements = [], at = (i, j) => ({ lat: lat + i * 0.001, lon: lon + j * 0.0015 });
+  for (let i = -6; i <= 6; i++) for (const flip of [0, 1]) {
+    const ks = [...Array(13).keys()].map(k => k - 6);
+    elements.push({ type: 'way', id: i * 2 + flip, tags: { highway: 'residential', name: 'Test St' },
+      nodes: ks.map(k => flip ? k * 100 + i : i * 100 + k), geometry: ks.map(k => flip ? at(k, i) : at(i, k)) });
+  }
+  osm = { elements };
+}
+const map = S.parseMap(osm, lat, lon), route = S.findRoute(map.roads, 900);
+assert(route && route.length > 250 && route.length <= 2602);
+const roads = new S.SegmentGrid(), walls = new S.SegmentGrid();
+for (const r of map.roads) for (let i = 1; i < r.pts.length; i++) roads.add(r.pts[i - 1], r.pts[i], { w: r.w });
+const kept = S.clearRoute(map.buildings, route), invented = S.inventBuildings({ ...map, buildings: kept }, route);
+if (!process.argv[2]) assert(invented.length > 100, 'fills an unmapped town');
+for (const b of invented) assert(b.pts.reduce((a, p, i) => a + p[0] * b.pts[(i + 1) % 4][1] - b.pts[(i + 1) % 4][0] * p[1], 0) > 0, 'walls face out');
+for (const b of invented) for (const p of b.pts) for (const s of roads.near(...p, 12)) assert(S.distToSegment(...p, s) > s.w / 2 + 2, 'no invented building on a road');
+kept.push(...invented);
+for (const b of kept) b.pts.forEach((p, i) => walls.add(p, b.pts[(i + 1) % b.pts.length]));
+
+// A simple driver must be able to finish the race against three rivals.
+const c = S.newCar(route.pts[0][0], route.pts[0][1], route.yaw[0]);
+const rivals = [0.8, 0.84, 0.88].map((k, i) => S.newRival(20 - i * 6, i % 2 ? 1.6 : -1.6, k));
+let s = 0, t = 0, onRoad = 0, n = 0, hits = 0; const done = [];
+while (s < route.length - 4 && t < 400) {
+  const v = Math.hypot(c.vx, c.vy), look = S.routeAt(route, s + 5 + v * 0.35);
+  const err = S.wrap(Math.atan2(look.x - c.x, look.z - c.z) - c.yaw), want = S.routeAt(route, s + v * 0.15).speed * 0.85;
+  const road = !!S.roadAt(roads, c.x, c.z); onRoad += road; n++;
+  c.hit = 0;
+  S.stepCar(c, { gas: v < want ? 1 : 0, brake: v > want + 1.5 ? 1 : 0, steer: S.clamp(err * 3, -1, 1), handbrake: false }, road, DT);
+  S.collideWalls(c, walls);
+  const me = { s, lat: 0, v };
+  for (const a of rivals) { S.stepRival(a, route, [...rivals, me], DT); S.collideRival(c, a); if (a.s >= route.length - 4 && a.time == null) done.push(a.time = t); }
+  if (c.hit > 3) hits++;
+  s = S.advance(route, s, c.x, c.z).s; t += DT;
+  assert(Number.isFinite(c.x + c.z + c.yaw + c.vx));
+}
+assert(s >= route.length - 4, `driver stuck at ${s} of ${route.length}`);
+console.log(`ok  route ${route.length} m, driver ${t.toFixed(1)} s, rivals ${done.map(x => x.toFixed(1))}, on road ${(100 * onRoad / n).toFixed(0)}%, hard hits ${hits}, buildings ${kept.length} (${invented.length} invented)`);
