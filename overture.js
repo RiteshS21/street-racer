@@ -5,7 +5,8 @@ import { VectorTile } from '@mapbox/vector-tile';
 import { PbfReader } from 'pbf';
 
 const STORE = 'https://overturemaps-extras-us-west-2.s3.us-west-2.amazonaws.com/', UNITS = 4096; // coordinate steps across one tile
-const ROADS = /^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street)$/;
+const ROADS = /^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service)$/;
+const PRIVATE = /driveway|parking_aisle|drive_through/;
 const GREEN = /^(park|garden|pitch|golf_course|grass|meadow|forest|wood|grassland)$/;
 const size = ring => Math.abs(ring.reduce((sum, p, i) => { const q = ring[(i + 1) % ring.length]; return sum + (p.x - ring[0].x) * (q.y - ring[0].y) - (q.x - ring[0].x) * (p.y - ring[0].y); }, 0));
 
@@ -104,10 +105,10 @@ export function* readRoads(layers, x, y, nodes) {
   for (let i = 0; i < (layers.connector?.length ?? 0); i++) { const f = layers.connector.feature(i); joints.set(f.properties.id, f.loadGeometry()[0][0]); }
   for (let i = 0; i < (roads?.length ?? 0); i++) {
     const f = roads.feature(i), p = f.properties;
-    if (p.subtype !== 'road' || !ROADS.test(p.class)) continue;
+    if (p.subtype !== 'road' || !ROADS.test(p.class) || PRIVATE.test(p.subclass)) continue;
     const tunnel = JSON.parse(p.road_flags ?? '[]').filter(r => r.values.includes('is_tunnel')).reduce((sum, { between: [a, b] = [0, 1] }) => sum + b - a, 0);
-    if (tunnel > 0.5) continue; // shortcut: a street that is mostly tunnel is dropped whole, split it if one goes missing
-    const tags = { highway: p.class + (p.subclass === 'link' ? '_link' : ''), name: p['@name'] };
+    // shortcut: tunnels are drawn as open streets on the surface, dig them when the land can have holes
+    const tags = { highway: p.class + (p.subclass === 'link' ? '_link' : ''), name: p['@name'], tunnel: tunnel > 0.5 ? 'yes' : undefined };
     for (const line of f.loadGeometry()) {
       const pts = line.map(q => ({ x: q.x, y: q.y }));
       for (const { connector_id: id } of JSON.parse(p.connectors ?? '[]')) if (joints.has(id)) addJoint(pts, joints.get(id), id);

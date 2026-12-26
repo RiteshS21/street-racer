@@ -5,18 +5,18 @@ export const clamp = (v, lo, hi) => max(lo, min(hi, v));
 export const lerp = (a, b, t) => a + (b - a) * t;
 
 export const G = 9.81;
-const WIDTH = { motorway: 14, trunk: 12, primary: 11, secondary: 9.5, tertiary: 8.5 };
+const WIDTH = { motorway: 14, trunk: 12, primary: 11, secondary: 9.5, tertiary: 8.5, service: 5.5 };
 
 export function overpassQuery(lat, lon, radius) {
   const dLat = radius / 110540, dLon = radius / (111320 * cos(lat * PI / 180));
   const box = [lat - dLat, lon - dLon, lat + dLat, lon + dLon].map(v => v.toFixed(4)).join(',');
   return `[out:json][timeout:25][bbox:${box}];(` +
-    'way[highway~"^((motorway|trunk|primary|secondary|tertiary)(_link)?|unclassified|residential|living_street)$"][tunnel!=yes];' +
+    'way[highway~"^((motorway|trunk|primary|secondary|tertiary)(_link)?|unclassified|residential|living_street)$"];way[highway=service][service!~"driveway|parking_aisle|drive-through"];' +
     'way[building];rel[building];way[leisure~"^(park|garden|pitch|golf_course)$"];way[landuse~"^(grass|forest|meadow)$"];' +
     'way[natural~"^(water|wood)$"];node[natural=tree];);out geom qt;';
 }
 
-// shortcut: bridges are flattened to ground level and courtyards inside buildings are filled in, add elevation when it matters.
+// shortcut: bridges and tunnels follow the surface of the land and courtyards inside buildings are filled in, add elevation when it matters.
 // The place on Earth of a point on the game's map. shortcut: one flat map for the whole drive, streets are 1% off about 100 km north or south of the start.
 export const unproject = (x, z, lat0, lon0) => [lat0 - z / 110540, lon0 + x / (111320 * cos(lat0 * PI / 180))];
 
@@ -34,7 +34,7 @@ export function parseMap(osm, lat0, lon0) {
     const pts = e.geometry.map(project);
     if (t.highway) {
       const w = max(WIDTH[t.highway.replace('_link', '')] ?? 7, min(parseInt(t.lanes) || 0, 6) * 3.2);
-      roads.push({ pts, ids: e.nodes, w, type: t.highway, name: t.name ?? '' });
+      roads.push({ pts, ids: e.nodes, w, type: t.highway, name: t.name ?? '', tunnel: !!t.tunnel && t.tunnel !== 'no' });
       continue;
     }
     pts.pop(); // closed ways repeat their first point
@@ -97,13 +97,15 @@ export function roadAt(grid, x, z) {
 export function findRoute(roads, radius, maxLength = 2600) {
   const pos = new Map(), adj = new Map();
   const link = (a, b, d) => { if (!adj.has(a)) adj.set(a, []); adj.get(a).push([b, d]); };
-  for (const { pts, ids } of roads)
+  for (const { pts, ids, type, tunnel } of roads) {
+    if (type === 'service' || tunnel) continue; // fine to explore, but not to race on
     for (let i = 0; i < pts.length; i++) {
       pos.set(ids[i], pts[i]);
       if (!i || max(hypot(...pts[i]), hypot(...pts[i - 1])) > radius) continue;
       const d = hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
       link(ids[i], ids[i - 1], d); link(ids[i - 1], ids[i], d);
     }
+  }
   // Start in the biggest connected street network, not on an isolated scrap next door.
   const seen = new Set(); let biggest = [];
   for (const id of adj.keys()) {
@@ -190,6 +192,7 @@ export function fitRoads(roads, buildings) {
   const walls = new SegmentGrid();
   for (const b of buildings) b.pts.forEach((p, i) => walls.add(p, b.pts[(i + 1) % b.pts.length]));
   return roads.map(r => {
+    if (r.tunnel) return r;
     const room = [];
     for (let i = 1; i < r.pts.length; i++) {
       const [ax, az] = r.pts[i - 1], [bx, bz] = r.pts[i], n = Math.ceil(hypot(bx - ax, bz - az) / 5);
@@ -274,8 +277,9 @@ export function followStreet(c, route, s) {
   return c.vx < 4 || abs(off) > 0.6 ? 0 : clamp(off * 4, -0.5, 0.5);
 }
 
+// slope: how steeply the ground rises ahead of the car, 0.1 is 10%.
 // input: { gas 0..1, brake 0..1, steer -1..1 (left positive), handbrake bool }
-export function stepCar(c, input, onRoad, dt) {
+export function stepCar(c, input, onRoad, dt, slope = 0) {
   const v = hypot(c.vx, c.vy), mu = onRoad ? GRIP : GRIP * 0.65;
   // Steering lock shrinks with speed to roughly what the front tyres can use.
   const lock = min(0.6, atan(L * mu * G / max(v * v, 1)) + 0.02), goal = input.steer * lock;
@@ -306,7 +310,8 @@ c.held = abs(c.steer) > 0.9 * lock ? (c.held ?? 0) + dt : 0;
 
   c.ax = (fxf * cos(c.steer) - fyf * dir * sin(c.steer) + fxr - DRAG * c.vx * abs(c.vx) - roll) / M;
   c.ay = (fyf * cos(c.steer) + fyr) / M;
-  c.vx += (c.ax + c.r * c.vy) * dt;
+  const parked = v < 0.6 && !input.gas && !input.brake; // the handbrake of a car left standing
+  c.vx += (c.ax + c.r * c.vy - (parked ? 0 : G * clamp(slope, -0.5, 0.5))) * dt;
   c.vy += (c.ay - c.r * c.vx) * dt;
   c.r += (A * fyf * cos(c.steer) - B * fyr) / IZ * dt;
   // Stability control: steer the rotation towards what the wheels ask for and the tyres can hold. Off while drifting.
@@ -357,7 +362,7 @@ export function collideWalls(c, walls) {
 /* ---------- rivals: follow the route's speed profile, pass slower cars ---------- */
 export const newRival = (s, lane, skill) => ({ s, lat: lane, lane, skill, v: 0, x: 0, z: 0, yaw: 0, time: null });
 
-export function stepRival(a, route, others, dt) {
+export function stepRival(a, route, others, dt, slope = 0) {
   let target = routeAt(route, a.s + a.v * 0.1).speed * a.skill, lane = a.lane;
   for (const o of others) {
     const gap = o.s - a.s;
@@ -366,7 +371,7 @@ export function stepRival(a, route, others, dt) {
     if (abs(o.lat - a.lat) < 2 && gap < 6 + a.v * 0.25) target = min(target, o.v * 0.95);
   }
   if (a.s >= route.length - 3) target = 0;
-  a.v = max(0, a.v + clamp(target - a.v, -9 * dt, min(7.5, POWER * 0.8 / M / max(a.v, 1)) * dt));
+  a.v = max(0, a.v + clamp(target - a.v, -9 * dt, max(0.5, min(7.5, POWER * 0.8 / M / max(a.v, 1)) - G * slope) * dt)); // hills slow them down too
   a.lat += clamp(lane - a.lat, -2 * dt, 2 * dt) * min(1, a.v / 5);
   a.s = min(route.length, a.s + a.v * dt);
   Object.assign(a, (({ x, z, yaw }) => ({ x, z, yaw }))(routeAt(route, a.s, a.lat)));

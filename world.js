@@ -4,7 +4,8 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import * as S from './sim.js';
-import { SECTION } from './stream.js';
+import { SECTION, clipArea } from './stream.js';
+import { CELL, shapeGround, slopeOf } from './land.js';
 import treesGlb from './assets/trees.glb';
 import parked1 from './assets/parked-car.glb';
 import parked2 from './assets/parked-car_hatchback.glb';
@@ -57,8 +58,9 @@ const dir = (a, b) => { const x = b[0] - a[0], z = b[1] - a[1], l = hypot(x, z);
 
 // Collects triangles in plain arrays; one instance becomes one mesh.
 class Soup {
-  p = []; uv = []; c = []; idx = [];
-  vert(x, y, z, u, v, col) { this.p.push(x, y, z); this.uv.push(u, v); if (col) this.c.push(col.r, col.g, col.b); return this.p.length / 3 - 1; }
+  p = []; uv = []; c = []; idx = []; lift = 0;
+  constructor(height) { this.height = height; } // given for things that lie on the ground: they follow it
+  vert(x, y, z, u, v, col) { this.p.push(x, y + (this.height ? this.height(x, z) : this.lift), z); this.uv.push(u, v); if (col) this.c.push(col.r, col.g, col.b); return this.p.length / 3 - 1; }
   tri(a, b, c) { this.idx.push(a, b, c); }
   quad(a, b, c, d) { this.idx.push(a, b, c, a, c, d); }
   mesh(mat, order) {
@@ -67,7 +69,11 @@ class Soup {
     g.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2));
     if (this.c.length) g.setAttribute('color', new THREE.Float32BufferAttribute(this.c, 3));
     g.setIndex(this.idx);
-    g.computeVertexNormals();
+    if (this.height) {
+      const normals = [];
+      for (let i = 0; i < this.p.length; i += 3) { const [sx, sz] = slopeOf(this.height, this.p[i], this.p[i + 2]), l = hypot(sx, 1, sz); normals.push(-sx / l, 1 / l, -sz / l); }
+      g.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+    } else g.computeVertexNormals();
     const m = new THREE.Mesh(g, mat);
     m.receiveShadow = true;
     if (order !== undefined) m.renderOrder = order;
@@ -76,6 +82,7 @@ class Soup {
   // Flat strip along a line, `shift` metres to its side. Flat things use world metres as texture coordinates.
   ribbon(pts, w, { shift = 0, colorAt } = {}) {
     let last;
+    if (this.height && !colorAt) pts = fine(pts);
     pts.forEach(([x, z], i) => {
       const a = pts[max(0, i - 1)], b = pts[min(pts.length - 1, i + 1)];
       const d1 = dir(a, pts[i]) ?? dir(pts[i], b), d2 = dir(pts[i], b) ?? d1;
@@ -109,6 +116,12 @@ class Soup {
     });
   }
 }
+// Extra points along a line, so that a strip bends with the ground.
+const fine = pts => pts.flatMap((p, i) => {
+  if (!i) return [p];
+  const a = pts[i - 1], n = Math.ceil(hypot(p[0] - a[0], p[1] - a[1]) / CELL) || 1;
+  return Array.from({ length: n }, (_, k) => [S.lerp(a[0], p[0], (k + 1) / n), S.lerp(a[1], p[1], (k + 1) / n)]);
+});
 // Moves every wall of a footprint outwards by d.
 function grow(pts, d) {
   return pts.map((p, i) => {
@@ -123,21 +136,25 @@ function grow(pts, d) {
 }
 
 /* ---------- materials ---------- */
-// Ground layers all lie at y=0. They are painted in renderOrder right after the base ground, so they need no depth test.
+// Ground layers all follow the ground closely and are painted over it in renderOrder. Only the ground itself writes depth, which hides
+// streets behind a hill. The layers are tested as if 6% nearer to the camera, so small differences in shape do not poke through.
 const std = o => new THREE.MeshStandardMaterial({ roughness: 1, ...o });
-const layer = o => std({ depthTest: false, depthWrite: false, side: THREE.DoubleSide, ...o });
+const nearer = s => { s.vertexShader = s.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\ngl_Position = projectionMatrix * vec4(mvPosition.xyz * 0.94, 1.0);'); };
+const layer = o => { const m = std({ depthWrite: false, side: THREE.DoubleSide, ...o }); m.onBeforeCompile = nearer; m.customProgramCacheKey = () => 'layer'; return m; };
 // See-through layers. Custom blending keeps them in the same early drawing pass; `transparent` would move them to the end.
 // The canvas itself must stay solid, or the page behind shines through as pale stripes.
 const decal = o => layer({ blending: THREE.CustomBlending, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor, ...o });
 
 // Large soft light and dark patches hide that a texture repeats.
 function patchy(mat, amount) {
+  const before = mat.onBeforeCompile, key = mat.customProgramCacheKey();
   mat.onBeforeCompile = s => {
+    before(s);
     s.fragmentShader = s.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
       { vec3 a = texture2D(map, vMapUv * 0.043).rgb, b = texture2D(map, vMapUv.yx * 0.0137).rgb;
         diffuseColor.rgb *= clamp(1.0 + ${amount.toFixed(1)} * (dot(a + b, vec3(0.333)) - dot(textureLod(map, vMapUv, 20.0).rgb, vec3(0.667))), 0.55, 1.5); }`);
   };
-  mat.customProgramCacheKey = () => 'patchy' + amount;
+  mat.customProgramCacheKey = () => 'patchy' + amount + key;
   return mat;
 }
 function surface(map, normalMap, metres, o) {
@@ -191,17 +208,18 @@ function prepare() {
   const both = { side: THREE.DoubleSide };
   mats = {
     base: patchy(std({ ...grassLook, color: 0xb9c296 }), 1.6),
-    town: patchy(layer({ ...paved, color: 0xd8d0c4, normalScale: new THREE.Vector2(0.4, 0.4) }), 2),
+    town: patchy(std({ ...paved, color: 0xd8d0c4, normalScale: new THREE.Vector2(0.4, 0.4) }), 2),
     green: patchy(layer({ ...grassLook, color: 0xb4c48a }), 1.6), water: layer({ color: 0x1d3a48, roughness: 0.06 }),
     pave: patchy(layer({ ...slabs, color: 0xf2ebdf }), 1), kerb: layer({ color: 0xa9a59c, roughness: 0.9 }), gutter: layer({ color: 0x24242a }),
     road: tar(), edge: layer(white), inner: tar(), paint: layer(white), tracks: decal({ color: 0x0c0c0e, opacity: 0.16, roughness: 0.7 }),
     ...Object.fromEntries(FACADES.map(({ name }) => [name, facade(art[name], art[name + 'N'], art[name + 'M'])])),
     tiled: std({ map: art.tiles, normalMap: art.tilesN, vertexColors: true, roughness: 0.85, ...both }), slated: std({ map: art.slate, normalMap: art.slateN, color: 0xffffff, roughness: 0.7, ...both }),
-    flat: std({ map: art.concrete, vertexColors: true }), trim: std({ map: art.concrete, vertexColors: true, roughness: 0.9, ...both }), slabs: std({ map: art.concrete, vertexColors: true, ...both }),
+    flat: std({ map: art.concrete, vertexColors: true, ...both }), trim: std({ map: art.concrete, vertexColors: true, roughness: 0.9, ...both }), slabs: std({ map: art.concrete, vertexColors: true, ...both }),
     guard: std({ color: 0x9aa0a4, roughness: 0.5, metalness: 0.5, ...both }), doors: std({ map: art.door, roughness: 0.55 }), rails: std({ color: 0x26282b, roughness: 0.5, metalness: 0.6, alphaMap: barTexture, alphaTest: 0.4, ...both }),
-    covers: decal({ map: art.manhole, roughness: 0.6, metalness: 0.4, color: 0xb0b0b0 }),
+    line: decal({ vertexColors: true, opacity: 0.5 }), covers: decal({ map: art.manhole, roughness: 0.6, metalness: 0.4, color: 0xb0b0b0 }),
   };
-  mats.covers.onBeforeCompile = s => { s.fragmentShader = s.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\nif (distance(vMapUv, vec2(0.5)) > 0.46) discard;'); };
+  mats.covers.customProgramCacheKey = () => 'cover';
+  mats.covers.onBeforeCompile = s => { nearer(s); s.fragmentShader = s.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\nif (distance(vMapUv, vec2(0.5)) > 0.46) discard;'); };
 
   const trees = art.trees.children.map(tree => {
     const parts = partsOf(tree);
@@ -250,32 +268,35 @@ function fewerLeaves({ index, attributes: { position, normal, uv } }) { // a lea
   for (const [name, list, size] of [['position', p, 3], ['normal', n, 3], ['uv', t, 2]]) g.setAttribute(name, new THREE.Float32BufferAttribute(list, size));
   return g;
 }
-// What is always there: open ground, the racing line and the finish. Sections of the real map are added with buildSection.
-export async function buildWorld(route) {
+// What is always there: the distant land. Sections of the real map are added with buildSection.
+export async function buildWorld(land) {
   art ??= await loadArt();
   if (!mats) prepare();
-  const world = new THREE.Group(), roadGrid = new S.SegmentGrid(), walls = new S.SegmentGrid();
-  const ground = new THREE.PlaneGeometry(9000, 9000).rotateX(-PI / 2), base = new THREE.Mesh(ground, mats.base);
-  base.receiveShadow = true; base.renderOrder = -10;
-  world.add(base);
-
-  // Racing line: green to accelerate, red where you should already be braking.
-  const line = new Soup(), go = new THREE.Color(0x1fd07a), stop = new THREE.Color(0xff3b1f);
-  line.ribbon(route.pts, 0.35, { colorAt: i => go.clone().lerp(stop, S.clamp((route.speed[i] - route.speed[min(i + 6, route.speed.length - 1)]) / 4, 0, 1)) });
-  world.add(line.mesh(decal({ vertexColors: true, opacity: 0.5 }), -5.2));
-  addFinish(world, route);
-  world.traverse(o => { o.matrixAutoUpdate = false; o.updateMatrix(); });
-  // The ground moves along in 1 km steps, so its edge stays beyond the fog however far you drive. The texture stays put.
-  let gx, gz;
-  const moveGround = (x, z) => {
-    const nx = Math.round(x / 1000) * 1000, nz = Math.round(z / 1000) * 1000, { position, uv } = ground.attributes;
-    if (nx === gx && nz === gz) return;
-    gx = nx; gz = nz;
-    base.position.set(gx, 0, gz); base.updateMatrix();
-    for (let i = 0; i < uv.count; i++) uv.setXY(i, position.getX(i) + gx, -position.getZ(i) - gz);
-    uv.needsUpdate = true;
+  const world = new THREE.Group(), roadGrid = new S.SegmentGrid(), walls = new S.SegmentGrid(), grounds = new Map();
+  // One wide sheet, fine in the middle and coarse far out. It dips under the detailed sections and shows as hills in the haze beyond.
+  const N = 97, shape = new THREE.PlaneGeometry(1, 1, N - 1, N - 1).rotateX(-PI / 2), far = new THREE.Mesh(shape, mats.base);
+  far.renderOrder = -11; far.frustumCulled = false; far.matrixAutoUpdate = false; world.add(far);
+  const step = i => { const t = i / (N - 1) * 2 - 1; return Math.sign(t) * abs(t) ** 2.5 * 9000; };
+  let cx, cz, version = -1, job = null;
+  function* reshape(x, z) {
+    const p = new Float32Array(N * N * 3), uv = new Float32Array(N * N * 2);
+    for (let j = 0, k = 0; j < N; j++) {
+      for (let i = 0; i < N; i++, k++) {
+        const px = x + step(i), pz = z + step(j), d = max(abs(step(i)), abs(step(j)));
+        p.set([px, land.raw(px, pz) - 0.5 - 20 * S.clamp((800 - d) / 250, 0, 1), pz], k * 3); uv.set([px, -pz], k * 2);
+      }
+      yield;
+    }
+    shape.attributes.position.array.set(p); shape.attributes.uv.array.set(uv);
+    shape.attributes.position.needsUpdate = shape.attributes.uv.needsUpdate = true;
+    shape.computeVertexNormals();
+  }
+  const follow = (x, z, rows = 6) => {
+    const nx = Math.round(x / 250) * 250, nz = Math.round(z / 250) * 250;
+    if (!job && (nx !== cx || nz !== cz || version !== land.version)) { cx = nx; cz = nz; version = land.version; job = reshape(nx, nz); }
+    for (let i = 0; job && i < rows; i++) if (job.next().done) job = null;
   };
-  moveGround(0, 0);
+  const height = (x, z) => (grounds.get(floor(x / SECTION) + ',' + floor(z / SECTION))?.height ?? land.raw)(x, z);
   // Prepares every shader and texture before the race, so that the first lake or lamp on the way does not cause a hitch.
   const warmUp = (renderer, camera, scene) => {
     const all = new THREE.Group(), tri = new Soup(), white = new THREE.Color(1, 1, 1);
@@ -286,15 +307,21 @@ export async function buildWorld(route) {
     for (const t of Object.values(art)) if (t.isTexture) renderer.initTexture(t);
     dispose(all);
   };
-  return { world, roadGrid, walls, moveGround, warmUp };
+  return { world, land, grounds, height, follow, roadGrid, walls, warmUp };
 }
 function dispose(group) { // materials, and the shapes that instances copy, are shared and stay
   group.traverse(o => { if (o.isInstancedMesh) o.dispose(); else if (o.isMesh) o.geometry.dispose(); });
 }
 
+const GO = new THREE.Color(0x1fd07a), STOP = new THREE.Color(0xff3b1f);
+// Cuts an area into pieces of about 16 m, so that it bends with the ground.
+function* quarter(pts, x, z, size) {
+  if (size < 20) { yield pts; return; }
+  for (const i of [0, 1]) for (const j of [0, 1]) { const part = clipArea(pts, x + i * size / 2, z + j * size / 2, size / 2); if (part) yield* quarter(part, x + i * size / 2, z + j * size / 2, size / 2); }
+}
 const SMALL = new Set(['guard', 'doors', 'slabs', 'rails', 'covers', 'paint']); // these, lamps and parked cars are only drawn nearby
 // Builds one section of the map a little at a time: every `yield` is a chance to go and draw a frame.
-export function* buildSection(section, { world, roadGrid, walls }, route) {
+export function* buildSection(section, { world, land, grounds, roadGrid, walls }, route) {
   seed = 1 + abs(section.i * 7919 + section.j * 104729) % 2147483646;
   const group = new THREE.Group(), detail = new THREE.Group(), trees = new THREE.Group(), lightTrees = new THREE.Group(), segments = [], path = new Path2D();
   const x0 = section.i * SECTION, z0 = section.j * SECTION, covered = section.buildings.reduce((sum, { pts }) => sum + abs(THREE.ShapeUtils.area(pts.map(([x, y]) => ({ x, y })))), 0) / SECTION ** 2;
@@ -305,16 +332,23 @@ export function* buildSection(section, { world, roadGrid, walls }, route) {
   const near = new S.SegmentGrid(), local = new S.SegmentGrid();
   const wall = (a, b, data) => { local.add(a, b, data); segments.push([walls, walls.add(a, b, data)]); };
   for (const r of section.around) for (let i = 1; i < r.pts.length; i++) near.add(r.pts[i - 1], r.pts[i], { w: r.w, id: r.id });
+  const ground = yield* shapeGround(land, near, x0, z0, SECTION), { n, height } = ground;
+  const Flat = () => new Soup(height), earth = Flat();
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) earth.vert(x0 + i * CELL, 0, z0 + j * CELL, x0 + i * CELL, -z0 - j * CELL);
+  for (let j = 0; j < n - 1; j++) for (let i = 0; i < n - 1; i++) { const k = j * n + i; earth.tri(k, k + n, k + 1); earth.tri(k + 1, k + n, k + n + 1); }
+  yield;
+  put(earth, urban > 0.8 ? 'town' : 'base', -10);
+  grounds.set(section.key, ground);
   trees.visible = false; // the game shows one of the two, depending on the distance
   group.add(detail, trees, lightTrees); world.add(group);
+  yield;
 
-  if (urban > 0.8) { const town = new Soup(); town.polygon([[x0, z0], [x0 + SECTION, z0], [x0 + SECTION, z0 + SECTION], [x0, z0 + SECTION]], 0); put(town, 'town', -9.5); }
-  const green = new Soup(), water = new Soup();
-  for (const a of section.areas) (a.water ? water : green).polygon(a.pts, 0);
+  const green = Flat(), water = Flat();
+  for (const a of section.areas) { for (const pts of quarter(a.pts, x0, z0, SECTION)) (a.water ? water : green).polygon(pts, 0); yield; }
   put(green, 'green', -9); put(water, 'water', -8);
   yield;
 
-  const kerb = new Soup(), pave = new Soup(), gutter = new Soup(), road = new Soup(), edge = new Soup(), inner = new Soup(), paint = new Soup(), tracks = new Soup();
+  const kerb = Flat(), pave = Flat(), gutter = Flat(), road = Flat(), edge = Flat(), inner = Flat(), paint = Flat(), tracks = Flat();
   for (const r of section.roads) {
     r.pts.forEach((p, i) => { path[i ? 'lineTo' : 'moveTo'](...p); if (i) segments.push([roadGrid, roadGrid.add(r.pts[i - 1], p, { w: r.w, name: r.name })]); });
     const strip = (soup, w) => { soup.ribbon(r.pts, w); soup.disc(...r.pts[0], w / 2); soup.disc(...r.pts.at(-1), w / 2); };
@@ -324,11 +358,12 @@ export function* buildSection(section, { world, roadGrid, walls }, route) {
     // A white edge line is a road painted white with a slightly narrower road on top, which keeps junctions clean.
     if (/motorway|trunk|primary|secondary/.test(r.type)) strip(edge, r.w - 0.7);
     strip(inner, r.w - 0.95);
-    for (const lane of [-r.w / 4, r.w / 4]) for (const wheel of [-0.78, 0.78]) tracks.ribbon(r.pts, 0.5, { shift: lane + wheel });
+    if (r.type !== 'service') for (const lane of [-r.w / 4, r.w / 4]) for (const wheel of [-0.78, 0.78]) tracks.ribbon(r.pts, 0.5, { shift: lane + wheel });
     yield;
   }
   // Dashed centre lines, left out wherever another street crosses.
-  for (const r of section.roads) {
+  const streets = section.roads.filter(r => r.type !== 'service'); // access roads have no markings, lamps or trees
+  for (const r of streets) {
     let next = 6;
     for (let i = 1; i < r.pts.length; i++) {
       const a = r.pts[i - 1], b = r.pts[i], d = dir(a, b), len = hypot(b[0] - a[0], b[1] - a[1]);
@@ -345,14 +380,28 @@ export function* buildSection(section, { world, roadGrid, walls }, route) {
   put(pave, 'pave', -7); put(kerb, 'kerb', -6); put(gutter, 'gutter', -5.9); put(road, 'road', -5.8); yield;
   put(edge, 'edge', -5.7); put(inner, 'inner', -5.6); put(paint, 'paint', -5.5); put(tracks, 'tracks', -5.4); yield;
 
+  // Racing line: green to accelerate, red where you should already be braking.
+  const line = Flat(), inHere = ([x, z]) => x >= x0 && x < x0 + SECTION && z >= z0 && z < z0 + SECTION;
+  for (let i = 1, from = null; i < route.pts.length; i++) {
+    if (inHere(route.pts[i])) from ??= i - 1;
+    if (from !== null && (!inHere(route.pts[i]) || i === route.pts.length - 1)) {
+      const start = from; from = null;
+      line.ribbon(route.pts.slice(start, i + 1), 0.35, { colorAt: k => GO.clone().lerp(STOP, S.clamp((route.speed[start + k] - route.speed[min(start + k + 6, route.speed.length - 1)]) / 4, 0, 1)) });
+    }
+  }
+  put(line, 'line', -5.2);
+  const end = S.routeAt(route, route.length - 4);
+  if (inHere([end.x, end.z])) add(group, [finishArch(end, height(end.x, end.z))]);
+
   const here = route.pts.filter(([x, z]) => x > x0 - 10 && x < x0 + SECTION + 10 && z > z0 - 10 && z < z0 + SECTION + 10);
-  yield* addBuildings(section, put, near, wall);
-  yield* addTrees(section, m => add(trees, m), m => add(lightTrees, m), m => add(detail, m), near, local, wall, urban);
-  yield* addStreetFurniture(section, m => add(detail, m), put, here, near, local, wall, urban);
-  yield* addGuardRails(section, put, near, wall, urban);
-  return { group, detail, trees, lightTrees, segments, path, x: x0 + SECTION / 2, z: z0 + SECTION / 2 };
+  yield* addBuildings(section, put, near, wall, height);
+  yield* addTrees({ ...section, roads: streets }, m => add(trees, m), m => add(lightTrees, m), m => add(detail, m), near, local, wall, urban, height);
+  yield* addStreetFurniture({ ...section, roads: streets }, m => add(detail, m), put, here, near, local, wall, urban, height);
+  yield* addGuardRails(section, put, near, wall, urban, height);
+  return { key: section.key, group, detail, trees, lightTrees, segments, path, x: x0 + SECTION / 2, z: z0 + SECTION / 2 };
 }
-export function dropSection({ group, segments }) {
+export function dropSection({ key, group, segments }, { grounds }) {
+  grounds.delete(key);
   group.removeFromParent(); dispose(group);
   for (const [grid, s] of segments) grid.remove(s);
 }
@@ -366,26 +415,41 @@ function clearOfOthers(roadGrid, id, p, margin, own = -Infinity) {
 const FACADES = [['plaster', '#e9dcc4 #dcc6a4 #d3ad86 #ece7dc #c9c4ba #d19d7c #e2d09a #cfd4d2'], ['brick', '#9c5a43 #84452f #a9705a #b98a6a #cfc3b3'], ['block', '#ffffff #e8dcc8 #d4cabb']]
   .map(([name, list]) => ({ name, tints: list.split(' ').map(c => new THREE.Color(c)) }));
 
-function* addBuildings({ buildings }, put, near, wall) {
+const between = (p, q, t) => [S.lerp(p[0], q[0], t), S.lerp(p[1], q[1], t)]; // a point part of the way from p to q
+function* addBuildings({ buildings }, put, near, wall, height) {
   const sides = Object.fromEntries(FACADES.map(f => [f.name, new Soup()]));
   const tiled = new Soup(), slated = new Soup(), flat = new Soup(), trim = new Soup(), doors = new Soup(), slabs = new Soup(), rails = new Soup();
   const tileTints = ['#a5533a', '#8f4a37', '#b56a4a'].map(c => new THREE.Color(c)), stone = new THREE.Color('#b8b2a6'), dark = new THREE.Color('#77736c');
-  for (const b of buildings) {
+  for (const flatOne of buildings) {
     yield;
+    // On a slope a house starts at its lowest corner and keeps its height above the highest one.
+    const levels = flatOne.pts.map(p => height(...p)), low = min(...levels) - 0.2, b = { ...flatOne, h: flatOne.h + max(...levels) - low }, foot = b.passage ? min(b.h - 3, b.h - flatOne.h + 5.5) : 0;
+    const open = (x, z, margin) => b.passage?.some(s => S.distToSegment(x, z, s) < s.w / 2 + margin);
+    for (const soup of [...Object.values(sides), tiled, slated, flat, trim, slabs, rails, doors]) soup.lift = low;
     const n = b.pts.length, pick = k => floor(abs(sin(b.seed * 913 + k) * 4375.5) % 1 * 1000);
     const f = FACADES[b.h > 20 ? [0, 2, 2][pick(1) % 3] : [0, 0, 0, 1, 1][pick(1) % 5]], tint = f.tints[pick(2) % f.tints.length], side = sides[f.name];
     const floors = max(1, Math.round(b.h / 3.2)), fh = b.h / floors, balconies = b.h > 8 && pick(3) % 5 < 2;
     b.pts.forEach((p, i) => {
       const q = b.pts[(i + 1) % n], d = dir(p, q), len = hypot(q[0] - p[0], q[1] - p[1]);
-      wall(p, q);
       if (!d) return;
       const bays = len < 2 ? 0 : max(1, Math.round(len / 3.2)), u = bays || 0.12, step = len / max(1, bays), out = [d[1], -d[0]];
       const at = (soup, along, off, y, a, c, col) => soup.vert(p[0] + d[0] * along + out[0] * off, y, p[1] + d[1] * along + out[1] * off, a, c, col);
-      side.quad(at(side, 0, 0, 0, 0, 0, tint), at(side, 0, 0, b.h, 0, floors, tint), at(side, len, 0, b.h, u, floors, tint), at(side, len, 0, 0, u, 0, tint));
+      const front = (from, to, y) => side.quad(at(side, from, 0, y, u * from / len, y / fh, tint), at(side, from, 0, b.h, u * from / len, floors, tint), at(side, to, 0, b.h, u * to / len, floors, tint), at(side, to, 0, y, u * to / len, y / fh, tint));
+      if (foot) { // open only where the street goes through
+        const pieces = Math.ceil(len / 2), end = k => len * k / pieces, isOpen = k => open(...between(p, q, (k + 0.5) / pieces), 0.5);
+        for (let from = 0, k = 1; k <= pieces; k++) {
+          if (k < pieces && isOpen(k) === isOpen(from)) continue;
+          const gap = isOpen(from);
+          front(end(from), end(k), gap ? foot : 0);
+          if (!gap) wall(between(p, q, from / pieces), between(p, q, k / pieces));
+          from = k;
+        }
+      } else { wall(p, q); front(0, len, 0); }
       let street = false;
       for (const _ of near.near((p[0] + q[0]) / 2 + out[0] * 6, (p[1] + q[1]) / 2 + out[1] * 6, 14)) { street = true; break; }
-      if (!street || bays < 2) return;
+      if (!street || bays < 2 || foot) return;
       const mid = step * max(1, floor(bays / 2)); // between two windows
+      doors.lift = height(p[0] + d[0] * mid, p[1] + d[1] * mid);
       doors.quad(at(doors, mid - 0.5, 0.05, 0, 0, 0), at(doors, mid - 0.5, 0.05, 2.25, 0, 1), at(doors, mid + 0.5, 0.05, 2.25, 1, 1), at(doors, mid + 0.5, 0.05, 0, 1, 0));
       if (balconies) for (let fl = 1; fl < floors; fl++) for (let k = 0; k < bays; k++) {
         if ((k + pick(4)) % 2) continue;
@@ -396,7 +460,18 @@ function* addBuildings({ buildings }, put, near, wall) {
         for (const x of [a, e]) rails.quad(at(rails, x, 0, y, 0, 0), at(rails, x, 0, y + 1, 0, 1), at(rails, x, r, y + 1, r, 1), at(rails, x, r, y, r, 0));
       }
     });
-    trim.band(b.pts, 0.05, 0, 0.45, dark);
+    if (foot) {
+      flat.polygon(b.pts, foot, dark);
+      for (const s of b.passage) { // walls along both sides of the street, inside the building
+        const len = hypot(s.bx - s.ax, s.bz - s.az), pieces = Math.ceil(len / 2), ox = (s.bz - s.az) / len * (s.w / 2 + 0.6), oz = (s.ax - s.bx) / len * (s.w / 2 + 0.6);
+        for (let k = 0; k < pieces; k++) for (const e of [-1, 1]) {
+          const [c, d] = [k / pieces, (k + 1) / pieces].map(t => [S.lerp(s.ax, s.bx, t) + ox * e, S.lerp(s.az, s.bz, t) + oz * e]), m = between(c, d, 0.5);
+          if (!S.inside(b.pts, ...m) || open(...m, 0.4)) continue;
+          wall(c, d);
+          flat.quad(flat.vert(c[0], 0, c[1], 0, 0, dark), flat.vert(c[0], foot, c[1], 0, 2, dark), flat.vert(d[0], foot, d[1], 1, 2, dark), flat.vert(d[0], 0, d[1], 1, 0, dark));
+        }
+      }
+    } else trim.band(b.pts, 0.05, 0, 0.45, dark);
     if (n === 4 && b.h < 14) {
       const clay = pick(5) % 3; // two roofs in three are clay tiles
       hipRoof(clay ? tiled : slated, { pts: grow(b.pts, 0.45), h: b.h - 0.05 }, clay ? tileTints[pick(6) % 3] : undefined);
@@ -431,12 +506,13 @@ function hipRoof(roof, b, col) {
 /* ---------- repeated objects ---------- */
 // Copies `parts` to every spot, grouped into 90 m squares so that squares out of view cost nothing. Far things need neither squares nor shadows.
 function scatter(group, parts, spots, far = false) {
-  const squares = new Map(), m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
+  const squares = new Map(), m = new THREE.Matrix4(), q = new THREE.Quaternion(), lean = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
   for (const s of spots) { const k = far ? '' : floor(s.x / 90) + ',' + floor(s.z / 90); squares.set(k, [...squares.get(k) ?? [], s]); }
   for (const some of squares.values()) for (const part of parts) {
     const mesh = new THREE.InstancedMesh(part.geometry, part.material, some.length);
     some.forEach((s, i) => {
-      m.compose(new THREE.Vector3(s.x, s.y ?? 0, s.z), q.setFromAxisAngle(up, s.yaw), new THREE.Vector3().setScalar(s.scale ?? 1));
+      q.setFromAxisAngle(up, s.yaw); if (s.normal) q.premultiply(lean.setFromUnitVectors(up, s.normal));
+      m.compose(new THREE.Vector3(s.x, s.y ?? 0, s.z), q, new THREE.Vector3().setScalar(s.scale ?? 1));
       mesh.setMatrixAt(i, m.multiply(part.matrix));
       if (part.tinted) mesh.setColorAt(i, s.color);
     });
@@ -451,7 +527,7 @@ function partsOf(model) {
   return parts;
 }
 
-function* addTrees({ i, j, trees, roads, buildings, areas }, add, addLight, addBushes, near, local, wall, urban) {
+function* addTrees({ i, j, trees, roads, buildings, areas }, add, addLight, addBushes, near, local, wall, urban, height) {
   const spots = [...trees], free = (x, z) => {
     for (const s of near.near(x, z, 14)) if (S.distToSegment(x, z, s) < s.w / 2 + 1) return false;
     if (areas.some(a => a.water && S.inside(a.pts, x, z))) return false;
@@ -476,13 +552,13 @@ function* addTrees({ i, j, trees, roads, buildings, areas }, add, addLight, addB
     const x = (i + rnd()) * SECTION, z = (j + rnd()) * SECTION;
     const around = reach => { const a = rnd() * 6.3, d = Math.sqrt(rnd()) * reach; return [x + cos(a) * d, z + sin(a) * d]; };
     for (let k = 0; k < 7; k++) spots.push(around(22));
-    for (let k = 0; k < 10; k++) { const [bx, bz] = around(45), scale = 0.03 + rnd() * 0.02; if (free(bx, bz)) bushes.push({ x: bx, y: -scale * 22, z: bz, yaw: rnd() * 6.3, scale }); }
+    for (let k = 0; k < 10; k++) { const [bx, bz] = around(45), scale = 0.03 + rnd() * 0.02; if (free(bx, bz)) bushes.push({ x: bx, y: height(bx, bz) - scale * 22, z: bz, yaw: rnd() * 6.3, scale }); }
   }
   for (let i = spots.length - 1; i > 0; i--) { const k = floor(rnd() * (i + 1)); [spots[i], spots[k]] = [spots[k], spots[i]]; }
   const good = [];
   for (const [x, z] of spots) {
     if (good.length === 45) break; // few enough for a phone
-    if (free(x, z)) { good.push({ x, z, yaw: rnd() * 6.3, scale: 0.095 + rnd() * 0.055 }); wall([x, z], [x, z]); } // the models are about 75 units tall
+    if (free(x, z)) { good.push({ x, y: height(x, z) - 0.1, z, yaw: rnd() * 6.3, scale: 0.095 + rnd() * 0.055 }); wall([x, z], [x, z]); } // the models are about 75 units tall
     yield;
   }
   for (const [i, parts] of props.trees.entries()) {
@@ -495,8 +571,8 @@ function* place(add, parts, spots, far) {
   add(group.children.slice());
 }
 
-function* addStreetFurniture({ roads }, add, put, route, near, local, wall, urban) {
-  const parked = [], lamps = [], covers = new Soup();
+function* addStreetFurniture({ roads }, add, put, route, near, local, wall, urban, height) {
+  const parked = [], lamps = [], covers = new Soup(height);
   const paints = ['#d9dbdc', '#1a1c1f', '#7d8287', '#8e1f1c', '#23395c', '#b9b4a6', '#f1f1ee', '#3c4a3f'].map(c => new THREE.Color(c));
   // Free of walls, and clear of the line the rivals drive.
   const open = ([x, z], r) => { for (const _ of local.near(x, z, r)) return false; return !route.some(p => hypot(p[0] - x, p[1] - z) < 3 + r * 0.5); };
@@ -510,13 +586,14 @@ function* addStreetFurniture({ roads }, add, put, route, near, local, wall, urba
         // Half on the pavement, so the road stays wide enough to race.
         const p = at(nextCar, side * (r.w / 2 + 0.95));
         if (rnd() > 0.2 * urban || parked.length === 16 || !/residential|living|tertiary|unclassified/.test(r.type) || !clearOfOthers(near, r.id, p, 6, 0.6) || !open(p, 1.6)) continue;
-        parked.push({ x: p[0], z: p[1], yaw: Math.atan2(d[0], d[1]) + (side > 0 ? PI : 0), color: paints[floor(rnd() * paints.length)] });
+        const [sx, sz] = slopeOf(height, ...p);
+        parked.push({ x: p[0], y: height(...p), z: p[1], normal: new THREE.Vector3(-sx, 1, -sz).normalize(), yaw: Math.atan2(d[0], d[1]) + (side > 0 ? PI : 0), color: paints[floor(rnd() * paints.length)] });
         wall([p[0] - d[0] * 1.6, p[1] - d[1] * 1.6], [p[0] + d[0] * 1.6, p[1] + d[1] * 1.6], { low: true });
       }
       for (; nextLamp < along + len; nextLamp += 32, flip = -flip) {
         const p = at(nextLamp, flip * (r.w / 2 + 0.7));
         if (urban < 0.25 || !clearOfOthers(near, r.id, p, 1, 0.4) || !open(p, 0.8)) continue; // country roads are not lit
-        lamps.push({ x: p[0], z: p[1], yaw: Math.atan2(d[1] * flip, -d[0] * flip) }); // the arm reaches over the road
+        lamps.push({ x: p[0], y: height(...p) - 0.1, z: p[1], yaw: Math.atan2(d[1] * flip, -d[0] * flip) }); // the arm reaches over the road
         wall(p, p);
       }
       for (; nextCover < along + len; nextCover += 45) {
@@ -533,8 +610,8 @@ function* addStreetFurniture({ roads }, add, put, route, near, local, wall, urba
 }
 
 // Steel rails beside motorways, open wherever another road joins or crosses.
-function* addGuardRails({ roads }, put, near, wall, urban) {
-  const guard = new Soup();
+function* addGuardRails({ roads }, put, near, wall, urban, height) {
+  const guard = new Soup(), post = (x, y, z, u, v) => { guard.lift = height(x, z); return guard.vert(x, y, z, u, v); };
   for (const r of roads) {
     if (!(/motorway/.test(r.type) || (/trunk/.test(r.type) && urban < 0.25))) continue;
     for (let i = 1; i < r.pts.length; i++) {
@@ -546,9 +623,9 @@ function* addGuardRails({ roads }, put, near, wall, urban) {
         if (!clearOfOthers(near, r.id, p, 3, 0.3) || !clearOfOthers(near, r.id, q, 3, 0.3)) continue;
         // The rail bulges towards the road; each length has one post behind it.
         const rows = [[0.05, 0.45], [-0.03, 0.55], [0.03, 0.62], [-0.03, 0.69], [0.05, 0.79]];
-        const v = rows.map(([out, y]) => [from, to].map(t => { const [x, z] = at(t, o + out); return guard.vert(x, y, z, t, y); }));
+        const v = rows.map(([out, y]) => [from, to].map(t => { const [x, z] = at(t, o + out); return post(x, y, z, t, y); }));
         for (let m = 1; m < v.length; m++) guard.quad(v[m - 1][0], v[m][0], v[m][1], v[m - 1][1]);
-        guard.quad(...[[from, 0], [from, 0.7], [from + 0.12, 0.7], [from + 0.12, 0]].map(([t, y]) => { const [x, z] = at(t, o + 0.08); return guard.vert(x, y, z, t, y); }));
+        guard.quad(...[[from, 0], [from, 0.7], [from + 0.12, 0.7], [from + 0.12, 0]].map(([t, y]) => { const [x, z] = at(t, o + 0.08); return post(x, y, z, t, y); }));
         wall(p, q, { low: true });
       }
     }
@@ -557,16 +634,17 @@ function* addGuardRails({ roads }, put, near, wall, urban) {
   put(guard, 'guard');
 }
 
-function addFinish(world, route) {
+function finishArch(p, y) {
   const c = document.createElement('canvas'); c.width = 640; c.height = 64;
   const g = c.getContext('2d');
   for (let i = 0; i < 20; i++) for (let j = 0; j < 2; j++) { g.fillStyle = (i + j) % 2 ? '#111' : '#f5f5f5'; g.fillRect(i * 32, j * 32, 32, 32); }
   const check = new THREE.CanvasTexture(c); check.colorSpace = THREE.SRGBColorSpace;
-  const p = S.routeAt(route, route.length - 4), arch = new THREE.Group(), steel = std({ color: 0x33373c, metalness: 0.7, roughness: 0.4 });
+  const arch = new THREE.Group(), steel = std({ color: 0x33373c, metalness: 0.7, roughness: 0.4 });
   const banner = new THREE.Mesh(new THREE.BoxGeometry(12, 1.2, 0.3), std({ map: check, roughness: 0.6 }));
   banner.position.y = 5.6; arch.add(banner);
   for (const x of [-6, 6]) { const post = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 6.2), steel); post.position.set(x, 3.1, 0); arch.add(post); }
   arch.traverse(o => { o.castShadow = true; });
-  arch.position.set(p.x, 0, p.z); arch.rotation.y = p.yaw;
-  world.add(arch);
+  arch.position.set(p.x, y, p.z); arch.rotation.y = p.yaw;
+  arch.updateMatrixWorld(true);
+  return arch;
 }

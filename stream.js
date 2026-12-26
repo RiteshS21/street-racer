@@ -36,9 +36,9 @@ export function split(map, x0, z0, size) {
     const [a, b, c, d] = box(pts);
     for (let i = index(a - rim); i <= index(c + rim); i++) for (let j = index(b - rim); j <= index(d + rim); j++) if (at.has(i + ',' + j)) yield at.get(i + ',' + j);
   };
-  const grid = new S.SegmentGrid();
-  S.fitRoads(map.roads, map.buildings).forEach(({ pts, w, type, name }, id) => {
-    for (let i = 1; i < pts.length; i++) grid.add(pts[i - 1], pts[i], { w });
+  const grid = new S.SegmentGrid(), tunnels = new S.SegmentGrid();
+  S.fitRoads(map.roads, map.buildings).forEach(({ pts, w, type, name, tunnel }, id) => {
+    for (let i = 1; i < pts.length; i++) (tunnel ? tunnels : grid).add(pts[i - 1], pts[i], { w });
     for (const s of touching(pts, RIM)) {
       const x = s.i * SECTION, z = s.j * SECTION;
       for (const piece of cutToSquare(pts, x, z, SECTION)) if (piece.length > 1) s.roads.push({ pts: piece, w, type, name, id });
@@ -58,15 +58,26 @@ export function split(map, x0, z0, size) {
     let seen = b.h > 14; if (!seen) for (const _ of grid.near(...b.pts[0], 45)) { seen = true; break; }
     if (seen) s.buildings.push(b);
   }
-  for (const s of sections) s.buildings = S.clearLines(s.buildings, grid, 0.2); // whatever still stands on a street would block it
+  for (const s of sections) {
+    s.buildings = S.clearLines(s.buildings, grid, 0.2); // whatever still stands on a street would block it
+    // Tunnels run under the houses, so tall ones get a passage for each stretch of tunnel and low ones go.
+    const clear = new Set(S.clearLines(s.buildings, tunnels, 0.2));
+    s.buildings = s.buildings.filter(b => clear.has(b) || b.h > 9).map(b => {
+      if (clear.has(b)) return b;
+      const found = new Set();
+      b.pts.forEach((p, i) => { const q = b.pts[(i + 1) % b.pts.length], n = Math.ceil(Math.hypot(q[0] - p[0], q[1] - p[1]) / 5); for (let k = 0; k < n; k++) for (const t of tunnels.near(S.lerp(p[0], q[0], k / n), S.lerp(p[1], q[1], k / n), 14)) found.add(t); });
+      return { ...b, passage: [...found] };
+    });
+  }
   return sections;
 }
 
 const gap = (x, z, i, j, size) => hypot(max(i * size - x, 0, x - (i + 1) * size), max(j * size - z, 0, z - (j + 1) * size));
 
 // first: the sections known at the start, which are kept. ask(x, z) promises the sections of the region with that corner.
+// ready(section) tells whether it can be built yet.
 // build(section) is a generator, so the work can be spread over many frames; it returns what drop() takes away again.
-export function createStream(first, { ask, build, drop }) {
+export function createStream(first, { ask, build, drop, ready = () => true }) {
   const known = new Map(), built = new Map(), regions = new Map(); // region -> { state, sections, retry }
   const regionOf = s => floor(s.i * SECTION / REGION) + ',' + floor(s.j * SECTION / REGION);
   for (const s of first) { known.set(s.key, s); regions.set(regionOf(s), { state: 'start' }); }
@@ -94,7 +105,7 @@ export function createStream(first, { ask, build, drop }) {
     let best = Infinity, found = null; const ci = floor(x / SECTION), cj = floor(z / SECTION);
     for (let i = ci - 3; i <= ci + 3; i++) for (let j = cj - 3; j <= cj + 3; j++) {
       const s = known.get(i + ',' + j);
-      if (!s || built.has(s.key) || gap(x, z, i, j, SECTION) > BUILD) continue;
+      if (!s || built.has(s.key) || gap(x, z, i, j, SECTION) > BUILD || !ready(s)) continue;
       const d = gap(x, z, i, j, SECTION) + gap(ax, az, i, j, SECTION);
       if (d < best) { best = d; found = s; }
     }

@@ -2,8 +2,9 @@ import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
 import carGlb from './assets/car.glb';
 import { buildWorld, buildSection, dropSection, loadModel } from './world.js';
-import { createStream, split, REGION } from './stream.js';
+import { createStream, split, REGION, SECTION } from './stream.js';
 import { fetchTown } from './overture.js';
+import { createLand, slopeOf } from './land.js';
 import * as S from './sim.js';
 
 const { hypot, sin, cos, min, max, abs, PI, floor, ceil } = Math;
@@ -129,11 +130,14 @@ async function makeCar(color) {
   const tilt = new THREE.Group(), root = new THREE.Group();
   tilt.add(model); root.add(tilt);
   const wheels = ['fl', 'fr', 'rl', 'rr'].map(n => { const w = model.getObjectByName('wheel_' + n); w.rotation.order = 'YXZ'; return w; });
-  return { root, tilt, wheels, spin: 0 };
+  return { root, tilt, wheels, spin: 0, up: new THREE.Vector3(0, 1, 0) };
 }
+const UP = new THREE.Vector3(0, 1, 0), spin = new THREE.Quaternion();
 function placeCar(view, c, v, steer, dt) {
-  view.root.position.set(c.x, 0, c.z);
-  view.root.rotation.y = c.yaw;
+  const [sx, sz] = slopeOf(town.height, c.x, c.z);
+  view.up.lerp(look.set(-sx, 1, -sz).normalize(), dt ? min(1, dt * 12) : 1).normalize(); // rounds off the edges between ground triangles
+  view.root.position.set(c.x, town.height(c.x, c.z) + 0.02, c.z);
+  view.root.quaternion.setFromUnitVectors(UP, view.up).multiply(spin.setFromAxisAngle(UP, c.yaw));
   view.spin += v * dt / 0.384;
   view.wheels.forEach((w, i) => w.rotation.set(view.spin, i < 2 ? steer : 0, 0));
 }
@@ -239,11 +243,11 @@ function tick(DT) {
     : { gas: held.gas ? 1 : 0, brake: held.brake ? 1 : 0, steer: (held.left ? 1 : 0) - (held.right ? 1 : 0), handbrake: !!held.hand };
   race.gas = input.gas;
   if (!input.steer && !done && !race.off && !race.free) input.steer = S.followStreet(me, route, race.s);
-  S.stepCar(me, input, !!race.street, DT);
+  S.stepCar(me, input, !!race.street, DT, race.slope);
   S.collideWalls(me, walls);
   const all = [...rivals, { s: race.s, v: me.vx, lat: lateral(route, me) }];
   for (const a of rivals) {
-    S.stepRival(a, route, all, DT);
+    S.stepRival(a, route, all, DT, a.slope);
     S.collideRival(me, a);
     if (a.time === null && a.s >= route.length - 4) { a.time = race.time; if (done) showResult(); }
   }
@@ -270,7 +274,7 @@ function showResult() {
 
 /* ---------- camera and HUD ---------- */
 const sunRight = new THREE.Vector3(0, 1, 0).cross(sunDir).normalize(), sunUp = sunDir.clone().cross(sunRight);
-const camPos = new THREE.Vector3(), look = new THREE.Vector3(); let camYaw = 0, camBack = 6;
+const camPos = new THREE.Vector3(), look = new THREE.Vector3(); let camYaw = 0, camBack = 6, camRise = 1.95, aim = 0;
 function moveCamera(dt) {
   const { me } = race, v = hypot(me.vx, me.vy);
   const heading = v > 3 && me.vx > 0 ? me.yaw + Math.atan2(me.vy, me.vx) * 0.6 : me.yaw;
@@ -283,14 +287,18 @@ function moveCamera(dt) {
     if (blocked) { back = d - 0.5; break; }
   }
   camBack = back < camBack ? back : S.lerp(camBack, back, 1 - Math.exp(-3 * dt)); // in at once, out gently
-  camPos.set(me.x - sin(camYaw) * camBack, 1.95, me.z - cos(camYaw) * camBack);
+  camPos.set(me.x - sin(camYaw) * camBack, 0, me.z - cos(camYaw) * camBack);
+  const here = town.height(me.x, me.z), behind = town.height(camPos.x, camPos.z), ahead = town.height(me.x + sin(camYaw) * 6, me.z + cos(camYaw) * 6);
+  const rise = max((here + behind) / 2 + 1.95, behind + 1.3) - here; // smoothed relative to the car, so it neither lags on a climb nor shakes
+  camRise = dt ? S.lerp(camRise, rise, 1 - Math.exp(-6 * dt)) : rise; camPos.y = max(here + camRise, behind + 0.8);
+  aim = dt ? S.lerp(aim, ahead - here, 1 - Math.exp(-6 * dt)) : ahead - here;
   camera.position.copy(camPos);
-  sky.position.copy(camPos); town.moveGround(me.x, me.z); // or you could drive out of both, into black
-  camera.lookAt(look.set(me.x + sin(camYaw) * 6, 0.9, me.z + cos(camYaw) * 6));
+  sky.position.copy(camPos); // or you could drive out of it, into black
+  camera.lookAt(look.set(me.x + sin(camYaw) * 6, here + aim * 0.8 + 0.9, me.z + cos(camYaw) * 6));
   const fov = (innerWidth < innerHeight ? 75 : 56) + min(22, v * 0.35);
   if (abs(camera.fov - fov) > 0.05) { camera.fov = fov; camera.updateProjectionMatrix(); }
   // Shadows cover the street ahead. Moving the lamp in whole shadow pixels keeps their edges from crawling.
-  const grid = 190 / 2048, right = sunRight.dot(look.set(me.x + sin(camYaw) * 55, 0, me.z + cos(camYaw) * 55)), up = sunUp.dot(look), depth = sunDir.dot(look);
+  const grid = 190 / 2048, right = sunRight.dot(look.set(me.x + sin(camYaw) * 55, here, me.z + cos(camYaw) * 55)), up = sunUp.dot(look), depth = sunDir.dot(look);
   sun.target.position.set(0, 0, 0).addScaledVector(sunRight, Math.round(right / grid) * grid).addScaledVector(sunUp, Math.round(up / grid) * grid).addScaledVector(sunDir, depth);
   sun.position.copy(sun.target.position).addScaledVector(sunDir, 250);
 }
@@ -334,6 +342,8 @@ function keepSmooth(dt) {
 let sight = 600; // metres
 function streamMap(budget) {
   const { me } = race, ahead = 2, vx = sin(me.yaw) * me.vx, vz = cos(me.yaw) * me.vx; // aim at where the car is in 2 seconds
+  town.land.fetch(me.x, me.z, 4000);
+  town.follow(me.x, me.z, budget === Infinity ? Infinity : undefined);
   town.stream.update(me.x, me.z, me.x + vx * ahead, me.z + vz * ahead, budget);
   // Fast graphics cards show small things until the haze hides them, except in dense cities, where there is too much to draw.
   const { calls } = renderer.info.render;
@@ -359,6 +369,8 @@ function frame(now) {
   const dt = min(0.1, (now - last) / 1000); last = now;
   race.me.hit = 0;
   // Whole steps per frame: leftover time would make the car judder against the road.
+  const [sx, sz] = slopeOf(town.height, race.me.x, race.me.z); race.slope = sx * sin(race.me.yaw) + sz * cos(race.me.yaw);
+  for (const a of race.rivals) { const [ax, az] = slopeOf(town.height, a.x, a.z); a.slope = ax * sin(a.yaw) + az * cos(a.yaw); }
   const steps = max(1, ceil(dt / DT - 0.01));
   for (let i = 0; i < steps; i++) tick(dt / steps);
   keepSmooth(dt);
@@ -426,9 +438,13 @@ async function play(getPlace) {
     if (backup || S.inView(map.buildings, route).length < 100) map.buildings.push(...S.inventBuildings(map, route));
     const routePath = new Path2D();
     route.pts.forEach((p, i) => routePath[i ? 'lineTo' : 'moveTo'](...p));
-    town = { route, routePath, ...await buildWorld(route) };
+    const land = createLand(here.latitude, here.longitude);
+    await land.fetch(0, 0, KNOWN);
+    if (!land.ready(0, 0, KNOWN)) land.goFlat(); // no heights, so no hills this time
+    town = { route, routePath, ...await buildWorld(land) };
     town.stream = createStream(split(map, -KNOWN, -KNOWN, 2 * KNOWN), {
-      ask: askRegion(here.latitude, here.longitude), build: s => buildSection(s, town, route), drop: dropSection });
+      ask: askRegion(here.latitude, here.longitude), build: s => buildSection(s, town, route), drop: s => dropSection(s, town),
+      ready: s => land.ready((s.i + 0.5) * SECTION, (s.j + 0.5) * SECTION, SECTION / 2 + 20) });
     cars = await Promise.all(COLORS.map(makeCar));
     scene.add(town.world, ...cars.map(c => c.root));
     say('Matching the picture to your graphics card…');
@@ -450,7 +466,7 @@ async function play(getPlace) {
 }
 // For finding faults on someone else's computer: add ?debug to the address, then read `game` in the browser console.
 if (flags.has('debug')) {
-  globalThis.game = { renderer, scene, camera, sky, sun, isBlack, setQuality, plainPicture, lost: 0, log: [], record, get race() { return race; }, get town() { return town; }, get cars() { return cars; }, get level() { return level; } };
+  globalThis.game = { renderer, scene, camera, sky, sun, isBlack, setQuality, plainPicture, lost: 0, log: [], record, view: dt => { placeCar(cars[0], race.me, 0, 0, dt); moveCamera(dt); }, get race() { return race; }, get town() { return town; }, get cars() { return cars; }, get level() { return level; } };
   $('view').addEventListener('webglcontextlost', () => { game.lost++; });
 }
 function record(now) { // average brightness of the drawn picture (0-255), twice a second, for the last ten minutes

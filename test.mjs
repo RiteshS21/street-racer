@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fetchTown, readRoads } from './overture.js';
 import * as S from './sim.js';
+import { createLand, shapeGround, slopeOf } from './land.js';
 import { clipArea, createStream, split, REGION, SECTION } from './stream.js';
 
 const DT = 1 / 120, idle = { gas: 0, brake: 0, steer: 0, handbrake: false };
@@ -58,7 +59,7 @@ for (const v of [14, 22, 32]) { // holding a turn settles near the grip limit wi
   const at = (x, h) => ({ h, pts: [[x, 0]] }), r = { pts: [[0, 0]] };
   assert.deepEqual(S.inView([at(50, 5), at(200, 5), at(200, 30), at(900, 30)], r).map(b => b.pts[0][0]), [50, 200]);
 }
-{ // One street crosses a tile edge and meets another mid-line: the pieces must join up, and tunnels must go.
+{ // One street crosses a tile edge and meets another mid-line: the pieces must join up.
   const street = (id, pts, joints, more) => ({ properties: { id, subtype: 'road', class: 'residential', connectors: JSON.stringify(joints.map(connector_id => ({ connector_id }))), ...more }, loadGeometry: () => [pts.map(([x, y]) => ({ x, y }))] });
   const layer = all => ({ length: all.length, feature: i => all[i] }), joint = (id, x, y) => ({ properties: { id }, loadGeometry: () => [[{ x, y }]] });
   const nodes = { next: 1, joints: new Map(), cuts: new Map() };
@@ -66,7 +67,7 @@ for (const v of [14, 22, 32]) { // holding a turn settles near the grip limit wi
     street('main', [[3900, 100], [4160, 100]], ['j']), street('side', [[4000, 101], [4000, 300]], ['j']),
     street('tube', [[0, 0], [9, 9]], [], { road_flags: '[{"values":["is_tunnel"]}]' })]) }, 0, 0, nodes)];
   const right = [...readRoads({ segment: layer([street('main', [[-64, 101], [200, 101]], ['j'])]) }, 1, 0, nodes)];
-  assert.equal(left.length, 2);
+  assert.deepEqual(left.map(r => r.tags.tunnel), [undefined, undefined, 'yes'], 'tunnels are kept and marked');
   assert.deepEqual(left[0].pts.map(p => p.x), [3900, 4000, 4096]);
   assert.equal(left[0].ids[1], left[1].ids[0], 'side street joins the main one');
   assert.equal(left[0].ids[2], right[0].ids[0], 'street continues in the next tile');
@@ -93,6 +94,27 @@ for (const v of [14, 22, 32]) { // holding a turn settles near the grip limit wi
   assert(town.roads[0].w > 5.4 && town.roads[0].w < 8 && town.buildings.length === 20, `width ${town.roads[0].w}, ${town.buildings.length} houses`);
   const [far] = one('motorway', 14, 100, 10, [house(105, 50), house(110, 90)]);
   assert(far.roads[0].w === 14 && far.buildings.length === 1, `width ${far.roads[0].w}, ${far.buildings.length} houses`);
+}
+{ // A tunnel under a tall house leaves the house standing on a passage; a low one goes. The race never uses tunnels or access roads.
+  const at = (x, h) => ({ h, pts: [[x, 40], [x + 20, 40], [x + 20, 60], [x, 60]] }), road = { pts: [[5, 50], [200, 50]], w: 7, type: 'primary', name: '', tunnel: true };
+  const [s] = split({ roads: [road], areas: [], trees: [], buildings: [at(20, 20), at(100, 5), { h: 15, pts: [[150, 80], [160, 80], [160, 90]] }] }, 0, 0, REGION);
+  assert.deepEqual(s.buildings.map(b => b.passage?.length), [1, undefined]);
+  const long = { pts: [[0, 0], [400, 0]], ids: [1, 2], w: 7, type: 'residential' };
+  assert(S.findRoute([long], 900) && !S.findRoute([{ ...long, type: 'service' }], 900) && !S.findRoute([{ ...long, tunnel: true }], 900));
+}
+{ // The land: a plane rising to the east. Streets across the slope are level from side to side, neighbouring sections meet, missing data waits.
+  const land = createLand(45, 7, async x => Float32Array.from({ length: 256 * 256 }, (_, i) => 4 * (x * 256 + (i & 255)) - 4 * 2127 * 256));
+  assert(!land.ready(0, 0, 300)); await land.fetch(0, 0, 300); assert(land.ready(0, 0, 300));
+  const natural = slopeOf(land.raw, 50, 50)[0]; assert(natural > 0.1 && natural < 0.2, `slope ${natural}`);
+  const streets = new S.SegmentGrid(); streets.add([125, -50], [125, 300], { w: 7 }); streets.add([200, 249], [300, 249], { w: 7 });
+  const make = (x, z) => { const g = shapeGround(land, streets, x, z, 250); let r; while (!(r = g.next()).done); return r.value.height; };
+  const here = make(0, 0), next = make(250, 0);
+  assert(Math.abs(here(128, 100) - here(122, 100)) < 0.08, 'street is level across'); assert(Math.abs(here(50, 100) - land.raw(50, 100)) < 0.01, 'open ground is untouched');
+  for (let z = 0; z <= 250; z += 5) assert(Math.abs(here(250, z) - next(250, z)) < 1e-3, `step between sections at ${z}`);
+  const broken = createLand(45, 7, async () => { throw new Error('test'); }), warn = console.warn; console.warn = () => {}; await broken.fetch(0, 0, 10); console.warn = warn;
+  assert(!broken.ready(0, 0, 10)); broken.goFlat(); assert(broken.ready(0, 0, 10) && broken.raw(5, 5) === 0);
+  const go = (slope, input, secs) => { const c = S.newCar(0, 0, 0); for (let i = 0; i < secs * 120; i++) S.stepCar(c, { ...idle, ...input }, true, DT, slope); return c.vx; };
+  assert(go(0.3, { gas: 1 }, 3) < go(0, { gas: 1 }, 3) - 5 && go(0.3, { gas: 1 }, 3) > 5, 'climbs, but slower'); assert(Math.abs(go(0.3, {}, 3)) < 0.1, 'stays parked on a hill'); assert(go(0.5, { gas: 1 }, 4) > 3, 'gets up the steepest street');
 }
 { // Driving 6 km in a straight line: there is always map under the car, old sections go, and a failed download is tried again.
   const empty = { roads: [], areas: [], trees: [], buildings: [] }, live = new Set(); let calls = 0, clock = 0;

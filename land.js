@@ -1,0 +1,82 @@
+// The shape of the land: real heights, smoothed, with level ground across every street.
+import * as S from './sim.js';
+
+const ZOOM = 12, PX = 256, WORLD = 2 ** ZOOM * PX, STORE = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/';
+export const CELL = 5; // metres between the points of a section's ground
+const { floor, hypot, max, min, abs, PI } = Math;
+const smooth = t => t * t * (3 - 2 * t);
+
+async function download(x, y) {
+  const r = await fetch(`${STORE}${ZOOM}/${x}/${y}.png`, { signal: AbortSignal.timeout(15000) });
+  if (!r.ok) throw new Error(`land heights: ${r.status}`);
+  const image = await createImageBitmap(await r.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+  const g = new OffscreenCanvas(PX, PX).getContext('2d', { willReadFrequently: true });
+  g.drawImage(image, 0, 0);
+  const { data } = g.getImageData(0, 0, PX, PX), heights = new Float32Array(PX * PX);
+  // shortcut: land below sea level is raised to it, because the same data holds the sea floor; tell them apart when a polder or the Dead Sea matters.
+  for (let i = 0; i < heights.length; i++) heights[i] = max(0, data[i * 4] * 256 + data[i * 4 + 1] + data[i * 4 + 2] / 256 - 32768);
+  return heights;
+}
+
+export function createLand(lat, lon, load = download) {
+  const tiles = new Map(); let flat = false;
+  // Where a point of the game's map is on the height picture, in pixels.
+  const pixel = (x, z) => { const [la, lo] = S.unproject(x, z, lat, lon); return [(lo + 180) / 360 * WORLD - 0.5, (1 - Math.asinh(Math.tan(la * PI / 180)) / PI) / 2 * WORLD - 0.5]; };
+  const at = (i, j) => { const t = tiles.get(floor(i / PX) + ',' + floor(j / PX)); return t?.heights ? t.heights[(j & 255) * PX + (i & 255)] : 0; };
+  // Smooth curve through 16 neighbours: no kinks, and rough spots are averaged away.
+  const raw = (x, z) => {
+    if (flat) return 0;
+    const [u, v] = pixel(x, z), i = floor(u), j = floor(v), w = t => [(1 - t) ** 3 / 6, (3 * t ** 3 - 6 * t * t + 4) / 6, (-3 * t ** 3 + 3 * t * t + 3 * t + 1) / 6, t ** 3 / 6], a = w(u - i), b = w(v - j);
+    let h = 0;
+    for (let n = 0; n < 4; n++) for (let m = 0; m < 4; m++) h += a[m] * b[n] * at(i + m - 1, j + n - 1);
+    return h;
+  };
+  const around = (x, z, reach) => {
+    const [a, b] = pixel(x - reach, z - reach), [c, d] = pixel(x + reach, z + reach), keys = [];
+    for (let i = floor((a - 2) / PX); i <= floor((c + 2) / PX); i++) for (let j = floor((b - 2) / PX); j <= floor((d + 2) / PX); j++) keys.push([i, j]);
+    return keys;
+  };
+  const get = ([i, j]) => {
+    const key = i + ',' + j, old = tiles.get(key);
+    if (old && !(old.failed && performance.now() > old.retry)) return old.done;
+    const t = {}; tiles.set(key, t);
+    t.done = load(i, j).then(h => { t.heights = h; land.version++; }, e => { console.warn(e); Object.assign(t, { failed: true, retry: performance.now() + 5000 }); });
+    return t.done;
+  };
+  const land = {
+    version: 0, raw,
+    fetch: (x, z, reach) => { if (!flat) return Promise.all(around(x, z, reach).map(get)); },
+    ready: (x, z, reach) => flat || around(x, z, reach).every(([i, j]) => tiles.get(i + ',' + j)?.heights),
+    goFlat() { flat = true; },
+  };
+  return land;
+}
+
+// The ground of one square section, `size` metres wide, as a grid of heights. streets is a SegmentGrid that also knows the streets just outside.
+export function* shapeGround(land, streets, x0, z0, size) {
+  const n = size / CELL + 1, heights = new Float32Array(n * n);
+  for (let j = 0; j < n; j++) {
+    for (let i = 0; i < n; i++) {
+      const x = x0 + i * CELL, z = z0 + j * CELL; let sum = 0, weight = 0, pull = 0;
+      const seen = new Set();
+      for (const s of streets.near(x, z, 18)) {
+        if (seen.has(s)) continue; seen.add(s);
+        // The ground beside a street takes the height of the middle of the street, so the street does not lean over.
+        const dx = s.bx - s.ax, dz = s.bz - s.az, t = S.clamp(((x - s.ax) * dx + (z - s.az) * dz) / (dx * dx + dz * dz || 1), 0, 1), px = s.ax + dx * t, pz = s.az + dz * t;
+        const d = hypot(x - px, z - pz), near = smooth(S.clamp((18 - d) / 10, 0, 1)), w = near / (d * d + 2) ** 2;
+        sum += w * land.raw(px, pz); weight += w; pull = max(pull, near);
+      }
+      const h = pull < 1 ? land.raw(x, z) : 0;
+      heights[j * n + i] = weight ? S.lerp(h, sum / weight, pull) : h;
+    }
+    yield;
+  }
+  // The height exactly on the triangles that are drawn. Points outside take the slope of the nearest edge.
+  const height = (x, z) => {
+    const u = (x - x0) / CELL, v = (z - z0) / CELL, i = S.clamp(floor(u), 0, n - 2), j = S.clamp(floor(v), 0, n - 2), a = u - i, b = v - j, k = j * n + i;
+    const h00 = heights[k], h10 = heights[k + 1], h01 = heights[k + n], h11 = heights[k + n + 1];
+    return a + b < 1 ? h00 + (h10 - h00) * a + (h01 - h00) * b : h11 + (h01 - h11) * (1 - a) + (h10 - h11) * (1 - b);
+  };
+  return { n, heights, height };
+}
+export const slopeOf = (height, x, z, d = 2.5) => [(height(x + d, z) - height(x - d, z)) / (2 * d), (height(x, z + d) - height(x, z - d)) / (2 * d)];

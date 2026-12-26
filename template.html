@@ -55,7 +55,7 @@ a{color:inherit}
   <div class="row"><button id="go">Use my location</button><button id="demo" class="quiet">Race in Monaco</button></div>
   <p id="status" role="status"></p>
   <small>Arrow keys or WASD to drive, Space for the handbrake, R to return to the route, M to mute. On a phone, use the buttons on screen.</small>
-  <small>The map comes from Overture Maps, stored on Amazon, which sees only the 2 km map squares you load. If that fails, your location, rounded to about 100 m, goes to a backup map server. This game stores nothing. Where no buildings are mapped at all, the game invents some. This is a game: don't play it while driving.</small>
+  <small>The map comes from Overture Maps, stored on Amazon, which sees only the 2 km map squares you load. Land heights by Mapzen, also stored on Amazon, come in 7 km squares. If that fails, your location, rounded to about 100 m, goes to a backup map server. This game stores nothing. Where no buildings are mapped at all, the game invents some. This is a game: don't play it while driving.</small>
 </div></main>
 <div id="hud" hidden>
   <div id="rank"><div id="pos"></div><div id="time"></div><div id="left"></div></div>
@@ -69,7 +69,7 @@ a{color:inherit}
     <div><button data-hold="left" aria-label="Steer left">Left</button><button data-hold="right" aria-label="Steer right">Right</button></div>
     <div><button data-hold="brake">Brake</button><button data-hold="gas">Gas</button></div>
   </div>
-  <div id="credit">Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>, <a href="https://docs.overturemaps.org/attribution/" target="_blank" rel="noopener">Overture Maps</a>, Microsoft, Google. <a href="https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CarConcept" target="_blank" rel="noopener">Car model</a> © Darmstadt Graphics Group, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>, modified</div>
+  <div id="credit">Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>, <a href="https://docs.overturemaps.org/attribution/" target="_blank" rel="noopener">Overture Maps</a>, Microsoft, Google. Land heights: Mapzen. <a href="https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CarConcept" target="_blank" rel="noopener">Car model</a> © Darmstadt Graphics Group, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>, modified</div>
 </div>
 <div id="result" hidden><div class="sign" role="dialog" aria-labelledby="place"><h2 id="place"></h2><ol id="table"></ol><button id="again">Race again</button> <button id="free">Keep driving</button></div></div>
 <script type="module">/*GAME*/</script>
