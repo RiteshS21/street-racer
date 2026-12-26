@@ -164,8 +164,10 @@ function facade(map, normalMap, mask) {
       float streak = texture2D(map, vec2(vMapUv.x * 1.7, vMapUv.y * 0.05)).r;
       diffuseColor.rgb *= mix(0.62, 1.0, smoothstep(0.0, 0.7, vMapUv.y));
       diffuseColor.rgb *= 1.0 - mask.r * 0.16 * smoothstep(0.2, 0.0, cell.y) * smoothstep(0.32, 0.2, abs(cell.x - 0.5)) * (0.4 + streak);`)
-      .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor *= 1.0 - blind;')
-      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(max(roughnessFactor, 0.6), 0.06, glass);');
+      .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor *= glass * (1.0 - blind);')
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(max(roughnessFactor, 0.6), 0.06, glass);')
+      // Bumps too small to see from afar only shimmer.
+      .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = normalize(mix(normal, nonPerturbedNormal, smoothstep(6.0, 30.0, length(vViewPosition))));');
   };
   return m;
 }
@@ -196,7 +198,7 @@ function prepare() {
     ...Object.fromEntries(FACADES.map(({ name }) => [name, facade(art[name], art[name + 'N'], art[name + 'M'])])),
     tiled: std({ map: art.tiles, normalMap: art.tilesN, vertexColors: true, roughness: 0.85, ...both }), slated: std({ map: art.slate, normalMap: art.slateN, color: 0xffffff, roughness: 0.7, ...both }),
     flat: std({ map: art.concrete, vertexColors: true }), trim: std({ map: art.concrete, vertexColors: true, roughness: 0.9, ...both }), slabs: std({ map: art.concrete, vertexColors: true, ...both }),
-    doors: std({ map: art.door, roughness: 0.55 }), rails: std({ color: 0x26282b, roughness: 0.5, metalness: 0.6, alphaMap: barTexture, alphaTest: 0.4, ...both }),
+    guard: std({ color: 0x9aa0a4, roughness: 0.5, metalness: 0.5, ...both }), doors: std({ map: art.door, roughness: 0.55 }), rails: std({ color: 0x26282b, roughness: 0.5, metalness: 0.6, alphaMap: barTexture, alphaTest: 0.4, ...both }),
     covers: decal({ map: art.manhole, roughness: 0.6, metalness: 0.4, color: 0xb0b0b0 }),
   };
   mats.covers.onBeforeCompile = s => { s.fragmentShader = s.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\nif (distance(vMapUv, vec2(0.5)) > 0.46) discard;'); };
@@ -211,6 +213,10 @@ function prepare() {
     }
     return parts;
   });
+  // From afar a tree is a plain trunk with a quarter of the leaves, each twice as large. The same leaves close to the ground make a bush.
+  const lightTrees = trees.map(parts => parts.map(p => p.material.alphaTest ? { ...p, geometry: fewerLeaves(p.geometry) }
+    : { ...p, geometry: new THREE.CylinderGeometry(1.2, 2.6, 45, 5).translate(0, 22, 0), matrix: new THREE.Matrix4() }));
+  const bushes = lightTrees.map(parts => parts.filter(p => p.material.alphaTest));
   const parked = art.parked.map(model => {
     const parts = partsOf(model);
     for (const p of parts) {
@@ -227,7 +233,22 @@ function prepare() {
     { geometry: new THREE.BoxGeometry(0.26, 0.1, 0.7).translate(0, 7.18, 1.9), material: steel, matrix: still },
     { geometry: new THREE.BoxGeometry(0.2, 0.03, 0.56).translate(0, 7.12, 1.9), material: lens, matrix: still },
   ];
-  props = { trees, parked, lamp };
+  props = { trees, lightTrees, bushes, parked, lamp };
+}
+function fewerLeaves({ index, attributes: { position, normal, uv } }) { // a leaf is two triangles
+  const p = [], n = [], t = [], v = new THREE.Vector3(), mid = new THREE.Vector3();
+  for (let i = 0; i < index.count; i += 24) {
+    mid.set(0, 0, 0);
+    for (let k = i; k < i + 6; k++) mid.add(v.fromBufferAttribute(position, index.getX(k)));
+    mid.divideScalar(6);
+    for (let k = i; k < i + 6; k++) {
+      const j = index.getX(k);
+      p.push(...v.fromBufferAttribute(position, j).multiplyScalar(2).sub(mid)); n.push(...v.fromBufferAttribute(normal, j)); t.push(uv.getX(j), uv.getY(j));
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  for (const [name, list, size] of [['position', p, 3], ['normal', n, 3], ['uv', t, 2]]) g.setAttribute(name, new THREE.Float32BufferAttribute(list, size));
+  return g;
 }
 // What is always there: open ground, the racing line and the finish. Sections of the real map are added with buildSection.
 export async function buildWorld(route) {
@@ -271,11 +292,11 @@ function dispose(group) { // materials, and the shapes that instances copy, are 
   group.traverse(o => { if (o.isInstancedMesh) o.dispose(); else if (o.isMesh) o.geometry.dispose(); });
 }
 
-const SMALL = new Set(['doors', 'slabs', 'rails', 'covers', 'paint']); // these, lamps and parked cars are only drawn nearby
+const SMALL = new Set(['guard', 'doors', 'slabs', 'rails', 'covers', 'paint']); // these, lamps and parked cars are only drawn nearby
 // Builds one section of the map a little at a time: every `yield` is a chance to go and draw a frame.
 export function* buildSection(section, { world, roadGrid, walls }, route) {
   seed = 1 + abs(section.i * 7919 + section.j * 104729) % 2147483646;
-  const group = new THREE.Group(), detail = new THREE.Group(), segments = [], path = new Path2D();
+  const group = new THREE.Group(), detail = new THREE.Group(), trees = new THREE.Group(), lightTrees = new THREE.Group(), segments = [], path = new Path2D();
   const x0 = section.i * SECTION, z0 = section.j * SECTION, covered = section.buildings.reduce((sum, { pts }) => sum + abs(THREE.ShapeUtils.area(pts.map(([x, y]) => ({ x, y })))), 0) / SECTION ** 2;
   const urban = min(1, covered / 0.25); // dense towns are paved between buildings, suburbs and open country are grass
   const add = (to, meshes) => { for (const m of meshes) { m.matrixAutoUpdate = false; m.updateMatrix(); to.add(m); } };
@@ -284,7 +305,8 @@ export function* buildSection(section, { world, roadGrid, walls }, route) {
   const near = new S.SegmentGrid(), local = new S.SegmentGrid();
   const wall = (a, b, data) => { local.add(a, b, data); segments.push([walls, walls.add(a, b, data)]); };
   for (const r of section.around) for (let i = 1; i < r.pts.length; i++) near.add(r.pts[i - 1], r.pts[i], { w: r.w, id: r.id });
-  group.add(detail); world.add(group);
+  trees.visible = false; // the game shows one of the two, depending on the distance
+  group.add(detail, trees, lightTrees); world.add(group);
 
   if (urban > 0.8) { const town = new Soup(); town.polygon([[x0, z0], [x0 + SECTION, z0], [x0 + SECTION, z0 + SECTION], [x0, z0 + SECTION]], 0); put(town, 'town', -9.5); }
   const green = new Soup(), water = new Soup();
@@ -325,9 +347,10 @@ export function* buildSection(section, { world, roadGrid, walls }, route) {
 
   const here = route.pts.filter(([x, z]) => x > x0 - 10 && x < x0 + SECTION + 10 && z > z0 - 10 && z < z0 + SECTION + 10);
   yield* addBuildings(section, put, near, wall);
-  yield* addTrees(section, m => add(group, m), near, local, wall, urban);
+  yield* addTrees(section, m => add(trees, m), m => add(lightTrees, m), m => add(detail, m), near, local, wall, urban);
   yield* addStreetFurniture(section, m => add(detail, m), put, here, near, local, wall, urban);
-  return { group, detail, segments, path, x: x0 + SECTION / 2, z: z0 + SECTION / 2 };
+  yield* addGuardRails(section, put, near, wall, urban);
+  return { group, detail, trees, lightTrees, segments, path, x: x0 + SECTION / 2, z: z0 + SECTION / 2 };
 }
 export function dropSection({ group, segments }) {
   group.removeFromParent(); dispose(group);
@@ -406,18 +429,18 @@ function hipRoof(roof, b, col) {
 }
 
 /* ---------- repeated objects ---------- */
-// Copies `parts` to every spot, grouped into 90 m squares so that squares out of view cost nothing.
-function scatter(group, parts, spots) {
+// Copies `parts` to every spot, grouped into 90 m squares so that squares out of view cost nothing. Far things need neither squares nor shadows.
+function scatter(group, parts, spots, far = false) {
   const squares = new Map(), m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
-  for (const s of spots) { const k = floor(s.x / 90) + ',' + floor(s.z / 90); squares.set(k, [...squares.get(k) ?? [], s]); }
+  for (const s of spots) { const k = far ? '' : floor(s.x / 90) + ',' + floor(s.z / 90); squares.set(k, [...squares.get(k) ?? [], s]); }
   for (const some of squares.values()) for (const part of parts) {
     const mesh = new THREE.InstancedMesh(part.geometry, part.material, some.length);
     some.forEach((s, i) => {
-      m.compose(new THREE.Vector3(s.x, 0, s.z), q.setFromAxisAngle(up, s.yaw), new THREE.Vector3().setScalar(s.scale ?? 1));
+      m.compose(new THREE.Vector3(s.x, s.y ?? 0, s.z), q.setFromAxisAngle(up, s.yaw), new THREE.Vector3().setScalar(s.scale ?? 1));
       mesh.setMatrixAt(i, m.multiply(part.matrix));
       if (part.tinted) mesh.setColorAt(i, s.color);
     });
-    mesh.castShadow = mesh.receiveShadow = true;
+    mesh.castShadow = mesh.receiveShadow = !far;
     group.add(mesh);
   }
 }
@@ -428,9 +451,10 @@ function partsOf(model) {
   return parts;
 }
 
-function* addTrees({ trees, roads, buildings }, add, near, local, wall, urban) {
+function* addTrees({ i, j, trees, roads, buildings, areas }, add, addLight, addBushes, near, local, wall, urban) {
   const spots = [...trees], free = (x, z) => {
     for (const s of near.near(x, z, 14)) if (S.distToSegment(x, z, s) < s.w / 2 + 1) return false;
+    if (areas.some(a => a.water && S.inside(a.pts, x, z))) return false;
     for (const _ of local.near(x, z, 3)) return false;
     return !buildings.some(b => abs(b.pts[0][0] - x) < 80 && abs(b.pts[0][1] - z) < 80 && S.inside(b.pts, x, z));
   };
@@ -446,6 +470,14 @@ function* addTrees({ trees, roads, buildings }, add, near, local, wall, urban) {
     }
     along += len;
   }
+  // Open country gets small woods and bushes.
+  const bushes = [];
+  if (urban < 0.25) for (let n = 0; n < 4; n++) {
+    const x = (i + rnd()) * SECTION, z = (j + rnd()) * SECTION;
+    const around = reach => { const a = rnd() * 6.3, d = Math.sqrt(rnd()) * reach; return [x + cos(a) * d, z + sin(a) * d]; };
+    for (let k = 0; k < 7; k++) spots.push(around(22));
+    for (let k = 0; k < 10; k++) { const [bx, bz] = around(45), scale = 0.03 + rnd() * 0.02; if (free(bx, bz)) bushes.push({ x: bx, y: -scale * 22, z: bz, yaw: rnd() * 6.3, scale }); }
+  }
   for (let i = spots.length - 1; i > 0; i--) { const k = floor(rnd() * (i + 1)); [spots[i], spots[k]] = [spots[k], spots[i]]; }
   const good = [];
   for (const [x, z] of spots) {
@@ -453,10 +485,13 @@ function* addTrees({ trees, roads, buildings }, add, near, local, wall, urban) {
     if (free(x, z)) { good.push({ x, z, yaw: rnd() * 6.3, scale: 0.095 + rnd() * 0.055 }); wall([x, z], [x, z]); } // the models are about 75 units tall
     yield;
   }
-  for (const [i, parts] of props.trees.entries()) { yield* place(add, parts, good.filter((_, k) => k % props.trees.length === i)); }
+  for (const [i, parts] of props.trees.entries()) {
+    const mine = (_, k) => k % props.trees.length === i, some = good.filter(mine);
+    yield* place(add, parts, some); yield* place(addLight, props.lightTrees[i], some, true); yield* place(addBushes, props.bushes[i], bushes.filter(mine));
+  }
 }
-function* place(add, parts, spots) {
-  const group = new THREE.Group(); scatter(group, parts, spots); yield;
+function* place(add, parts, spots, far) {
+  const group = new THREE.Group(); scatter(group, parts, spots, far); yield;
   add(group.children.slice());
 }
 
@@ -495,6 +530,31 @@ function* addStreetFurniture({ roads }, add, put, route, near, local, wall, urba
   for (const [i, parts] of props.parked.entries()) { yield* place(add, parts, parked.filter((_, k) => k % 2 === i)); }
   yield* place(add, props.lamp, lamps);
   put(covers, 'covers', -5.3);
+}
+
+// Steel rails beside motorways, open wherever another road joins or crosses.
+function* addGuardRails({ roads }, put, near, wall, urban) {
+  const guard = new Soup();
+  for (const r of roads) {
+    if (!(/motorway/.test(r.type) || (/trunk/.test(r.type) && urban < 0.25))) continue;
+    for (let i = 1; i < r.pts.length; i++) {
+      const a = r.pts[i - 1], b = r.pts[i], d = dir(a, b), len = hypot(b[0] - a[0], b[1] - a[1]), n = max(1, Math.round(len / 4));
+      if (!d) continue;
+      for (const side of [-1, 1]) for (let k = 0; k < n; k++) {
+        const at = (t, o) => [a[0] + d[0] * t - d[1] * o * side, a[1] + d[1] * t + d[0] * o * side], from = k * len / n, to = (k + 1) * len / n, o = r.w / 2 + 0.8;
+        const p = at(from, o), q = at(to, o);
+        if (!clearOfOthers(near, r.id, p, 3, 0.3) || !clearOfOthers(near, r.id, q, 3, 0.3)) continue;
+        // The rail bulges towards the road; each length has one post behind it.
+        const rows = [[0.05, 0.45], [-0.03, 0.55], [0.03, 0.62], [-0.03, 0.69], [0.05, 0.79]];
+        const v = rows.map(([out, y]) => [from, to].map(t => { const [x, z] = at(t, o + out); return guard.vert(x, y, z, t, y); }));
+        for (let m = 1; m < v.length; m++) guard.quad(v[m - 1][0], v[m][0], v[m][1], v[m - 1][1]);
+        guard.quad(...[[from, 0], [from, 0.7], [from + 0.12, 0.7], [from + 0.12, 0]].map(([t, y]) => { const [x, z] = at(t, o + 0.08); return guard.vert(x, y, z, t, y); }));
+        wall(p, q, { low: true });
+      }
+    }
+    yield;
+  }
+  put(guard, 'guard');
 }
 
 function addFinish(world, route) {

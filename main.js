@@ -232,12 +232,12 @@ function nearestStreet() {
 function tick(DT) {
   const { me, rivals } = race, { route, walls, roadGrid } = town;
   race.time += DT;
+  race.street = S.roadAt(roadGrid, me.x, me.z);
   if (race.time < 0) return;
   const done = race.finish !== null && !race.free;
   const input = done ? { gas: 0, brake: me.vx > 0.6 ? 0.7 : 0, steer: 0, handbrake: false }
     : { gas: held.gas ? 1 : 0, brake: held.brake ? 1 : 0, steer: (held.left ? 1 : 0) - (held.right ? 1 : 0), handbrake: !!held.hand };
   race.gas = input.gas;
-  race.street = S.roadAt(roadGrid, me.x, me.z);
   if (!input.steer && !done && !race.off && !race.free) input.steer = S.followStreet(me, route, race.s);
   S.stepCar(me, input, !!race.street, DT);
   S.collideWalls(me, walls);
@@ -337,8 +337,12 @@ function streamMap(budget) {
   town.stream.update(me.x, me.z, me.x + vx * ahead, me.z + vz * ahead, budget);
   // Fast graphics cards show small things until the haze hides them, except in dense cities, where there is too much to draw.
   const { calls } = renderer.info.render;
-  sight = level > 1 ? 300 : S.clamp(sight + (calls > 1100 ? -3 : calls < 800 ? 1 : 0), 300, 600);
-  for (const s of town.stream.built.values()) s.detail.visible = max(abs(s.x - me.x), abs(s.z - me.z)) < sight;
+  sight = level > 1 ? 300 : S.clamp(sight + (calls > 850 ? -3 : calls < 650 ? 1 : 0), 300, 600);
+  for (const s of town.stream.built.values()) {
+    const d = max(abs(s.x - me.x), abs(s.z - me.z));
+    s.detail.visible = d < sight;
+    s.trees.visible = d < 300; s.lightTrees.visible = !s.trees.visible; // tree shadows end before this
+  }
 }
 // The next stretches of map are downloaded and decoded in a second thread. WORKER_CODE is worker.js, put in by build.mjs.
 let helper, asked = 0; const waiting = new Map();
