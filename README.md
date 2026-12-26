@@ -1,16 +1,82 @@
 # Street Racer
 
-**Play it: https://riteshs21.github.io/street-racer/**
+A racing game in your browser, on the real streets around you.
 
-Open `index.html` in a browser and choose **Use my location**. The game loads the real streets, buildings, parks, water and trees around you from Overture Maps (OpenStreetMap plus Microsoft's and Google's satellite-traced buildings) and races you through them, in one of eleven vehicles common in India, from an auto-rickshaw to a painted lorry. Your rivals drive the same type. The map keeps loading ahead of the car, so you can leave the route, or choose **Keep driving** after the finish. If Overture is unreachable at the start, a free OpenStreetMap server supplies the start area only; beyond about 1 km the map then ends until Overture answers again.
+**[Play it now](https://riteshs21.github.io/street-racer/)** (https://riteshs21.github.io/street-racer/)
 
-**Traffic.** Simulated vehicles share the streets, on the side people drive on there. How many there are depends on the time of day. With a free TomTom key, entered on the start screen, they follow the live speed of each street. Do not build a key into the page: it is public, so anyone could use it up.
+## How to play
 
-- Change the game: edit `main.js` (camera, input, sound), `world.js` (scenery), `sim.js` (map, route, physics), `vehicles.js` (weight, power, grip, size), `models.js` (how vehicles look), `traffic.js` (traffic and live speeds), `overture.js` (map download), `stream.js` and `worker.js` (loading the map as you drive), `land.js` (hills) or `template.html` (screens), then `npm install && npm run build`.
-- Test: `npm test`. `node test.mjs live` also checks that the map download still works. `npm run test:browser` opens the built game in Chromium (once: `npx playwright install chromium`) and needs the internet.
-- To put it online, upload `index.html` to any https host. Browsers refuse location on plain http.
-- Before a public launch, tell support@private.coffee: they run the backup map server and ask to hear about large projects.
+1. Choose a vehicle.
+2. Click **Use my location** and allow location access, or click **Race in Monaco**.
+3. Beat three rivals to the finish. They drive the same type of vehicle as you.
 
-Map data © OpenStreetMap contributors, Overture Maps Foundation (ODbL). Land heights: Mapzen Terrain Tiles. Sports car: Car Concept © Darmstadt Graphics Group GmbH, CC BY 4.0, modified. It is a fictional car; keep the credit. The other vehicles have other makers, listed in `CREDITS.txt`; keep those credits too.
+After the race, choose **Keep driving** to explore. The map keeps loading ahead of you.
 
-All sources and licences are in `CREDITS.txt`, which the build copies into `index.html`. Keep it there.
+| Action | Keyboard |
+|---|---|
+| Drive and steer | Arrow keys or WASD |
+| Handbrake | Space |
+| Return to the route | R |
+| Mute | M |
+
+On a phone, use the buttons on the screen.
+
+## Vehicles
+
+| <img src="assets/vehicles/sports.webp" width="150" alt=""><br>**Sports car**<br>340 km/h | <img src="assets/vehicles/hatchback.webp" width="150" alt=""><br>**City hatchback**<br>150 km/h | <img src="assets/vehicles/sedan.webp" width="150" alt=""><br>**Sedan**<br>195 km/h | <img src="assets/vehicles/suv.webp" width="150" alt=""><br>**SUV**<br>210 km/h |
+|:---:|:---:|:---:|:---:|
+| <img src="assets/vehicles/van.webp" width="150" alt=""><br>**Minivan**<br>145 km/h | <img src="assets/vehicles/rickshaw.webp" width="150" alt=""><br>**Auto-rickshaw**<br>80 km/h | <img src="assets/vehicles/scooter.webp" width="150" alt=""><br>**Scooter**<br>105 km/h | <img src="assets/vehicles/motorcycle.webp" width="150" alt=""><br>**Motorcycle**<br>140 km/h |
+| <img src="assets/vehicles/minitruck.webp" width="150" alt=""><br>**Mini truck**<br>125 km/h | <img src="assets/vehicles/truck.webp" width="150" alt=""><br>**Painted lorry**<br>110 km/h | <img src="assets/vehicles/bus.webp" width="150" alt=""><br>**Coach**<br>125 km/h |  |
+
+## Traffic
+
+The vehicles in traffic are simulated and keep to the local side of the road. The time of day sets how busy the streets are.
+
+To use live road speeds, enter your own free [TomTom key](https://developer.tomtom.com/user/register) on the start screen. It stays in your browser. Never build a key into the page: the page is public, so anyone could copy it and use up your limit.
+
+## Work on the game
+
+You need [Node.js](https://nodejs.org/).
+
+```bash
+npm install
+npm run build
+```
+
+The build puts everything into one file, `index.html`. Change the source files below, not `index.html` itself.
+
+| File | What it does |
+|---|---|
+| `main.js` | Race, camera, controls, sound |
+| `template.html` | Start screen and displays |
+| `vehicles.js`, `models.js`, `pictures.js` | How the vehicles drive and look |
+| `traffic.js` | Traffic and live speeds |
+| `sim.js` | Route, physics, collisions |
+| `world.js`, `land.js` | Streets, buildings, trees, hills |
+| `overture.js`, `stream.js`, `worker.js` | Map download and loading while you drive |
+
+### Tests
+
+| Command | What it checks |
+|---|---|
+| `npm test` | Driving, traffic and map code |
+| `node test.mjs live` | The map download (needs internet) |
+| `npm run test:browser` | The built game in Chromium (needs internet; first run `npx playwright install chromium`) |
+
+### Publish
+
+GitHub Pages serves `index.html` from the `main` branch, so pushing a new build updates the live game. Any other host works too, but it must use https, or browsers refuse to share the location.
+
+Before a big public launch, tell support@private.coffee. They run the backup map server and ask to hear about large projects.
+
+## Map data
+
+Streets, buildings and trees come from [Overture Maps](https://overturemaps.org/), and land heights from Mapzen. If Overture is unreachable at the start, a free OpenStreetMap server supplies the start area only, about 1 km around you. Where no buildings are mapped, the game invents some.
+
+## Credits
+
+- Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) and [Overture Maps Foundation](https://docs.overturemaps.org/attribution/), ODbL
+- Sports car: Car Concept © Darmstadt Graphics Group GmbH, CC BY 4.0, modified
+- The other vehicles, riders, textures and libraries: see [CREDITS.txt](CREDITS.txt)
+
+The licences require these credits. Keep `CREDITS.txt`; the build copies it into `index.html`.
