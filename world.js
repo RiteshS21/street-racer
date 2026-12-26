@@ -141,6 +141,16 @@ const fine = pts => pts.flatMap((p, i) => {
   const a = pts[i - 1], n = Math.ceil(hypot(p[0] - a[0], p[1] - a[1]) / CELL) || 1;
   return Array.from({ length: n }, (_, k) => [S.lerp(a[0], p[0], (k + 1) / n), S.lerp(a[1], p[1], (k + 1) / n)]);
 });
+// The point of a footprint's outline nearest to p.
+function ontoOutline(pts, p) {
+  let best, far = Infinity;
+  pts.forEach((a, i) => {
+    const b = pts[(i + 1) % pts.length], dx = b[0] - a[0], dz = b[1] - a[1];
+    const c = between(a, b, S.clamp(((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / (dx * dx + dz * dz || 1), 0, 1)), d = hypot(c[0] - p[0], c[1] - p[1]);
+    if (d < far) { far = d; best = c; }
+  });
+  return best;
+}
 // Moves every wall of a footprint outwards by d.
 function grow(pts, d) {
   return pts.map((p, i) => {
@@ -378,6 +388,7 @@ export function* buildSection(section, { world, land, grounds, roadGrid, walls }
     // A white edge line is a road painted white with a slightly narrower road on top, which keeps junctions clean.
     if (/motorway|trunk|primary|secondary/.test(r.type)) { strip(edge, r.w - 0.7); yield; }
     strip(inner, r.w - 0.95); yield;
+    yield* fillGaps(inner, r, near);
     if (r.type !== 'service') for (const lane of [-r.w / 4, r.w / 4]) for (const wheel of [-0.78, 0.78]) tracks.ribbon(r.pts, 0.5, { shift: lane + wheel });
     yield;
   }
@@ -425,6 +436,23 @@ export function dropSection({ key, group, segments }, { grounds }) {
   group.removeFromParent(); dispose(group);
   for (const [grid, s] of segments) grid.remove(s);
 }
+// Where streets merge or run side by side, less than GAP metres between them is paved over: a kerb there would be a sliver or a tiny island.
+const GAP = 2.6;
+function* fillGaps(soup, r, near) {
+  for (let i = 1; i < r.pts.length; i++) {
+    const a = r.pts[i - 1], b = r.pts[i], d = dir(a, b), len = hypot(b[0] - a[0], b[1] - a[1]);
+    if (!d) continue;
+    for (let t = 0; t < len; t++) for (const side of [-1, 1]) {
+      const at = (along, o) => [a[0] + d[0] * along - d[1] * o * side, a[1] + d[1] * along + d[0] * o * side], from = r.w / 2, m = min(t + 0.5, len);
+      const others = [...near.near(...at(m, from + GAP), 9)], on = (o, margin) => others.some(s => S.distToSegment(...at(m, o), s) < s.w / 2 - margin);
+      if (!others.length || on(from + 0.1, 0)) continue;
+      let o = from + 0.4; while (o < from + GAP && !on(o, 0)) o += 0.4;
+      const ends = [t - 0.1, min(t + 1, len) + 0.1], [e, f] = side > 0 ? ends : ends.reverse(); // face up on both sides
+      if (o < from + GAP) soup.quad(...[[e, from - 0.6], [e, o + 0.9], [f, o + 0.9], [f, from - 0.6]].map(q => { const [x, z] = at(...q); return soup.vert(x, 0, z, x, z); }));
+    }
+    yield;
+  }
+}
 // `own` is the margin to the street itself, which matters in sharp bends.
 function clearOfOthers(roadGrid, id, p, margin, own = -Infinity) {
   for (const s of roadGrid.near(...p, 14)) if (S.distToSegment(...p, s) < s.w / 2 + (s.id === id ? own : margin)) return false;
@@ -443,7 +471,8 @@ function* addBuildings({ buildings }, put, near, wall, height) {
   for (const flatOne of buildings) {
     yield;
     // On a slope a house starts at its lowest corner and keeps its height above the highest one.
-    const levels = fine([...flatOne.pts, flatOne.pts[0]]).map(p => height(...p)), low = min(...levels) - 0.2, b = { ...flatOne, h: flatOne.h + max(...levels) - low }, foot = b.passage ? min(b.h - 3, b.h - flatOne.h + 5.5) : 0;
+    const levels = fine([...flatOne.pts, flatOne.pts[0]]).map(p => height(...p)), low = min(...levels) - 0.2, b = { ...flatOne, h: flatOne.h + max(...levels) - low };
+    const top = ([x, z]) => height(x, z) - low + 5.5; // a passage is this high, measured from the street in it
     const open = (x, z, margin) => b.passage?.some(s => S.distToSegment(x, z, s) < s.w / 2 + margin);
     for (const soup of [...Object.values(sides), tiled, slated, flat, trim, slabs, rails, doors]) soup.lift = low;
     const n = b.pts.length, pick = k => floor(abs(sin(b.seed * 913 + k) * 4375.5) % 1 * 1000);
@@ -454,20 +483,19 @@ function* addBuildings({ buildings }, put, near, wall, height) {
       if (!d) return;
       const bays = len < 2 ? 0 : max(1, Math.round(len / 3.2)), u = bays || 0.12, step = len / max(1, bays), out = [d[1], -d[0]];
       const at = (soup, along, off, y, a, c, col) => soup.vert(p[0] + d[0] * along + out[0] * off, y, p[1] + d[1] * along + out[1] * off, a, c, col);
-      const front = (from, to, y) => side.quad(at(side, from, 0, y, u * from / len, y / fh, tint), at(side, from, 0, b.h, u * from / len, floors, tint), at(side, to, 0, b.h, u * to / len, floors, tint), at(side, to, 0, y, u * to / len, y / fh, tint));
-      if (foot) { // open only where the street goes through
+      const front = (from, to, y, y2 = y) => side.quad(at(side, from, 0, y, u * from / len, y / fh, tint), at(side, from, 0, b.h, u * from / len, floors, tint), at(side, to, 0, b.h, u * to / len, floors, tint), at(side, to, 0, y2, u * to / len, y2 / fh, tint));
+      if (b.passage) { // open only where the street goes through
         const pieces = Math.ceil(len / 2), end = k => len * k / pieces, isOpen = k => open(...between(p, q, (k + 0.5) / pieces), 0.5);
         for (let from = 0, k = 1; k <= pieces; k++) {
-          if (k < pieces && isOpen(k) === isOpen(from)) continue;
-          const gap = isOpen(from);
-          front(end(from), end(k), gap ? foot : 0);
-          if (!gap) wall(between(p, q, from / pieces), between(p, q, k / pieces));
+          const gap = isOpen(from), c = between(p, q, from / pieces), d = between(p, q, k / pieces);
+          if (k < pieces && !gap && !isOpen(k)) continue;
+          if (gap) front(end(from), end(k), top(c), top(d)); else { front(end(from), end(k), 0); wall(c, d); }
           from = k;
         }
       } else { wall(p, q); front(0, len, 0); }
       let street = false;
       for (const _ of near.near((p[0] + q[0]) / 2 + out[0] * 6, (p[1] + q[1]) / 2 + out[1] * 6, 14)) { street = true; break; }
-      if (!street || bays < 2 || foot) return;
+      if (!street || bays < 2 || b.passage) return;
       const mid = step * max(1, floor(bays / 2)); // between two windows
       doors.lift = height(p[0] + d[0] * mid, p[1] + d[1] * mid);
       doors.quad(at(doors, mid - 0.5, 0.05, 0, 0, 0), at(doors, mid - 0.5, 0.05, 2.25, 0, 1), at(doors, mid + 0.5, 0.05, 2.25, 1, 1), at(doors, mid + 0.5, 0.05, 0, 1, 0));
@@ -480,15 +508,21 @@ function* addBuildings({ buildings }, put, near, wall, height) {
         for (const x of [a, e]) rails.quad(at(rails, x, 0, y, 0, 0), at(rails, x, 0, y + 1, 0, 1), at(rails, x, r, y + 1, r, 1), at(rails, x, r, y, r, 0));
       }
     });
-    if (foot) {
-      flat.polygon(b.pts, foot, dark);
-      for (const s of b.passage) { // walls along both sides of the street, inside the building
-        const len = hypot(s.bx - s.ax, s.bz - s.az), pieces = Math.ceil(len / 2), ox = (s.bz - s.az) / len * (s.w / 2 + 0.6), oz = (s.ax - s.bx) / len * (s.w / 2 + 0.6);
+    if (b.passage) {
+      for (const s of b.passage) { // a ceiling and walls along both sides of the street, inside the building
+        const len = hypot(s.bx - s.ax, s.bz - s.az), pieces = Math.ceil(len), ox = (s.bz - s.az) / len * (s.w / 2 + 0.6), oz = (s.ax - s.bx) / len * (s.w / 2 + 0.6);
+        for (let k = 0; k < pieces; k++) {
+          for (let j = 0; j < 8; j++) { // in small pieces, pulled in to end at the outer walls
+            const cell = [[k, j], [k + 1, j], [k + 1, j + 1], [k, j + 1]].map(([t, e]) => [S.lerp(s.ax, s.bx, t / pieces) + ox * (e / 4 - 1), S.lerp(s.az, s.bz, t / pieces) + oz * (e / 4 - 1)]);
+            if (cell.some(c => S.inside(b.pts, ...c))) flat.quad(...cell.map(c => S.inside(b.pts, ...c) ? c : ontoOutline(b.pts, c)).map(c => flat.vert(c[0], top(c), c[1], c[0], c[1], dark)));
+          }
+        }
         for (let k = 0; k < pieces; k++) for (const e of [-1, 1]) {
           const [c, d] = [k / pieces, (k + 1) / pieces].map(t => [S.lerp(s.ax, s.bx, t) + ox * e, S.lerp(s.az, s.bz, t) + oz * e]), m = between(c, d, 0.5);
           if (!S.inside(b.pts, ...m) || open(...m, 0.4)) continue;
           wall(c, d);
-          flat.quad(flat.vert(c[0], 0, c[1], 0, 0, dark), flat.vert(c[0], foot, c[1], 0, 2, dark), flat.vert(d[0], foot, d[1], 1, 2, dark), flat.vert(d[0], 0, d[1], 1, 0, dark));
+          const from = k * len / pieces, to = (k + 1) * len / pieces;
+          flat.quad(...[[c, from, 0], [c, from, top(c)], [d, to, top(d)], [d, to, 0]].map(([r, u, y]) => flat.vert(r[0], y, r[1], u, y, stone)));
         }
       }
     } else trim.band(b.pts, 0.05, 0, 0.45, dark);

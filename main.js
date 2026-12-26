@@ -334,13 +334,13 @@ function drawHud() {
 }
 
 // If the race still runs slowly for seconds on end, soften the picture a little, twice at most.
-// The computer may just have been busy, so it gets another try while the car stands still, once a minute at most and only while that helps.
-let slow = 0, still = 0, retry = 60;
+// The computer may just have been busy, so it gets another try while the car stands still: after 1 minute, then 2, 4… while that does not help.
+let slow = 0, still = 0, wait = 60, retry = wait;
 function keepSmooth(dt) {
   still = race.time > 1 && abs(race.me.vx) < 0.5 ? still + dt : 0; retry -= dt;
   if (still > 2 && retry < 0 && (level > best || softened)) {
-    const was = level; retry = 60; slow = 0; chooseQuality(); last = performance.now();
-    if (level >= was) retry = Infinity; // no better: a slow computer should not freeze for this again
+    const was = level; slow = 0; chooseQuality(); last = performance.now();
+    retry = wait = level < was ? 60 : wait * 2; // a slow computer should not freeze for this every minute
   }
   slow = S.lerp(slow, dt, 0.01);
   if (race.time < 1 || slow < 1 / 35 || softened === 2) return;
