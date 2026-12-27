@@ -129,16 +129,11 @@ export function makeCinema(renderer, sunDir, sea) {
         vec2 rim = smoothstep(0.0, 0.08, at) * smoothstep(1.0, 0.92, at); seen = mix(own, scene(at), much * rim.x * rim.y * sure);
       }
       if (still <= 0.0) return seen;
-      // Leaves in a still puddle would be specks: take four points around, but no sky, for the ray met something. Where the ray left the
-      // picture, what stands at the rim probably goes on. The higher it climbs above the picture, the less is known, for hits and misses alike.
-      vec4 end = project * vec4(ray, 0.0), sum = vec4(0.0); float known = smoothstep(1.4, 1.0, end.y / max(end.w, 1e-4) * 0.5 + 0.5) * smoothstep(0.0, 0.08, at.x) * smoothstep(1.0, 0.92, at.x), full = 0.0;
-      vec2 spread = min(0.0013 + 0.0006 * t, 0.003) * vec2(size.y / size.x, 1.0);
-      for (int i = 0; i < 4; i++) {
-        vec2 near = clamp(at, 0.01, 0.99) + spread * (i < 2 ? vec2(1.0, 0.4) : vec2(-0.4, 1.0)) * (i % 2 == 0 ? 1.0 : -1.0); if (textureLod(tDepth, near, 0.0).r >= 0.99999) continue;
-        full += 0.25; if (hit || place(near).z < p.z - 1.0) sum += vec4(scene(near), 1.0); // a miss does not take the colour of what stands before the puddle, such as the car
-      }
-      if (hit || hidden) full = 1.0;
-      vec3 calm = mix(own, dull, known * full); if (sum.a > 0.0) calm = mix(calm, sum.rgb / sum.a, much * known * full);
+      if (!hit) return hidden ? mix(own, dull, still) : own;
+      // Leaves in a still puddle would be specks: take four points around, but no sky, for the ray met something.
+      vec4 sum = vec4(0.0); vec2 spread = min(0.0013 + 0.0006 * t, 0.003) * vec2(size.y / size.x, 1.0), rim = smoothstep(0.0, 0.08, at) * smoothstep(1.0, 0.92, at); float known = rim.x * rim.y;
+      for (int i = 0; i < 4; i++) { vec2 near = at + spread * (i < 2 ? vec2(1.0, 0.4) : vec2(-0.4, 1.0)) * (i % 2 == 0 ? 1.0 : -1.0); if (textureLod(tDepth, near, 0.0).r < 0.99999) sum += vec4(scene(near), 1.0); }
+      vec3 calm = mix(own, dull, known); if (sum.a > 0.0) calm = mix(calm, sum.rgb / sum.a, much * known);
       return mix(seen, calm, still);
     }
     void main() {
