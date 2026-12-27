@@ -462,32 +462,79 @@ export function collideTraffic(c, t) {
   t.kr = clamp(t.kr - (nx * cos(t.yaw) - nz * sin(t.yaw)) * p * j / t.spec.inertia, -3, 3);
 }
 
-/* ---------- rivals: follow the route's speed profile, pass slower cars ---------- */
-export const newRival = (s, lane, skill, spec) => ({ spec, s, lat: lane, lane, skill, v: 0, x: 0, z: 0, yaw: 0, time: null });
+/* ---------- rivals: drive the racing line on the same tyres and engine as the player, go round what is in the way ---------- */
+// The smoothest line that stays on the street, for a vehicle this wide. lat: metres left of the middle, bend: 1/radius, left positive,
+// pace: the speed at each sample for tyres that hold 1 m/s², so that it brakes in time for the corners ahead; it grows with the root of the grip.
+function racingLine(route, wide) {
+  const { pts, yaw } = route, n = pts.length, lat = new Float64Array(n), c = yaw.map(cos), d = yaw.map(sin), room = route.half.map(h => max(0, h - 2 - wide / 2));
+  // Not so far to the inside of a tight corner that the line would turn on the spot.
+  const tight = yaw.map((_, i) => wrap(yaw[min(n - 1, i + 1)] - yaw[max(0, i - 1)]) / hypot(pts[min(n - 1, i + 1)][0] - pts[max(0, i - 1)][0], pts[min(n - 1, i + 1)][1] - pts[max(0, i - 1)][1]) || 0);
+  const at = (i, axis) => { i = clamp(i, 0, n - 1); return pts[i][axis] + lat[i] * (axis ? -d[i] : c[i]); };
+  // Each point moves to where the line through its neighbours bends least, first far neighbours, then near ones.
+  for (const k of [8, 4, 2, 1]) for (let turn = 0; turn < 15; turn++) for (let i = 0; i < n; i++) {
+    const off = axis => (4 * (at(i - k, axis) + at(i + k, axis)) - at(i - 2 * k, axis) - at(i + 2 * k, axis)) / 6 - pts[i][axis];
+    lat[i] = clamp(off(0) * c[i] - off(1) * d[i], -min(room[i], 0.1 / max(-tight[i], 1e-3)), min(room[i], 0.1 / max(tight[i], 1e-3)));
+  }
+  const way = lat.map((_, i) => atan2(at(i + 1, 0) - at(i - 1, 0), at(i + 1, 1) - at(i - 1, 1)));
+  const bend = lat.map((_, i) => { const p = max(0, i - 2), q = min(n - 1, i + 2); return wrap(way[q] - way[p]) / hypot(at(q, 0) - at(p, 0), at(q, 1) - at(p, 1)) || 0; });
+  const pace = bend.map(b => sqrt(1 / max(abs(b), 1e-4)));
+  for (let i = n - 2; i >= 0; i--) pace[i] = min(pace[i], sqrt(pace[i + 1] ** 2 + 2 * 0.8 * STEP));
+  return { wide, lat, bend, pace };
+}
+const along = (list, s) => { const f = clamp(s / STEP, 0, list.length - 1.001), i = f | 0; return lerp(list[i], list[i + 1], f - i); };
 
-// others: { s, v, lat, spec } along the route; v is negative for something coming the other way
+// skill: the share of the possible speed it dares to use, 0 to 1
+export const newRival = (s, lane, skill, spec) => ({ spec, s, lat: lane, lane, goal: lane, skill, v: 0, aside: 0, x: 0, z: 0, yaw: 0, time: null, slip: 0, shut: 0, back: 0, tries: 0, next: s + 150 + Math.random() * 400 });
+
+// others: { s, v, lat, spec } along the route; v is negative for something coming the other way, `me` marks the player
 export function stepRival(a, route, others, dt, slope = 0) {
-  const { mass, power, grip, top, long, wide } = a.spec, limit = sqrt(grip / 2.1);
-  let target = min(top * 0.95, routeAt(route, a.s + a.v * 0.1).speed * limit) * a.skill;
-  const room = lane => { // metres free ahead in that lane, and what ends them
-    let free = Infinity, by = null;
-    for (const o of others) {
-      const gap = o.s - a.s - (long + o.spec.long) / 2;
-      if (o === a || o.s <= a.s || gap > 6 + a.v * 0.6 + max(0, -o.v) * 1.5 || abs(o.lat - lane) > (wide + o.spec.wide) / 2 + 0.3) continue;
-      if (gap < free) { free = gap; by = o; }
+  const { mass, power, drag, grip, top, long, wide } = a.spec, hold = grip * G;
+  if (route.best?.wide !== wide) route.best = racingLine(route, wide);
+  const { lat, bend, pace } = route.best, turn = along(bend, a.s), edge = max(0, along(route.half, a.s) - wide / 2 - 0.3), me = others.find(o => o.me);
+  // Everyone gets a corner a little wrong now and then: it runs wide and loses some speed.
+  if (a.s > a.next && abs(turn) > 0.02) { a.slip = 1; a.next = a.s + 200 + Math.random() * 500; }
+  a.slip = max(0, a.slip - dt / 2);
+  // One that is behind the player takes up to 4% more risk, one well ahead up to 12% less; tyres and engine stay the limit.
+  const nerve = a.skill * (1 + (me ? clamp((me.s - a.s) / 60, -1.2, 0.4) * 0.1 : 0)) * (1 - 0.1 * a.slip), swing = clamp(min(0.6, 2.6 / long) * abs(a.v), 0.4, 2.8); // a long vehicle's tail swings out
+  const near = [], clear = o => (wide + o.spec.wide) / 2 + 0.35 + min(1.2, abs(turn) * long * long / 8), brake = 0.6 * hold; let lo = -edge, hi = edge;
+  for (const o of others) {
+    const gap = abs(o.s - a.s) - (long + o.spec.long) / 2; if (o === a) continue;
+    if (gap < 0.6 && abs(o.lat - a.lat) > (wide + o.spec.wide) / 2 - 0.1) { if (o.lat > a.lat) hi = min(hi, o.lat - clear(o)); else lo = max(lo, o.lat + clear(o)); } // side by side: leave it room
+    if (o.s > a.s && (o.v < -1 || gap < 10 + a.v * a.v / (2 * brake))) near.push([o, gap, a.v / max(a.v - min(0, o.v), 0.1)]); // of the gap to something oncoming only this share is left
+  }
+  if (lo > hi) lo = hi = (lo + hi) / 2;
+  const fast = min(top, nerve * sqrt(hold) * along(pace, a.s + a.v * 0.1));
+  // The speed that is left on the way over to `goal`, with what it would catch up with before it gets there.
+  // moved: what that side is worth once it is there. Something slower is a reason to leave it long before it has to brake.
+  const speed = (goal, moved) => {
+    let v = fast;
+    for (const [o, gap, share] of near) {
+      const t = max(0, gap) / max(a.v - o.v, 1), there = moved ? goal : a.lat + clamp(goal - a.lat, -swing * t, swing * t);
+      if (abs(o.lat + (o.aside ?? 0) * min(t, 1) - there) < clear(o) - 0.1) { const its = max(0, o.v), left = max(0, gap * share - (a.stop ? 1.5 : o.v > 1 ? 2 : 3 + long * 0.4)); v = min(v, its + (moved ? max(0, fast - its) * left / 60 : sqrt(2 * brake * 0.8 * left))); }
     }
-    return { lane, free, by };
+    return v;
   };
-  const best = (a.stop ? [a.lane] : [a.lane, -a.lane]).map(room).reduce((x, y) => y.free > x.free ? y : x), now = room(a.lat);
-  // Shut in for a few seconds: it pushes through, or a jam would end its race.
-  a.shut = a.v < 0.5 && now.by ? (a.shut ?? 0) + dt : max(0, min(a.shut ?? 0, 5) - dt);
-  if (now.by && !(a.shut > 4)) target = min(target, max(0, now.by.v * 0.95) + sqrt(2 * 5 * max(0, now.free - 1.5)));
+  const line = a.stop ? a.lane : along(lat, a.s + a.v * 0.5) - sign(turn) * a.slip * 1.2; let target = 0, best = -Infinity, to = a.lat;
+  for (const want of [line, a.goal, ...a.stop ? [] : near.flatMap(([o]) => [o.lat + clear(o) + 0.2, o.lat - clear(o) - 0.2])]) {
+    const goal = clamp(want, lo, hi), v = speed(goal), score = v + 0.5 * speed(goal, true) - 0.5 * abs(goal - line) - 0.4 * abs(goal - a.goal);
+    if (score > best) { best = score; target = v; to = goal; }
+  }
+  a.goal = to;
+  // Shut in: it backs up until there is room to steer round. After the third try it pushes through, or a jam would end its race.
+  a.shut = abs(a.v) < 0.5 && target < 0.5 && !a.stop ? a.shut + dt : 0; if (a.v > 6) a.tries = 0;
+  if (a.shut > 0.8 && !a.back) { a.back = 2.5; a.tries++; }
+  a.back = near.some(([, gap]) => gap < 7) ? max(0, a.back - dt) : 0;
+  const behind = o => o !== a && o.s < a.s && a.s - o.s - (long + o.spec.long) / 2 < 1.5 && abs(o.lat - a.lat) < clear(o);
+  if (a.tries > 2) target = max(target, 4); else if (a.back) target = others.some(behind) ? 0 : -2.5;
   if (a.stop) target = min(target, sqrt(2 * a.slowing * max(0, a.stop - a.s)));
   if (a.s >= route.length - 3) target = 0;
-  a.v = max(0, a.v + clamp(target - a.v, -(a.stop ? a.slowing * 1.3 : 9) * dt, max(0.5, min(7.5, 0.6 * grip * G, power * 0.8 / mass / max(a.v, 1)) - G * slope) * dt)); // hills slow them down too
-  a.lat += clamp(best.lane - a.lat, -2 * dt, 2 * dt) * clamp(a.v / 5, 0.25, 1);
-  a.s = min(route.length, a.s + a.v * dt);
-  Object.assign(a, (({ x, z, yaw }) => ({ x, z, yaw }))(routeAt(route, a.s, a.lat)));
+  const spare = sqrt(max(0.1, 1 - (a.v * a.v * turn / hold) ** 2)); // what cornering leaves of the grip
+  const push = min(power / max(a.v, 6) / mass, 0.65 * G, 0.5 * hold) * spare - drag * a.v ** 2 / mass - 0.015 * G - G * slope; // the player's engine
+  a.v = max(-2.5, a.v + clamp(target - a.v, -(a.stop ? a.slowing * 1.3 : 0.9 * hold) * dt, max(0.5, push) * dt));
+  a.aside += clamp(clamp((a.goal - a.lat) * 2, -swing, swing) - a.aside, -min(8, hold / 2) * dt, min(8, hold / 2) * dt);
+  a.lat += a.aside * dt; a.lat += (clamp(a.lat, -edge, edge) - a.lat) * min(1, 10 * dt); // the player may have pushed it off the street
+  a.s = clamp(a.s + a.v * dt / max(0.5, 1 - a.lat * turn), 0, route.length); // the inside of a bend is shorter
+  Object.assign(a, (({ x, z, yaw }) => ({ x, z, yaw: yaw + atan(a.aside / max(a.v, 3)) }))(routeAt(route, a.s, a.lat)));
 }
 
 // Behind the finish the rivals park at the kerb, one behind the other: nth is how many are there already, side is 1 (left) or -1.
@@ -497,11 +544,25 @@ export function parkRival(a, route, nth, side) {
   a.lane = side * max(1, route.half.at(-1) - 2.3 - a.spec.wide / 2);
 }
 
+// The traffic that the rivals will meet, as places along the route.
+export function onRoute(route, rivals, traffic) {
+  const found = [];
+  for (const t of traffic) {
+    const close = rivals.filter(a => abs(a.x - t.x) + abs(a.z - t.z) < 90).map(a => a.s / STEP | 0); if (!close.length) continue;
+    let best = 9, at = -1;
+    for (let i = max(0, min(...close) - 10); i < min(route.pts.length, max(...close) + 45); i++) { const d = hypot(route.pts[i][0] - t.x, route.pts[i][1] - t.z); if (d < best) { best = d; at = i; } }
+    if (at < 0) continue;
+    const [x, z] = route.pts[at], yaw = route.yaw[at], dx = t.x - x, dz = t.z - z, turn = cos(t.yaw - yaw), side = abs(turn);
+    found.push({ s: at * STEP + dx * sin(yaw) + dz * cos(yaw), v: t.v * turn, aside: t.v * sin(t.yaw - yaw), lat: dx * cos(yaw) - dz * sin(yaw), spec: { long: lerp(t.spec.wide, t.spec.long, side), wide: lerp(t.spec.long, t.spec.wide, side) } });
+  }
+  return found;
+}
+
 export function collideRival(c, a) {
   const hit = contact(c, a);
   if (!hit) return;
-  const { nx, nz, depth, o } = hit, ahead = nx * sin(a.yaw) + nz * cos(a.yaw); // >0: the player is in front of the rival
-  resolve(c, o, nx, nz, depth, sin(a.yaw) * a.v, cos(a.yaw) * a.v);
-  if (ahead > 0.3) a.v *= 0.9;
-  a.lat = clamp(a.lat - (nx * cos(a.yaw) - nz * sin(a.yaw)) * 0.05, -2.2, 2.2);
+  const { nx, nz, depth, o } = hit, ahead = nx * sin(a.yaw) + nz * cos(a.yaw), left = nx * cos(a.yaw) - nz * sin(a.yaw);
+  const push = resolve(c, o, nx, nz, depth / 2, sin(a.yaw) * a.v, cos(a.yaw) * a.v, a.spec.mass) / a.spec.mass; // both give way the same
+  a.v = max(-2.5, a.v - ahead * push); a.aside = clamp(a.aside - left * push, -4, 4);
+  a.s = max(0, a.s - ahead * depth / 2); a.lat -= left * depth / 2;
 }
