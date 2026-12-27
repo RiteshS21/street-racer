@@ -508,13 +508,13 @@ function* addCourse({ i, j }, route, put, add, near, height) {
   }
 
   yield;
-  const boards = new Soup(), rail = new Soup(), post = (soup, [x, z], y, u, v) => { soup.lift = height(x, z); return soup.vert(x, y, z, u, v); };
+  const last = route.pts.length - 1, boards = new Soup(), rail = new Soup(), post = (soup, [x, z], y, u, v) => { soup.lift = height(x, z); return soup.vert(x, y, z, u, v); };
   const plank = (soup, a, b, u, low, high) => { const long = hypot(b[0] - a[0], b[1] - a[1]) / 2; soup.quad(post(soup, a, low, u, 0), post(soup, b, low, u + long, 0), post(soup, b, high, u + long, 1), post(soup, a, high, u, 1)); };
   const board = (a, b, u) => plank(boards, a, b, u, 0.25, 1);
-  const edge = (k, side) => { const [x, z] = route.pts[k], o = (route.half[k] + 0.1) * side; return [x + cos(route.yaw[k]) * o, z - sin(route.yaw[k]) * o]; };
-  const last = route.pts.length - 1;
-  for (const side of [-1, 1]) for (let k = 1; k <= last; k++) {
-    const a = edge(k - 1, side), b = edge(k, side), m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; if (!inHere(m)) continue;
+  const edge = (f, side) => { const { x, z, yaw } = S.routeAt(route, f * S.STEP), k = min(floor(f), last - 1), o = (S.lerp(route.half[k], route.half[k + 1], f - k) + 0.1) * side; return [x + cos(yaw) * o, z - sin(yaw) * o]; };
+  // Short pieces round a sharp bend: one long one would cut across the course.
+  for (const side of [-1, 1]) for (let k = 1; k <= last; k++) for (let n = Math.ceil(abs(S.wrap(route.yaw[k] - route.yaw[k - 1])) / 0.2) || 1, i = 0; i < n; i++) {
+    const a = edge(k - 1 + i / n, side), b = edge(k - 1 + (i + 1) / n, side), m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; if (!inHere(m)) continue;
     let street = false; for (const s of near.near(...m, 14)) if (!s.tunnel && S.distToSegment(...m, s) < s.w / 2 + 1) { street = true; break; }
     if (S.onCourse(route, ...m, -0.3)) continue;
     if (street) { board(a, b, k); continue; }

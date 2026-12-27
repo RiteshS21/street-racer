@@ -23,12 +23,13 @@ export const unproject = (x, z, lat0, lon0) => [lat0 - z / 110540, lon0 + x / (1
 export function parseMap(osm, lat0, lon0) {
   const kx = 111320 * cos(lat0 * PI / 180);
   const project = p => [(p.lon - lon0) * kx, (lat0 - p.lat) * 110540];
-  const roads = [], buildings = [], areas = [], trees = [];
+  const roads = [], buildings = [], areas = [], trees = [], sea = [];
   const elements = (osm.elements ?? []).flatMap(e => e.type !== 'relation' ? e : (e.members ?? [])
     .filter(m => m.role === 'outer' && m.geometry?.length > 3 && m.geometry[0].lat === m.geometry.at(-1).lat && m.geometry[0].lon === m.geometry.at(-1).lon)
     .map(m => ({ id: m.ref, tags: e.tags, geometry: m.geometry })));
   for (const e of elements) {
     const t = e.tags ?? {};
+    if (e.type === 'sea') { sea.push(e.rings.map(r => r.map(project))); continue; }
     if (e.type === 'node') { trees.push(project(e)); continue; }
     if (!e.geometry || e.geometry.length < 2) continue;
     const pts = e.geometry.map(project);
@@ -49,7 +50,7 @@ export function parseMap(osm, lat0, lon0) {
     const h = parseFloat(t.height) || (parseFloat(t['building:levels']) || (abs(area) < 80 ? 1 : 2 + seed * 3 | 0)) * 3.2;
     buildings.push({ pts, h: clamp(h, 2.8, 400), seed });
   }
-  return { roads, buildings, areas, trees };
+  return { roads, buildings, areas, trees, sea }; // sea: [outer edge, ...holes], only for the plan
 }
 
 export function distToSegment(x, z, s) {
@@ -233,8 +234,8 @@ export function widenRoute(route, roads, buildings = []) {
 // Is this point on the race course, give or take `margin`?
 export const onCourse = (route, x, z, margin = 0) => route.pts.some((p, i) => abs(p[0] - x) < 25 && hypot(p[0] - x, p[1] - z) < route.half[i] + margin);
 // A race stays on its course: the edges are as solid as walls.
-export function keepOnCourse(c, route, s) {
-  const { hull, r } = c.spec, i0 = s / STEP | 0;
+export function keepOnCourse(c, route, s, turn = 0) { // turn: how far (rad) the edge may turn the car back along the course
+  const { hull, r } = c.spec, i0 = s / STEP | 0; let touches = false;
   for (const o of hull) {
     const x = c.x + sin(c.yaw) * o, z = c.z + cos(c.yaw) * o; let over = Infinity, nx = 0, nz = 0;
     for (let i = max(1, i0 - 15); i <= min(route.pts.length - 1, i0 + 25); i++) {
@@ -242,8 +243,10 @@ export function keepOnCourse(c, route, s) {
       const dx = lerp(ax, bx, t) - x, dz = lerp(az, bz, t) - z, d = hypot(dx, dz), out = d + r - route.half[i];
       if (out < over) { over = out; nx = dx / d; nz = dz / d; }
     }
-    if (over > 0 && over < Infinity) resolve(c, o, nx, nz, over);
+    if (over > 0 && over < Infinity) { resolve(c, o, nx, nz, over); touches = true; }
   }
+  // Without this a car that runs wide stands with its nose against the edge for ever.
+  if (touches) c.yaw += clamp(wrap(routeAt(route, s + 4).yaw - c.yaw), -turn, turn);
 }
 
 // Buildings mapped on top of the route (arches, passages) would block the race.

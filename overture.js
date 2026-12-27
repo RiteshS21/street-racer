@@ -67,6 +67,7 @@ export async function fetchTown(lat, lon, radius, signal) {
     theme('base', (layers, x, y, toMap) => {
       for (const name of ['land_use', 'land', 'water']) for (const [f, rings] of shapes(layers[name], x, y)) {
         const water = name === 'water', c = f.properties.class;
+        if (c === 'ocean' && rings.length > 1) elements.push({ type: 'sea', rings: rings.map(r => r.map(toMap)) });
         // shortcut: only outer edges are drawn, so water around islands is left out; cut the holes when islands matter.
         if (water ? c === 'swimming_pool' || c === 'fountain' || rings.length > 1 : !GREEN.test(c)) continue;
         const geometry = rings[0].map(toMap);

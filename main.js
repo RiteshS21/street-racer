@@ -299,7 +299,7 @@ function tick(DT) {
     if (a.time === null && a.s >= route.line) { S.parkRival(a, route, rivals.filter(o => o.time !== null).length, traffic.left ? 1 : -1); a.time = race.time; if (done) showResult(); }
   }
   if (race.free) return;
-  S.keepOnCourse(me, route, race.s);
+  S.keepOnCourse(me, route, race.s, input.gas && !input.brake ? 1.5 * DT : 0);
   ({ s: race.s, off: race.off } = S.advance(route, race.s, me.x, me.z));
   if (race.off) putBack(); // thrown clear of the course by a crash
   if (race.finish === null && race.s >= route.line) { race.finish = race.time; audio?.finish(place() === 1); showResult(); }
@@ -538,7 +538,8 @@ function pickRoute(map, net, suggested, land) {
   function paint() {
     const size = plan.clientWidth, n = plan.width = plan.height = Math.round(size * min(devicePixelRatio, 2)), px = 2 * RADIUS / size; // metres in one pixel of the page
     g.setTransform(n / 2 / RADIUS, 0, 0, n / 2 / RADIUS, n / 2, n / 2); g.lineCap = g.lineJoin = 'round';
-    g.fillStyle = '#9cc3dc'; for (let x = -RADIUS; x < RADIUS; x += 15) for (let z = -RADIUS; z < RADIUS; z += 15) if (land.sea(x + 7, z + 7, land.raw(x + 7, z + 7) - 0.5)) g.fillRect(x, z, 15.5, 15.5); // the open sea is not an area on the map
+    g.fillStyle = '#9cc3dc'; for (const rings of map.sea) { g.beginPath(); for (const r of rings) { r.forEach(([x, z], i) => i ? g.lineTo(x, z) : g.moveTo(x, z)); g.closePath(); } g.fill('evenodd'); }
+    if (!map.sea.length) for (let x = -RADIUS; x < RADIUS; x += 15) for (let z = -RADIUS; z < RADIUS; z += 15) if (land.sea(x + 7, z + 7, land.raw(x + 7, z + 7))) g.fillRect(x, z, 15.5, 15.5); // the backup map has no sea, so go by the height
     for (const a of map.areas) { trace(a.pts); g.fillStyle = a.water ? '#9cc3dc' : '#c3d6ae'; g.fill(); }
     g.fillStyle = '#cbc6bd'; for (const b of map.buildings) { trace(b.pts); g.fill(); }
     const open = r => r.type !== 'service' && !r.tunnel;

@@ -209,6 +209,15 @@ for (const r of map.roads) for (let i = 1; i < r.pts.length; i++) roads.add(r.pt
   const [a, b] = [route.pts[0], route.pts[route.line / S.STEP | 0]].map(p => S.nearestPoint(net, ...p)), chosen = S.routeBetween(net, b, a), away = (p, id) => Math.hypot(p[0] - net.pos.get(id)[0], p[1] - net.pos.get(id)[1]);
   assert(away(chosen.pts[0], b) < 3 && Math.abs(chosen.line - route.line) < 100 && (chosen.line < chosen.length - 81 || away(chosen.pts[chosen.line / S.STEP | 0], a) < 90) && S.routeBetween(net, a, a) === null);
   S.widenRoute(chosen, map.roads); assert(chosen.half.every(h => h > 4 && h < 14));
+  // Gas held down and nothing else: runs wide in every bend, but never stays stuck at the edge.
+  for (const car of VEHICLES) {
+    const p = chosen.pts[0], c = S.newCar(...p, chosen.yaw[0], car); let at = 0, seen = 0, still = 0;
+    for (let i = 0; at < chosen.line; i++) {
+      S.stepCar(c, { gas: 1, brake: 0, steer: S.followStreet(c, chosen, at), handbrake: false }, true, DT); S.keepOnCourse(c, chosen, at, 1.5 * DT); at = S.advance(chosen, at, c.x, c.z).s;
+      if (at > seen) { seen = at; still = i; }
+      assert(i - still < 6 / DT, `${car.id} is stuck at ${at} m`);
+    }
+  }
   for (const car of VEHICLES) for (const turn of [-1, 1]) {
     const p = S.routeAt(chosen, 60), c = S.newCar(p.x, p.z, p.yaw + turn * 1.2, car); let at = 60; c.vx = 25;
     for (let i = 0; i < 900; i++) {
