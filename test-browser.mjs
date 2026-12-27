@@ -71,6 +71,10 @@ await Promise.all([
   open(soft, null, async page => { // a free ride: no plan, no rivals, no course
     await page.check('#modes input[value=free]', { force: true }); await page.click('#demo'); await page.waitForSelector('#hud:not([hidden])', { timeout: 70000 });
     assert(await page.evaluate(() => { let boards = 0; for (const s of game.town.stream.built.values()) s.group.traverse(o => { boards += o.renderOrder === -5.2; }); return !boards && game.race.free && !game.race.rivals.length && !game.cars[1].root.visible && document.querySelector('#left').textContent === 'Free ride'; }));
+    // A lake is near but hidden behind trees: after a few pictures the scene is no longer drawn a second time for its mirror. In the rain the street needs that.
+    const calls = (weather, n) => page.evaluate(async ([weather, n]) => { const { renderer } = game; renderer.setAnimationLoop(null); game.setWeather(game.WEATHER[weather], game.HOURS.day); game.setQuality(1); const out = [];
+      for (let i = 0; i < n; i++) { game.draw(); out.push(renderer.info.render.calls); await new Promise(r => setTimeout(r)); } const error = renderer.getContext().getError(); game.setQuality(9); renderer.setAnimationLoop(game.frame); return { water: game.cinema.water !== null, error, less: out.at(-1) / out[0] }; }, [weather, n]);
+    const sunny = await calls('sunny', 16), rain = await calls('rain', 16); assert(sunny.water && !sunny.error && sunny.less < 0.8 && rain.water && !rain.error && rain.less > 0.95, JSON.stringify({ sunny, rain }));
     await page.evaluate(() => { Object.assign(game.race.me, game.town.route.pts[90] && { x: game.town.route.pts[90][0] + 60 }); }); await page.waitForTimeout(1500);
     assert(await page.evaluate(() => game.race.finish === null && document.querySelector('#result').hidden)); // The physics engine arrives by itself, and a car throws the cones it runs into.
     await page.evaluate(() => { game.setQuality(9); document.querySelector('#crowd').value = 'none'; game.startRace(); }); await page.waitForFunction(() => [...game.town.loose.known.values()].some(e => e.fixed && e.items.some(o => o.kind === 'cone')), null, { timeout: 30000 });
