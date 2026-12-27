@@ -36,7 +36,7 @@ try { renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: true })
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 0.6;
 renderer.shadowMap.enabled = true; renderer.info.autoReset = false; // one frame is drawn in several steps
-const scene = new THREE.Scene();
+const scene = new THREE.Scene(); scene.matrixAutoUpdate = false; // else three.js works out the place of everything in it anew for every picture
 scene.fog = new THREE.Fog(0xc3ccd6, 130, 720);
 const camera = new THREE.PerspectiveCamera(60, 1, 0.3, 6000);
 const sunDir = new THREE.Vector3().setFromSphericalCoords(1, THREE.MathUtils.degToRad(62), THREE.MathUtils.degToRad(130));
@@ -118,7 +118,7 @@ const film = () => cinema && LEVELS[level].film;
 function draw() {
   renderer.info.reset(); sea.step(renderer);
   // What mirrors: a lake or the sea nearby, else wet or icy streets around the car.
-  if (cinema && race) { cinema.water = sea.away < 150 && !air.wet.value ? sea.level : air.wet.value || air.snow.value ? town.height(race.me.x, race.me.z) : null; cinema.hidden = [fall.mesh, town.grass.mesh]; } sea.away = Infinity;
+  if (cinema && race) { cinema.water = sea.away < 150 && !air.wet.value ? sea.level : air.wet.value || air.snow.value ? town.height(race.me.x, race.me.z) : null; cinema.hidden = [fall.mesh, town.grass.mesh, ...plain]; } sea.away = Infinity;
   if (level < LEVELS.length - 1) clouds.step(renderer);
   if (film()) cinema.draw(scene, camera); else renderer.render(scene, camera);
 }
@@ -466,7 +466,7 @@ function keepSmooth(dt) {
   renderer.setPixelRatio(renderer.getPixelRatio() * 0.8); resize();
 }
 
-let sight = 600; // metres
+let sight = 600, plain = []; // metres; what the reflections leave out
 function streamMap(budget) {
   const { me } = race, ahead = 2, vx = sin(me.yaw) * me.vx, vz = cos(me.yaw) * me.vx; // aim at where the car is in 2 seconds
   town.land.fetch(me.x, me.z, 4000);
@@ -474,11 +474,13 @@ function streamMap(budget) {
   town.stream.update(me.x, me.z, me.x + vx * ahead, me.z + vz * ahead, budget);
   // Fast graphics cards show small things until the haze hides them, except in dense cities, where there is too much to draw.
   const { calls } = renderer.info.render;
-  sight = level > 2 ? 300 : S.clamp(sight + (calls > 850 ? -3 : calls < 650 ? 1 : 0), 300, 600);
+  sight = level > 2 ? 300 : S.clamp(sight + (calls > 700 ? -3 : calls < 550 ? 1 : 0), 300, 600);
+  plain.length = 0;
   for (const s of town.stream.built.values()) {
     const d = max(abs(s.x - me.x), abs(s.z - me.z));
     s.detail.visible = d < sight;
     s.trees.visible = d < 300; s.lightTrees.visible = !s.trees.visible; // tree shadows end before this
+    if (s.detail.visible) plain.push(d < 200 ? s.lines : s.detail); // small things further away do not show in water
   }
 }
 // The next stretches of map are downloaded and decoded in a second thread. WORKER_CODE is worker.js, put in by build.mjs.
@@ -549,7 +551,7 @@ function frame(now) {
   const kg = town.loose.step(dt, town.stream.built.values(), [me, ...town.police.cars, ...race.rivals, ...town.traffic.all], me);
   if (kg) { audio?.knock(kg, abs(me.vx)); me.vx *= me.spec.mass / (me.spec.mass + kg); }
   town.looseView.draw(town.loose.known);
-  town.fleet.draw(town.traffic.all, ground, camPos); followFlow(now); clock.value += dt;
+  town.fleet.draw(town.traffic.all, ground, camPos, camYaw); followFlow(now); clock.value += dt;
   town.grass.mesh.material.visible = !air.snow.value; town.grass.update(me.x + sin(camYaw) * 12, me.z + cos(camYaw) * 12, town.grows);
   const v = abs(me.vx), launch = race.gas && v > 0.5 && v < 7 && me.spec.power / me.spec.mass > 200 ? 0.8 : 0, loose = race.street ? 0 : min(1, v / 14);
   leave(me, max(launch, S.clamp((me.slip - 0.1) * 5, 0, 1)), loose > 0.15 ? loose : 0, me.vx);
