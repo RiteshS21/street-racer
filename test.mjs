@@ -362,8 +362,15 @@ console.log(`ok  route ${Math.round(route.line)} m, driver ${t.toFixed(1)} s, ri
   const a = S.newRival(100, 0, 0.6, car); S.stepRival(a, route, [a], 0); a.v = 10; const c = S.newCar(a.x - Math.sin(a.yaw) * 4, a.z - Math.cos(a.yaw) * 4, a.yaw, car); c.vx = 20; S.collideRival(c, a);
   assert(a.v > 14 && c.vx < 16, `a bump from behind: ${a.v}, ${c.vx}`);
   const seen = S.onRoute(route, [a], [{ x: a.x, z: a.z, yaw: a.yaw + Math.PI, v: 8, spec: car }]); assert(Math.abs(seen[0].s - 100) < 1.5 && seen[0].v < -7.9 && Math.abs(seen[0].lat) < 0.6, JSON.stringify(seen));
+  // Knocked aside by a vehicle in the traffic it leaves neither that one nor the course, whichever side it is hit on.
+  for (const side of [1, -1]) {
+    const b = S.newRival(100, 0, 0.6, car), limit = route.half[50] - car.wide / 2 - 0.3; S.stepRival(b, route, [b], 0); b.lat = side * limit; b.v = 15; S.stepRival(b, route, [b], DT);
+    const p = S.routeAt(route, b.s + 1, b.lat - side * 0.5), hit = { x: p.x, z: p.z, yaw: b.yaw + Math.PI, v: 8, kx: 0, kz: 0, kr: 0, spec: lorry };
+    for (let i = 0; i < 60; i++) { S.stepRival(b, route, [b, ...S.onRoute(route, [b], [hit])], DT); assert(Math.abs(b.lat) < route.half[b.s / S.STEP | 0] - car.wide / 2 && b.v < 15, `knocked off the course: ${b.lat}, ${b.v}`); }
+  }
+  const off = S.newRival(20, 1.6, 0.6, car); while (off.s < 40) { S.stepRival(off, route, [off], DT); assert(off.lat === 1.6, `swerves off the grid: ${off.lat}`); }
   // Ahead of a slow player each rival eases off, the slowest most; level with the player or alone it does not.
   const after = (skill, me) => { const b = S.newRival(100, 0, skill, car); for (let i = 0; i < 1200; i++) S.stepRival(b, route, me == null ? [b] : [b, { s: b.s - me, lat: 9, v: b.v, spec: car, me: true }], DT); return b.s - 100; };
-  const [slow, fast] = [0.51, 0.63].map(k => after(k, 100) / after(k)); assert(slow < fast && fast < 1 && slow > 0.5 && after(0.63, 100) > after(0.51, 100), `easing off: ${slow}, ${fast}`);
+  const [slow, fast] = [0.51, 0.63].map(k => after(k, 100) / after(k)); assert(slow < fast && fast < 1 && slow > 0.75 && after(0.63, 100) > after(0.51, 100), `easing off: ${slow}, ${fast}`);
   console.log(`ok  rivals go round what is in the way, ${t.toFixed(0)} s`);
 }

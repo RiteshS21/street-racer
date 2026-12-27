@@ -4,8 +4,9 @@ import * as THREE from 'three';
 import { clock, noise3, screen, WAVE_SLOPE } from './nature.js';
 import { look } from './conditions.js';
 
-const SPACE = `uniform sampler2D tDepth; uniform mat4 project;
-  vec3 place(vec2 uv) { float z = project[3][2] / (textureLod(tDepth, uv, 0.0).r * 2.0 - 1.0 + project[2][2]); return vec3((uv * 2.0 - 1.0) * z / vec2(project[0][0], project[1][1]), -z); }
+const SPACE = `uniform sampler2D tDepth; uniform mat4 project; uniform vec2 size;
+  // From the middle of a depth pixel: a half-size pass asks exactly between two, and rounding either way draws stripes over the screen.
+  vec3 place(vec2 uv) { uv = (floor(uv * size) + 0.5) / size; float z = project[3][2] / (textureLod(tDepth, uv, 0.0).r * 2.0 - 1.0 + project[2][2]); return vec3((uv * 2.0 - 1.0) * z / vec2(project[0][0], project[1][1]), -z); }
   float dither(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }`;
 
 // The vehicles nearby: `box` is where each one is (x, y, z, yaw) with half its size, `beam` where its lamps are (height, how far in front, how bright).
@@ -31,7 +32,7 @@ export function makeCinema(renderer, sunDir, sea) {
     void main() { gl_FragColor = vec4((take(vec2(-1.0)) + take(vec2(1.0)) + take(vec2(1.0, -1.0)) + take(vec2(-1.0, 1.0))) * 0.25, 1.0); }`);
   // Motion blur: every point is smeared along the way it moved over the picture. The vehicles nearby stay sharp.
   const smear = screen(shared, `varying vec2 vUv; ${SPACE} ${INSIDE}
-    uniform sampler2D tScene; uniform mat4 world, before; uniform float much; uniform vec2 size;
+    uniform sampler2D tScene; uniform mat4 world, before; uniform float much;
     void main() {
       vec4 own = textureLod(tScene, vUv, 0.0), w = world * vec4(place(vUv), 1.0), b = before * w; gl_FragColor = own;
       if (b.w <= 0.0 || inside(w.xyz)) return;
@@ -41,12 +42,12 @@ export function makeCinema(renderer, sunDir, sea) {
       gl_FragColor.rgb = sum / n;
     }`);
   // Ambient occlusion: how much of the open sky the things around a point hide from it.
-  const darken = screen(shared, `varying vec2 vUv; ${SPACE} uniform vec2 size;
+  const darken = screen(shared, `varying vec2 vUv; ${SPACE}
     void main() {
-      vec3 p = place(vUv); gl_FragColor = vec4(1.0); if (-p.z > 90.0) return;
+      ivec2 c = ivec2(gl_FragCoord.xy) & 3; vec3 p = place(vUv); gl_FragColor = vec4(1.0); if (-p.z > 90.0) return;
       vec3 px = place(vUv + vec2(2.0, 0.0) / size) - p, mx = p - place(vUv - vec2(2.0, 0.0) / size), py = place(vUv + vec2(0.0, 2.0) / size) - p, my = p - place(vUv - vec2(0.0, 2.0) / size);
       vec3 n = normalize(cross(abs(px.z) < abs(mx.z) ? px : mx, abs(py.z) < abs(my.z) ? py : my) + vec3(0.0, 0.0, 1e-7)); // the side without an edge in between
-      const float R = 1.5; vec2 reach = min(vec2(project[0][0], project[1][1]) * R / -p.z * 0.5, 0.12); float sum = 0.0, turn = dither(gl_FragCoord.xy) * 6.283;
+      const float R = 1.5; vec2 reach = min(vec2(project[0][0], project[1][1]) * R / -p.z * 0.5, 0.12); float sum = 0.0, turn = float(c.x + c.y * 4) * 0.3927; // 16 directions in blocks of 4 x 4, which the lens averages
       for (int i = 0; i < 11; i++) {
         float k = (float(i) + 0.5) / 11.0, a = turn + float(i) * 2.4; vec3 v = place(vUv + vec2(cos(a), sin(a)) * reach * k) - p; float d = dot(v, v);
         sum += max(0.0, dot(v, n) - 0.03 + 0.004 * p.z) / (d + 0.05) * max(0.0, 1.0 - d / (R * R));
@@ -101,7 +102,7 @@ export function makeCinema(renderer, sunDir, sea) {
       if (n < 12.0) discard; gl_FragColor = vec4(1.0);
     }`);
   const lens = screen(shared, `varying vec2 vUv; ${SPACE} ${WAVE_SLOPE}
-    uniform sampler2D tBlurred, tGlare, tAir, tSea, tCorners, tMirror; uniform mat4 world, view, mirrorAt; uniform vec2 size; uniform vec3 sunAt; uniform float shade, level, mirrors;
+    uniform sampler2D tBlurred, tGlare, tAir, tSea, tCorners, tMirror; uniform mat4 world, view, mirrorAt; uniform vec3 sunAt; uniform float shade, level, mirrors;
     vec3 scene(vec2 uv) { return min(max(textureLod(tBlurred, uv, 0.0).rgb, 0.0), 60.0); }
     vec3 mirrored(vec2 uv, vec3 own, float amount) {
       vec3 p = place(uv), up = mat3(view) * vec3(0.0, 1.0, 0.0), n = cross(place(uv + vec2(2.0, 0.0) / size) - p, place(uv + vec2(0.0, 2.0) / size) - p);
@@ -115,17 +116,30 @@ export function makeCinema(renderer, sunDir, sea) {
       if (fits > 0.0) { vec4 m = mirrorAt * vec4(w, 1.0); vec2 bend = (mat3(world) * (n - up)).xz; own = mix(own, min(textureLod(tMirror, clamp(m.xy / m.w + bend * 0.12, 0.002, 0.998), 0.0).rgb, 60.0), fits * shine * smoothstep(0.0, 0.5, amount)); }
       float t = 0.25 * (1.0 + 0.3 * dither(gl_FragCoord.xy)), last = 0.0; vec2 at = uv; bool hit = false, hidden = false;
       for (int i = 0; i < 32; i++) {
-        vec3 q = p + ray * t; vec4 c = project * vec4(q, 1.0); at = c.xy / c.w * 0.5 + 0.5; if (c.w <= 0.0 || at != clamp(at, 0.0, 1.0)) break;
+        vec3 q = p + ray * t; vec4 c = project * vec4(q, 1.0); at = c.xy / c.w * 0.5 + 0.5; if (c.w <= 0.0) return own; if (at != clamp(at, 0.0, 1.0)) break;
         float deep = place(at).z - q.z; if (deep > 0.02 && deep < 0.4 + t * 0.35) { hit = true; break; }
         hidden = deep > 0.02; last = t; t *= 1.21;
       }
       // A still puddle was drawn with the blue sky in it. Where something stands in front of the sky, that blue has to go.
       float still = (1.0 - fits) * (1.0 - open) * smoothstep(0.2, 0.5, amount); vec3 dull = vec3(min(own.r, min(own.g, own.b)));
-      if (!hit) return hidden ? mix(own, dull, still) : own;
-      for (int i = 0; i < 5; i++) { float m = (last + t) * 0.5; vec3 q = p + ray * m; vec4 c = project * vec4(q, 1.0); at = c.xy / c.w * 0.5 + 0.5; if (place(at).z > q.z + 0.02) t = m; else last = m; }
-      float sure = 1.0 - (1.0 - 0.7 * still) * smoothstep(0.1 + 0.03 * t, 0.4 + 0.12 * t, abs(place(at).z - (p + ray * t).z)); // a ray that slipped behind something mirrors nothing, in a still puddle a little less (or leaves would be specks)
-      vec2 rim = smoothstep(0.0, 0.08, at) * smoothstep(1.0, 0.92, at);
-      own = mix(own, dull, still * rim.x * rim.y); return mix(own, scene(at), shine * rim.x * rim.y * sure * smoothstep(0.0, 0.5, amount));
+      vec3 seen = own; float much = shine * smoothstep(0.0, 0.5, amount);
+      if (hit) {
+        for (int i = 0; i < 5; i++) { float m = (last + t) * 0.5; vec3 q = p + ray * m; vec4 c = project * vec4(q, 1.0); at = c.xy / c.w * 0.5 + 0.5; if (place(at).z > q.z + 0.02) t = m; else last = m; }
+        float sure = 1.0 - smoothstep(0.1 + 0.03 * t, 0.4 + 0.12 * t, abs(place(at).z - (p + ray * t).z)); // a ray that slipped behind something mirrors nothing
+        vec2 rim = smoothstep(0.0, 0.08, at) * smoothstep(1.0, 0.92, at); seen = mix(own, scene(at), much * rim.x * rim.y * sure);
+      }
+      if (still <= 0.0) return seen;
+      // Leaves in a still puddle would be specks: take four points around, but no sky, for the ray met something. Where the ray left the
+      // picture, what stands at the rim probably goes on. The higher it climbs above the picture, the less is known, for hits and misses alike.
+      vec4 end = project * vec4(ray, 0.0), sum = vec4(0.0); float known = smoothstep(1.4, 1.0, end.y / max(end.w, 1e-4) * 0.5 + 0.5) * smoothstep(0.0, 0.08, at.x) * smoothstep(1.0, 0.92, at.x), full = 0.0;
+      vec2 spread = min(0.0013 + 0.0006 * t, 0.003) * vec2(size.y / size.x, 1.0);
+      for (int i = 0; i < 4; i++) {
+        vec2 near = clamp(at, 0.01, 0.99) + spread * (i < 2 ? vec2(1.0, 0.4) : vec2(-0.4, 1.0)) * (i % 2 == 0 ? 1.0 : -1.0); if (textureLod(tDepth, near, 0.0).r >= 0.99999) continue;
+        full += 0.25; if (hit || place(near).z < p.z - 1.0) sum += vec4(scene(near), 1.0); // a miss does not take the colour of what stands before the puddle, such as the car
+      }
+      if (hit || hidden) full = 1.0;
+      vec3 calm = mix(own, dull, known * full); if (sum.a > 0.0) calm = mix(calm, sum.rgb / sum.a, much * known * full);
+      return mix(seen, calm, still);
     }
     void main() {
       // An anamorphic lens bends the picture a little, splits colours at the rim and draws bright spots out into blue lines.
@@ -133,7 +147,7 @@ export function makeCinema(renderer, sunDir, sea) {
       vec4 raw = textureLod(tBlurred, uv, 0.0); vec3 c = scene(uv); vec2 split = r * far * 0.0022;
       c.r = scene(uv + split).r; c.b = scene(uv - split).b;
       float amount = 1.0 - raw.a; if (amount > 0.03 && textureLod(tDepth, uv, 0.0).r < 0.99999) c = mirrored(uv, c, amount);
-      if (shade > 0.0) { vec2 e = 1.5 / size; float open = 0.25 * (texture2D(tCorners, uv + e * vec2(-1.0, -0.4)).r + texture2D(tCorners, uv + e * vec2(1.0, 0.4)).r + texture2D(tCorners, uv + e * vec2(-0.4, 1.0)).r + texture2D(tCorners, uv + e * vec2(0.4, -1.0)).r); c *= mix(1.0, open, shade * smoothstep(3.0, 1.0, max(c.r, c.g))); } // lamps and the sun stay bright
+      if (shade > 0.0) { vec2 e = 1.0 / vec2(textureSize(tCorners, 0)), at = floor(uv / e + 0.5) * e; float open = 0.25 * (texture2D(tCorners, at + e).r + texture2D(tCorners, at - e).r + texture2D(tCorners, at + e * vec2(1.0, -1.0)).r + texture2D(tCorners, at + e * vec2(-1.0, 1.0)).r); c *= mix(1.0, open, shade * smoothstep(3.0, 1.0, max(c.r, c.g))); } // lamps and the sun stay bright
       vec2 px = 4.0 / size; vec4 a = 0.25 * (texture2D(tAir, uv + px * vec2(-1.0, -0.5)) + texture2D(tAir, uv + px * vec2(1.0, 0.5)) + texture2D(tAir, uv + px * vec2(-0.5, 1.0)) + texture2D(tAir, uv + px * vec2(0.5, -1.0))); c = c * a.a + a.rgb;
       c += texture2D(tGlare, uv).rgb;
       c *= 1.0 - 0.2 * far * far;
