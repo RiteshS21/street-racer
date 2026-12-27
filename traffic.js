@@ -56,16 +56,17 @@ export function flowAt(flow, x, z, yaw) {
 
 const heading = (s, dir) => atan2((s.bx - s.ax) * dir, (s.bz - s.az) * dir);
 const long = s => hypot(s.bx - s.ax, s.bz - s.az);
-const allowed = (s, dir) => !(s.oneway && s.oneway !== dir) && !(s.type.startsWith('motorway') && s.oneway !== dir);
 
-// open(street): may the traffic use it? During a race the side streets are closed.
-export function createTraffic(grid, { left, count, busy, open = () => true, rnd = Math.random }) {
+// open(street): may the traffic use it? During a race the side streets are closed. bothWays: ignore one-way signs, or a race
+// that runs against them would meet all of the traffic head-on.
+export function createTraffic(grid, { left, count, busy, open = () => true, bothWays = false, rnd = Math.random }) {
   const all = [], types = VEHICLES.filter(v => SHARE[v.id]), total = types.reduce((n, v) => n + SHARE[v.id], 0);
   const pick = () => { let k = rnd() * total; return types.find(v => (k -= SHARE[v.id]) < 0) ?? types[0]; };
   const traffic = { all, left, flow: null, hoots: [], busy, step, fill, clear };
 
+  const allowed = (s, dir) => bothWays || (!(s.oneway && s.oneway !== dir) && !(s.type.startsWith('motorway') && s.oneway !== dir));
   // How far left of the street's middle to drive.
-  const lane = (t, s) => { const o = min(max(1.1, s.w / 4), s.w / 2 - 0.4); return s.oneway ? o * t.side : traffic.left ? o : -o; };
+  const lane = (t, s) => { const o = min(max(1.1, s.w / 4), s.w / 2 - 0.4); return s.oneway && !bothWays ? o * t.side : traffic.left ? o : -o; };
   function next(t, s, dir) { // the streets joined to the end of this one; prefers to go straight on and to stay on big roads
     const x = dir > 0 ? s.bx : s.ax, z = dir > 0 ? s.bz : s.az, yaw = heading(s, dir), seen = new Set(), ways = []; let sum = 0;
     for (const o of grid.near(x, z, 0.5)) {
@@ -97,7 +98,7 @@ export function createTraffic(grid, { left, count, busy, open = () => true, rnd 
     const a = rnd() * 2 * PI, r = near + rnd() * (FAR - near), x = me.x + sin(a) * r, z = me.z + cos(a) * r; let s = null, best = 25;
     for (const o of grid.near(x, z, 25)) { const d = S.distToSegment(x, z, o) - (kind(o) === 'service' ? -20 : o.w); if (d < best) { best = d; s = o; } } // big roads carry more
     if (!s || long(s) < 0.5) return;
-    const spec = pick(), dir = s.oneway || (rnd() < 0.5 ? 1 : -1);
+    const spec = pick(), dir = (!bothWays && s.oneway) || (rnd() < 0.5 ? 1 : -1);
     if (s.w < spec.road || !allowed(s, dir) || !open(s)) return;
     const flow = flowAt(traffic.flow, x, z, heading(s, dir)), crowd = flow ? 1.3 - flow.level : 0.8;
     if (flow?.closed || rnd() > crowd) return; // slow streets are full streets

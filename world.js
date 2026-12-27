@@ -484,7 +484,7 @@ export function* buildSection(section, { world, land, grounds, roadGrid, walls }
   yield* addBuildings(section, put, near, wall, height);
   yield* addTrees({ ...section, roads: streets }, m => add(trees, m), m => add(lightTrees, m), m => add(detail, m), near, local, wall, urban, height, course);
   yield* addStreetFurniture({ ...section, roads: streets }, m => add(detail, m), put, course, near, local, wall, urban, height);
-  yield* addNameSigns(section, put, m => add(detail, [m]), near, local, wall, height, course);
+  yield* addNameSigns(section, put, m => add(detail, [m]), near, walls, wall, height, course);
   yield* addGuardRails(section, put, near, wall, urban, height);
   return { key: section.key, group, detail, trees, lightTrees, segments, path, x: x0 + SECTION / 2, z: z0 + SECTION / 2 };
 }
@@ -501,7 +501,11 @@ function* addCourse({ i, j }, route, put, add, near, height) {
   }
   put(line, 'line', -5.2);
   const end = S.routeAt(route, route.line);
-  if (inHere([end.x, end.z])) add(finishArch(end, height(end.x, end.z)));
+  if (inHere([end.x, end.z])) {
+    // The posts stand behind the edges, further out in a bend.
+    const [left, right] = [1, -1].map(side => { let o = route.half[route.line / S.STEP | 0] + 0.5; while (o < 14 && S.onCourse(route, end.x + cos(end.yaw) * o * side, end.z - sin(end.yaw) * o * side, 0.4)) o += 0.5; return o * side; });
+    add(finishArch(end, height(end.x, end.z), left, right));
+  }
 
   yield;
   const boards = new Soup(), rail = new Soup(), post = (soup, [x, z], y, u, v) => { soup.lift = height(x, z); return soup.vert(x, y, z, u, v); };
@@ -526,7 +530,7 @@ function* addCourse({ i, j }, route, put, add, near, height) {
 }
 
 // A sign with the street's name on every street that has one on the map: near both of its ends and every 130 m between.
-function* addNameSigns({ roads }, put, add, near, local, wall, height, course) {
+function* addNameSigns({ roads }, put, add, near, walls, wall, height, course) {
   const spots = [], names = [], poles = new Soup();
   for (const r of roads) {
     if (!r.name || r.tunnel || /motorway/.test(r.type)) continue;
@@ -537,7 +541,7 @@ function* addNameSigns({ roads }, put, add, near, local, wall, height, course) {
         const t = next - along, at = o => [a[0] + d[0] * t - d[1] * o * side, a[1] + d[1] * t + d[0] * o * side];
         let o = r.w / 2 + 1.5; while (o < r.w / 2 + 5 && course(...at(o), 0.5)) o += 0.4;
         const p = at(o), half = min(8, max(2.4, r.name.length * 0.3 + 0.6)) / 2; let blocked = course(...p, 0.4); // the board must not reach into a wall
-        for (const k of [-half, 0, half]) for (const s of local.near(...at(o + k), 0.8)) if (!s.low) blocked = true;
+        for (let k = -half; k < half + 0.5; k += 0.5) for (const s of walls.near(...at(o + k), 0.5)) if (!s.low) blocked = true;
         if (blocked || !clearOfOthers(near, r.id, p, 1.2, 0.8) || spots.some(s => hypot(s.p[0] - p[0], s.p[1] - p[1]) < (s.name === r.name ? 90 : 9))) continue;
         spots.push({ p, d, name: r.name }); if (!names.includes(r.name)) names.push(r.name);
         wall(p, p); next += 125; break;
@@ -853,15 +857,15 @@ function* addGuardRails({ roads }, put, near, wall, urban, height) {
   put(guard, 'guard');
 }
 
-function finishArch(p, y) {
+function finishArch(p, y, left, right) {
   const c = document.createElement('canvas'); c.width = 640; c.height = 64;
   const g = c.getContext('2d');
   for (let i = 0; i < 20; i++) for (let j = 0; j < 2; j++) { g.fillStyle = (i + j) % 2 ? '#111' : '#f5f5f5'; g.fillRect(i * 32, j * 32, 32, 32); }
   const check = new THREE.CanvasTexture(c); check.colorSpace = THREE.SRGBColorSpace;
   const arch = new THREE.Group(), steel = std({ color: 0x33373c, metalness: 0.7, roughness: 0.4 });
-  const banner = new THREE.Mesh(new THREE.BoxGeometry(12, 1.2, 0.3), std({ map: check, roughness: 0.6 }));
-  banner.position.y = 5.6; arch.add(banner);
-  for (const x of [-6, 6]) { const post = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 6.2), steel); post.position.set(x, 3.1, 0); arch.add(post); }
+  const banner = new THREE.Mesh(new THREE.BoxGeometry(left - right, 1.2, 0.3), std({ map: check, roughness: 0.6 }));
+  banner.position.set((left + right) / 2, 5.6, 0); arch.add(banner);
+  for (const x of [left, right]) { const post = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 6.2), steel); post.position.set(x, 3.1, 0); arch.add(post); }
   arch.traverse(o => { o.castShadow = true; });
   arch.position.set(p.x, y, p.z); arch.rotation.y = p.yaw;
   arch.updateMatrixWorld(true);

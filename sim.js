@@ -211,9 +211,10 @@ export function advance(route, s, x, z) {
   return { s: at, off: best >= 25 };
 }
 
-// How far from the middle of the route the race course reaches at each sample: the street and its pavement. roads: { pts, w }
-export function widenRoute(route, roads) {
-  const grid = new SegmentGrid();
+// How far from the middle of the route the race course reaches at each sample: the street and its pavement, but not into a house. roads: { pts, w }
+export function widenRoute(route, roads, buildings = []) {
+  const grid = new SegmentGrid(), walls = new SegmentGrid();
+  for (const b of buildings) b.pts.forEach((p, i) => walls.add(p, b.pts[(i + 1) % b.pts.length]));
   for (const { pts, w } of roads) for (let i = 1; i < pts.length; i++) grid.add(pts[i - 1], pts[i], { w });
   const own = route.pts.map(([x, z], i) => {
     let best = 6, w = 7;
@@ -223,7 +224,11 @@ export function widenRoute(route, roads) {
     }
     return w / 2 + 2;
   });
-  route.half = own.map((_, i) => max(...own.slice(max(0, i - 4), i + 5)));
+  route.half = own.map((_, i) => {
+    let half = max(...own.slice(max(0, i - 4), i + 5));
+    for (const s of walls.near(...route.pts[i], half + 0.3)) half = min(half, distToSegment(...route.pts[i], s) - 0.3);
+    return max(half, 3);
+  });
 }
 // Is this point on the race course, give or take `margin`?
 export const onCourse = (route, x, z, margin = 0) => route.pts.some((p, i) => abs(p[0] - x) < 25 && hypot(p[0] - x, p[1] - z) < route.half[i] + margin);
@@ -471,9 +476,9 @@ export function stepRival(a, route, others, dt, slope = 0) {
   // Shut in for a few seconds: it pushes through, or a jam would end its race.
   a.shut = a.v < 0.5 && now.by ? (a.shut ?? 0) + dt : max(0, min(a.shut ?? 0, 5) - dt);
   if (now.by && !(a.shut > 4)) target = min(target, max(0, now.by.v * 0.95) + sqrt(2 * 5 * max(0, now.free - 1.5)));
-  if (a.stop) target = min(target, sqrt(2 * a.brake * max(0, a.stop - a.s)));
+  if (a.stop) target = min(target, sqrt(2 * a.slowing * max(0, a.stop - a.s)));
   if (a.s >= route.length - 3) target = 0;
-  a.v = max(0, a.v + clamp(target - a.v, -(a.stop ? a.brake * 1.3 : 9) * dt, max(0.5, min(7.5, 0.6 * grip * G, power * 0.8 / mass / max(a.v, 1)) - G * slope) * dt)); // hills slow them down too
+  a.v = max(0, a.v + clamp(target - a.v, -(a.stop ? a.slowing * 1.3 : 9) * dt, max(0.5, min(7.5, 0.6 * grip * G, power * 0.8 / mass / max(a.v, 1)) - G * slope) * dt)); // hills slow them down too
   a.lat += clamp(best.lane - a.lat, -2 * dt, 2 * dt) * clamp(a.v / 5, 0.25, 1);
   a.s = min(route.length, a.s + a.v * dt);
   Object.assign(a, (({ x, z, yaw }) => ({ x, z, yaw }))(routeAt(route, a.s, a.lat)));
@@ -482,7 +487,7 @@ export function stepRival(a, route, others, dt, slope = 0) {
 // Behind the finish the rivals park at the kerb, one behind the other: nth is how many are there already, side is 1 (left) or -1.
 export function parkRival(a, route, nth, side) {
   a.stop = route.length - 4 - nth * (a.spec.long + 2);
-  a.brake = max(6, a.v ** 2 / 2 / max(5, a.stop - a.s)); // as hard as it takes: braking before the line would cost it the race
+  a.slowing = max(6, a.v ** 2 / 2 / max(5, a.stop - a.s)); // as hard as it takes: braking before the line would cost it the race
   a.lane = side * max(1, route.half.at(-1) - 2.3 - a.spec.wide / 2);
 }
 

@@ -107,37 +107,49 @@ $('view').addEventListener('webglcontextlost', () => {
   lost = setTimeout(() => text('warn', 'The picture could not be restarted. Reload the page to race again.'), 8000);
 });
 $('view').addEventListener('webglcontextrestored', () => {
-  clearTimeout(lost); rows.job = null;
+  clearTimeout(lost); darkness = null;
   if (scene.environment) lightFromSky();
   setQuality(level + 1); best = level;
   if (race) { last = performance.now(); renderer.setAnimationLoop(frame); }
 });
 
 // Whatever the cause, never leave the player with a black picture: look at two rows of pixels now and then.
-let nextLook = 0, black = 0, clean = 0, problem = '';
-// Reads rows of the picture without waiting for the graphics card: `done` gets them a few frames later.
-const rows = { job: null,
-  ask(heights, done) { // call it after drawing, and check() before
-    if (this.job) return;
-    const gl = renderer.getContext(), w = gl.drawingBufferWidth, buffer = gl.createBuffer();
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer); gl.bufferData(gl.PIXEL_PACK_BUFFER, w * 4 * heights.length, gl.STREAM_READ);
-    heights.forEach((y, i) => gl.readPixels(0, floor(gl.drawingBufferHeight * y), w, 1, gl.RGBA, gl.UNSIGNED_BYTE, i * w * 4)); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-    this.job = { frames: 0, buffer, done, size: w * 4 * heights.length, sync: gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0) }; gl.flush();
-  },
-  check() {
-    if (!this.job) return;
-    const gl = renderer.getContext(), { buffer, sync, size, done } = this.job, state = gl.clientWaitSync(sync, 0, 0); if (state === gl.TIMEOUT_EXPIRED) return;
-    if (++this.job.frames < 5) return; // even then some cards make the read wait for a frame that is still being drawn
-    const px = new Uint8Array(size); this.job = null;
-    if (state !== gl.WAIT_FAILED) { gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer); gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, px); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null); }
-    gl.deleteSync(sync); gl.deleteBuffer(buffer); if (state !== gl.WAIT_FAILED) done(px);
-  } };
-const isDark = px => px.every((c, i) => i % 4 === 3 || c < 3);
+let nextLook = 0, black = 0, problem = '';
+// Asks the graphics card whether two rows of the picture are all black. Reading pixels, even much later, holds the game up for
+// 20-30 ms on Apple's cards. A query does not: it counts the pixels that are brighter than black.
+let darkness = null;
+function makeDarkness() {
+  const gl = renderer.getContext(), program = gl.createProgram(), N = 512, texture = () => { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); return t; };
+  for (const [type, code] of [[gl.VERTEX_SHADER, 'void main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }'],
+    [gl.FRAGMENT_SHADER, `precision highp float; uniform sampler2D rows; out vec4 color; void main() { vec4 c = texelFetch(rows, ivec2(int(gl_FragCoord.x) * textureSize(rows, 0).x / ${N}, int(gl_FragCoord.y)), 0); if (max(c.r, max(c.g, c.b)) < 0.011) discard; color = vec4(1.0); }`]]) {
+    const s = gl.createShader(type); gl.shaderSource(s, '#version 300 es\n' + code); gl.compileShader(s); gl.attachShader(program, s);
+  }
+  gl.linkProgram(program); gl.activeTexture(gl.TEXTURE0);
+  const query = gl.createQuery(), empty = gl.createVertexArray(), copy = texture(), target = texture(), frame = gl.createFramebuffer(); let asked = false, width = 0;
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, N, 2);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, frame); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target, 0); renderer.resetState();
+  return {
+    ask() { // right after drawing
+      if (asked) return;
+      const w = gl.drawingBufferWidth, kind = gl.getContextAttributes().alpha ? gl.RGBA : gl.RGB; asked = true;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, copy); gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null);
+      if (w !== width) { width = w; gl.texImage2D(gl.TEXTURE_2D, 0, kind, w, 2, 0, kind, gl.UNSIGNED_BYTE, null); for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, k, gl.NEAREST); }
+      [0.35, 0.7].forEach((y, i) => gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, i, 0, floor(gl.drawingBufferHeight * y), w, 1));
+      for (const k of [gl.DEPTH_TEST, gl.STENCIL_TEST, gl.SCISSOR_TEST, gl.CULL_FACE, gl.BLEND]) gl.disable(k);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, frame); gl.viewport(0, 0, N, 2); gl.useProgram(program); gl.bindSampler(0, null); gl.bindVertexArray(empty);
+      gl.beginQuery(gl.ANY_SAMPLES_PASSED, query); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.endQuery(gl.ANY_SAMPLES_PASSED);
+      renderer.resetState();
+    },
+    answer() { // true, false, or undefined while the card is still busy
+      if (!asked || !gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE)) return undefined;
+      asked = false; return !gl.getQueryParameter(query, gl.QUERY_RESULT);
+    } };
+}
 function isBlack() {
   const gl = renderer.getContext(), w = gl.drawingBufferWidth, row = new Uint8Array(w * 4);
   return [0.35, 0.7].every(y => {
     gl.readPixels(0, floor(gl.drawingBufferHeight * y), w, 1, gl.RGBA, gl.UNSIGNED_BYTE, row);
-    return isDark(row);
+    return row.every((c, i) => i % 4 === 3 || c < 3);
   });
 }
 function plainPicture() { // no sky shader, reflections or shadows
@@ -153,13 +165,13 @@ function saferPicture() {
   if (film()) { console.warn('The picture went black: camera effects off.'); setQuality(PLAIN); best = level; black = 0; } else if (scene.environment) plainPicture();
 }
 function checkPicture(now) {
-  if (now < nextLook || rows.job) return;
-  rows.ask([0.35, 0.7], px => {
-    const dark = isDark(px);
-    clean = dark ? 0 : clean + 1; nextLook = now + (dark ? 200 : clean > 5 ? 15000 : 2000);
+  darkness ??= makeDarkness();
+  const dark = darkness.answer();
+  if (dark !== undefined) {
+    nextLook = now + (dark ? 200 : 2000);
     black = dark ? black + 1 : 0;
     if (black === 2) saferPicture();
-  });
+  } else if (now > nextLook) darkness.ask();
 }
 
 /* ---------- cars ---------- */
@@ -438,7 +450,7 @@ const ground = (x, z) => [town.height(x, z), ...slopeOf(town.height, x, z)];
 let last = 0;
 function frame(now) {
   const dt = S.clamp((now - last) / 1000, 0, 0.1); last = now; // the first frame can carry a time from before the start
-  race.me.hit = 0; rows.check();
+  race.me.hit = 0;
   // Whole steps per frame: leftover time would make the car judder against the road.
   const [sx, sz] = slopeOf(town.height, race.me.x, race.me.z); race.slope = sx * sin(race.me.yaw) + sz * cos(race.me.yaw); race.side = sx * cos(race.me.yaw) - sz * sin(race.me.yaw);
   for (const a of race.rivals) { const [ax, az] = slopeOf(town.height, a.x, a.z); a.slope = ax * sin(a.yaw) + az * cos(a.yaw); }
@@ -526,7 +538,7 @@ function pickRoute(map, net, suggested, land) {
   function paint() {
     const size = plan.clientWidth, n = plan.width = plan.height = Math.round(size * min(devicePixelRatio, 2)), px = 2 * RADIUS / size; // metres in one pixel of the page
     g.setTransform(n / 2 / RADIUS, 0, 0, n / 2 / RADIUS, n / 2, n / 2); g.lineCap = g.lineJoin = 'round';
-    g.fillStyle = '#9cc3dc'; for (let x = -RADIUS; x < RADIUS; x += 15) for (let z = -RADIUS; z < RADIUS; z += 15) if (land.sea(x + 7, z + 7, land.raw(x + 7, z + 7))) g.fillRect(x, z, 15.5, 15.5); // the open sea is not an area on the map
+    g.fillStyle = '#9cc3dc'; for (let x = -RADIUS; x < RADIUS; x += 15) for (let z = -RADIUS; z < RADIUS; z += 15) if (land.sea(x + 7, z + 7, land.raw(x + 7, z + 7) - 0.5)) g.fillRect(x, z, 15.5, 15.5); // the open sea is not an area on the map
     for (const a of map.areas) { trace(a.pts); g.fillStyle = a.water ? '#9cc3dc' : '#c3d6ae'; g.fill(); }
     g.fillStyle = '#cbc6bd'; for (const b of map.buildings) { trace(b.pts); g.fill(); }
     const open = r => r.type !== 'service' && !r.tunnel;
@@ -592,11 +604,11 @@ async function play(getPlace) {
     route.pts.forEach((p, i) => routePath[i ? 'lineTo' : 'moveTo'](...p));
     town = { mode, route, routePath, here, ...await buildWorld(land) };
     town.fleet = await makeFleet(PHONE ? 20 : 40); town.effects = makeEffects(PHONE ? 24 : 44); town.grass = makeGrass(PHONE ? 22 : 38);
-    const sections = split(map, -KNOWN, -KNOWN, 2 * KNOWN), racing = mode === 'race'; S.widenRoute(route, sections.flatMap(s => s.roads));
+    const sections = split(map, -KNOWN, -KNOWN, 2 * KNOWN), racing = mode === 'race'; S.widenRoute(route, sections.flatMap(s => s.roads), sections.flatMap(s => s.buildings));
     town.stream = createStream(sections, {
       ask: askRegion(here.latitude, here.longitude), build: s => buildSection(s, town, racing ? route : null), drop: s => dropSection(s, town),
       ready: s => land.ready((s.i + 0.5) * SECTION, (s.j + 0.5) * SECTION, SECTION / 2 + REACH) });
-    town.traffic = createTraffic(town.roadGrid, { left: drivesLeft(here.latitude, here.longitude), count: racing ? 14 : PHONE ? 20 : 40, busy: busyness(here.longitude),
+    town.traffic = createTraffic(town.roadGrid, { left: drivesLeft(here.latitude, here.longitude), count: racing ? 14 : PHONE ? 20 : 40, busy: busyness(here.longitude), bothWays: racing,
       open: s => !racing || [0, 0.5, 1].every(k => S.onCourse(route, S.lerp(s.ax, s.bx, k), S.lerp(s.az, s.bz, k), -2)) }); // a race closes the side streets
     scene.add(town.world, town.fleet.group, town.effects.group, town.grass.mesh);
     await chooseCars();
@@ -623,13 +635,12 @@ if (flags.has('debug')) {
   globalThis.game = { draw, clouds, renderer, scene, camera, sky, sun, isBlack, setQuality, plainPicture, lost: 0, log: [], record, view: dt => { placeCar(cars[0], race.me, 0, 0, dt); moveCamera(dt); }, get race() { return race; }, get town() { return town; }, get cars() { return cars; }, startRace, get level() { return level; } };
   $('view').addEventListener('webglcontextlost', () => { game.lost++; });
 }
-function record(now) { // average brightness of the drawn picture (0-255), twice a second, for the last ten minutes
+function record(now) { // average brightness of the drawn picture (0-255) every 5 seconds, for the last ten minutes. Each reading costs a slow frame.
   if (now < (game.next ?? 0)) return;
-  game.next = now + 500;
-  rows.ask([0.2, 0.4, 0.6, 0.8], px => {
-    let sum = 0; for (let i = 0; i < px.length; i += 4) sum += max(px[i], px[i + 1], px[i + 2]);
-    game.log.push(Math.round(sum * 4 / px.length)); if (game.log.length > 1200) game.log.shift();
-  });
+  game.next = now + 5000;
+  const gl = renderer.getContext(), w = gl.drawingBufferWidth, row = new Uint8Array(w * 4); let sum = 0;
+  for (const y of [0.2, 0.4, 0.6, 0.8]) { gl.readPixels(0, floor(gl.drawingBufferHeight * y), w, 1, gl.RGBA, gl.UNSIGNED_BYTE, row); for (let i = 0; i < row.length; i += 4) sum += max(row[i], row[i + 1], row[i + 2]); }
+  game.log.push(Math.round(sum / w / 4)); if (game.log.length > 120) game.log.shift();
 }
 // Unpacked while the player is still choosing. If it fails, play() meets the same error and shows it.
 setTimeout(() => Promise.all([loadArt(), loadVehicles()]).catch(console.warn), 100);

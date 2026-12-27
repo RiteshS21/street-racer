@@ -46,9 +46,14 @@ await Promise.all([
     assert.deepEqual({ ...full, grass: full.grass > 50 }, { black: false, error: 0, programs: [], grass: true });
     // Nothing stands on the course. Over the line the result comes up, and the player stops.
     assert.equal(await page.evaluate(() => { const { route, walls } = game.town, bad = new Set(); for (const c of walls.cells.values()) for (const s of c) if (s.ax === s.bx && s.az === s.bz && route.pts.some((p, i) => Math.hypot(p[0] - s.ax, p[1] - s.az) < route.half[i])) bad.add(s); return bad.size; }), 0, 'posts on the course');
-    await page.evaluate(() => { const { race, town: { route } } = game, i = Math.floor(route.line / 2) - 3; Object.assign(race.me, { x: route.pts[i][0], z: route.pts[i][1], yaw: route.yaw[i], vx: 15, vy: 0, r: 0 }); race.s = i * 2; });
+    await page.evaluate(() => { game.setQuality(4); const { race, town: { route } } = game, i = Math.floor(route.line / 2) - 3; Object.assign(race.me, { x: route.pts[i][0], z: route.pts[i][1], yaw: route.yaw[i], vx: 15, vy: 0, r: 0 }); race.s = i * 2;
+      race.rivals.forEach((a, k) => { a.s = route.line - 8 - k * 9; a.v = 14; }); game.town.traffic.clear(...route.pts[i], 150); });
     await page.waitForFunction(() => game.race.finish !== null && !document.querySelector('#result').hidden && Math.abs(game.race.me.vx) < 1, null, { timeout: 25000 });
     assert(await page.isHidden('#menu'));
+    await page.waitForFunction(() => game.race.rivals.every(a => a.time !== null && a.v < 0.1), null, { timeout: 25000 });
+    const parked = await page.evaluate(() => game.race.rivals.map(a => a.s).sort((a, b) => a - b)); assert(parked[1] - parked[0] > 2 && parked[2] - parked[1] > 2, `rivals parked at ${parked}`);
+    await page.evaluate(() => game.setQuality(2)); await page.waitForTimeout(3000);
+    assert(await page.evaluate(() => game.level === 2 && !!game.scene.environment), 'a good picture is not taken for a black one');
     // The watch for black pictures: an even black one must switch to simpler graphics by itself.
     await page.evaluate(() => { const { renderer } = game, real = renderer.render; renderer.render = () => { renderer.setClearColor(0, 1); renderer.clear(); }; window.back = () => { renderer.render = real; }; });
     await page.waitForFunction(() => game.level === 4 && !game.scene.environment, null, { timeout: 45000 }); await page.evaluate(() => window.back());
