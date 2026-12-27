@@ -547,7 +547,7 @@ export function stepRival(a, route, others, dt, slope = 0) {
   const push = min(power / max(a.v, 6) / mass, 0.65 * G, 0.5 * hold) * spare * min(1, 1 - ease) - drag * a.v ** 2 / mass - 0.015 * G - G * slope; // the player's engine
   a.v = max(-2.5, a.v + clamp(target - a.v, -(a.stop ? a.slowing * 1.3 : 0.9 * hold) * dt, max(0.5, push) * dt));
   a.aside += clamp(clamp((a.goal - a.lat) * 2, -swing, swing) - a.aside, -min(8, hold / 2) * dt, min(8, hold / 2) * dt);
-  a.lat += a.aside * dt; a.lat += (clamp(a.lat, -edge, edge) - a.lat) * min(1, 10 * dt); // the player may have pushed it off the street
+  a.lat += a.aside * dt; a.lat = clamp(a.lat + (clamp(a.lat, -edge, edge) - a.lat) * min(1, 10 * dt), -edge - 0.3, edge + 0.3); // the player may have pushed it off the street, but never off the course
   a.s = clamp(a.s + a.v * dt / max(0.5, 1 - a.lat * turn), 0, route.length); // the inside of a bend is shorter
   Object.assign(a, (({ x, z, yaw }) => ({ x, z, yaw: yaw + atan(a.aside / max(a.v, 3)) }))(routeAt(route, a.s, a.lat)));
   if (dt) for (const o of others) if (o !== a && !o.me && (o.car ?? o).spec.hull) bumpRival(a, o.car, o, route, edge);
@@ -556,7 +556,7 @@ export function stepRival(a, route, others, dt, slope = 0) {
 function bumpRival(a, traffic, rival, route, edge) { // edge: how far from the middle the course lets it go
   if (!contact(a, traffic ?? rival)) return;
   const c = { spec: a.spec, x: a.x, z: a.z, yaw: a.yaw, vx: a.v, vy: a.aside, r: 0, hit: 0 };
-  if (traffic) collideTraffic(c, traffic); else collideRival(c, rival);
+  if (traffic) collideTraffic(c, traffic); else { collideRival(c, rival); rival.lat = clamp(rival.lat, -edge, edge); }
   const dx = c.x - a.x, dz = c.z - a.z; a.v = max(-2.5, c.vx); a.aside = clamp(c.vy, -4, 4);
   a.s = clamp(a.s + dx * sin(a.yaw) + dz * cos(a.yaw), 0, route.length); a.lat = clamp(a.lat + dx * cos(a.yaw) - dz * sin(a.yaw), -edge, edge);
   const { x, z } = routeAt(route, a.s, a.lat); a.x = x; a.z = z;
