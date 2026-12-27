@@ -1,7 +1,7 @@
 // Turns parsed map data into the 3D scene: ground, roads, buildings, trees, street furniture.
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
+import { mergeGeometries, toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import * as S from './sim.js';
 import { clock, makeWaves, PUDDLE, ridges, WAVE_SLOPE } from './nature.js';
@@ -66,6 +66,8 @@ class Soup {
   vert(x, y, z, u, v, col) { this.p.push(x, y + this.lift, z); this.uv.push(u, v); if (col) this.c.push(col.r, col.g, col.b); return this.p.length / 3 - 1; }
   tri(a, b, c) { this.idx.push(a, b, c); }
   quad(a, b, c, d) { this.tri(a, b, c); this.tri(a, c, d); }
+  tint(hex) { const { r, g, b } = new THREE.Color(hex); for (let i = 0; i < this.p.length; i += 3) this.c.push(r, g, b); return this; }
+  join(over) { const first = this.p.length / 3; for (const k of ['p', 'uv', 'c', 'n']) for (const v of over[k]) this[k].push(v); for (const i of over.idx) this.idx.push(i + first); return this; } // `over` is drawn on top
   mesh(mat, order) {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(this.p, 3));
@@ -320,11 +322,11 @@ function prepare() {
     far: hazy(patchy(std({ ...grassLook, color: 0x98a088 }), 1.6)),
     town: patchy(std({ ...slabs, color: new THREE.Color(1.9, 1.75, 1.5) }), 2), // paving between the houses; asphalt looked like dark slabs on the hills
     green: patchy(layer({ ...grassLook, color: 0xb4c48a }), 1.6), water: wavy(layer({ color: 0x12303c, roughness: 0.08 })),
-    pave: patchy(layer({ ...slabs, color: 0xf2ebdf }), 1), kerb: layer({ color: 0xa9a59c, roughness: 0.9 }), gutter: layer({ color: 0x24242a }),
+    pave: patchy(layer({ ...slabs, color: 0xf2ebdf }), 1), kerb: layer({ vertexColors: true, roughness: 0.9 }),
     road: puddled(tar()), edge: layer(white), inner: puddled(tar()), paint: layer(white), tracks: decal({ color: 0x0c0c0e, opacity: 0.16, roughness: 0.7 }),
     ...Object.fromEntries(FACADES.map(({ name }) => [name, facade(art[name], art[name + 'N'], art[name + 'M'])])),
     tiled: roofed(std({ map: art.tiles, normalMap: art.tilesN, vertexColors: true, roughness: 0.85, ...both })), slated: roofed(std({ map: art.slate, normalMap: art.slateN, color: 0xffffff, roughness: 0.7, ...both })),
-    flat: roofed(std({ map: art.concrete, vertexColors: true, ...both })), trim: std({ map: art.concrete, vertexColors: true, roughness: 0.9, ...both }), slabs: std({ map: art.concrete, vertexColors: true, ...both }),
+    flat: roofed(std({ map: art.concrete, vertexColors: true, ...both })), slabs: std({ map: art.concrete, vertexColors: true, ...both }),
     guard: std({ color: 0x9aa0a4, roughness: 0.5, metalness: 0.5, ...both }), doors: std({ map: art.door, roughness: 0.55 }), rails: std({ color: 0x26282b, roughness: 0.5, metalness: 0.6, alphaMap: barTexture, alphaTest: 0.4, ...both }),
     barrier: std({ map: stripes(), roughness: 0.6, ...both }), sign: std({ map: stripes(), roughness: 0.5, ...both }),
     line: decal({ vertexColors: true, opacity: 0.5 }), pool: pool(), covers: decal({ map: art.manhole, roughness: 0.6, metalness: 0.4, color: 0xb0b0b0 }),
@@ -356,16 +358,30 @@ function prepare() {
       if (p.material.name === 'body') { p.tinted = true; p.material = new THREE.MeshPhysicalMaterial({ metalness: 0.35, roughness: 0.4, clearcoat: 1, clearcoatRoughness: 0.05 }); }
       if (p.material.name === 'windows') p.material = std({ color: 0x0a0d10, roughness: 0.05, metalness: 0.3 });
     }
-    return parts;
+    return [...parts.filter(p => p.tinted), fuse(parts.filter(p => !p.tinted))];
   });
   const steel = std({ color: 0x3b4044, roughness: 0.5, metalness: 0.7 }), lens = std({ color: 0xf5efdc, roughness: 0.3, emissive: 0xffc27a }), still = new THREE.Matrix4();
-  const lamp = [
+  const lamp = [fuse([
     { geometry: new THREE.CylinderGeometry(0.06, 0.1, 7, 8).translate(0, 3.5, 0), material: steel, matrix: still },
     { geometry: new THREE.CylinderGeometry(0.04, 0.05, 1.8, 6).rotateX(PI / 2 - 0.12).translate(0, 7.05, 0.85), material: steel, matrix: still },
     { geometry: new THREE.BoxGeometry(0.26, 0.1, 0.7).translate(0, 7.18, 1.9), material: steel, matrix: still },
-    { geometry: new THREE.BoxGeometry(0.2, 0.03, 0.56).translate(0, 7.12, 1.9), material: lens, matrix: still },
+  ]),
+    { geometry: new THREE.BoxGeometry(0.2, 0.03, 0.56).translate(0, 7.12, 1.9), material: lens, matrix: still, shaded: true },
   ];
   props = { trees, lightTrees, bushes, parked, lamp };
+}
+// Parts of one model that differ only in plain colour and gloss become one part: one drawing call instead of several.
+function fuse(parts) {
+  const geometry = mergeGeometries(parts.map(({ geometry: { index, attributes: { position, normal } }, material: { color, roughness, metalness } }) => {
+    const g = new THREE.BufferGeometry().setIndex(index).setAttribute('position', position).setAttribute('normal', normal), each = v => new THREE.Float32BufferAttribute(Array.from({ length: position.count }, () => v).flat(), v.length);
+    return g.setAttribute('color', each(color.toArray())).setAttribute('gloss', each([roughness, metalness]));
+  })), material = std({ vertexColors: true });
+  material.onBeforeCompile = s => {
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec2 gloss; varying vec2 vGloss;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvGloss = gloss;');
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec2 vGloss;').replace('#include <roughnessmap_fragment>', 'float roughnessFactor = vGloss.x;').replace('#include <metalnessmap_fragment>', 'float metalnessFactor = vGloss.y;');
+  };
+  material.customProgramCacheKey = () => 'fused';
+  return { geometry, material, matrix: parts[0].matrix };
 }
 // The light of a street lamp on the ground, added to what is there.
 function pool() {
@@ -402,7 +418,8 @@ function fewerLeaves({ index, attributes: { position, normal, uv } }) { // a lea
 export async function buildWorld(land) {
   art ??= await loadArt();
   if (!mats) prepare();
-  const world = new THREE.Group(), roadGrid = new S.SegmentGrid(), walls = new S.SegmentGrid(), grounds = new Map();
+  const world = new THREE.Group(); world.matrixAutoUpdate = false;
+  const roadGrid = new S.SegmentGrid(), walls = new S.SegmentGrid(), grounds = new Map();
   // One wide sheet, fine in the middle and coarse far out. It dips under the detailed sections and shows as hills in the haze beyond.
   const N = 161, shape = new THREE.PlaneGeometry(1, 1, N - 1, N - 1).rotateX(-PI / 2), far = new THREE.Mesh(shape, mats.far);
   far.renderOrder = -11; far.frustumCulled = false; far.matrixAutoUpdate = false; world.add(far);
@@ -460,16 +477,16 @@ function* squares(pts, x, z, size) {
   const n = size === SECTION ? 5 : 2, part = size / n;
   for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) { const some = clipArea(pts, x + i * part, z + j * part, part); if (some) yield* squares(some, x + i * part, z + j * part, part); }
 }
-const SMALL = new Set(['barrier', 'guard', 'doors', 'slabs', 'rails', 'covers', 'paint']); // these, lamps and parked cars are only drawn nearby
+const SMALL = new Set(['barrier', 'guard', 'doors', 'slabs', 'rails']), LINES = new Set(['covers', 'paint', 'kerb', 'tracks']); // these, lamps and parked cars are only drawn nearby. LINES too, and they are not worth mirroring
 // Builds one section of the map a little at a time: every `yield` is a chance to go and draw a frame.
 // route: the race course, null in a free ride.
 export function* buildSection(section, { world, land, grounds, roadGrid, walls }, route) {
   seed = 1 + abs(section.i * 7919 + section.j * 104729) % 2147483646;
-  const group = new THREE.Group(), detail = new THREE.Group(), trees = new THREE.Group(), lightTrees = new THREE.Group(), segments = [], path = new Path2D();
+  const group = new THREE.Group(), detail = new THREE.Group(), trees = new THREE.Group(), lightTrees = new THREE.Group(), lines = new THREE.Group(), segments = [], path = new Path2D();
   const x0 = section.i * SECTION, z0 = section.j * SECTION, covered = section.buildings.reduce((sum, { pts }) => sum + abs(THREE.ShapeUtils.area(pts.map(([x, y]) => ({ x, y })))), 0) / SECTION ** 2;
   const urban = min(1, covered / 0.25); // dense towns are paved between buildings, suburbs and open country are grass
   const add = (to, meshes) => { for (const m of meshes) { m.matrixAutoUpdate = false; m.updateMatrix(); to.add(m); } };
-  const put = (soup, name, order) => { if (!soup.idx.length) return; const m = soup.mesh(mats[name], order); if (order === undefined) m.castShadow = true; add(SMALL.has(name) ? detail : group, [m]); };
+  const put = (soup, name, order) => { if (!soup.idx.length) return; const m = soup.mesh(mats[name], order); if (order === undefined) m.castShadow = true; add(LINES.has(name) ? lines : SMALL.has(name) ? detail : group, [m]); };
   // Streets here and just outside, for keeping things off them. Walls here only; both also go into the shared grids that the cars use.
   const near = new S.SegmentGrid(), local = new S.SegmentGrid();
   const wall = (a, b, data) => { local.add(a, b, data); segments.push([walls, walls.add(a, b, data)]); };
@@ -484,7 +501,8 @@ export function* buildSection(section, { world, land, grounds, roadGrid, walls }
   ground.grassy = (x, z) => (urban <= 0.8 || within(lawns, x, z)) && !within(lakes, x, z);
   grounds.set(section.key, ground);
   trees.visible = false; // the game shows one of the two, depending on the distance
-  group.add(detail, trees, lightTrees); world.add(group);
+  detail.add(lines); group.add(detail, trees, lightTrees); for (const g of [group, detail, lines, trees, lightTrees]) g.matrixAutoUpdate = false; // nothing in here ever moves
+  world.add(group);
   yield;
 
   const green = new Flat(height), water = new Flat(height);
@@ -522,7 +540,7 @@ export function* buildSection(section, { world, land, grounds, roadGrid, walls }
     }
     yield;
   }
-  put(pave, 'pave', -7); put(kerb, 'kerb', -6); put(gutter, 'gutter', -5.9); put(road, 'road', -5.8); yield;
+  put(pave, 'pave', -7); put(kerb.tint(0xa9a59c).join(gutter.tint(0x24242a)), 'kerb', -6); put(road, 'road', -5.8); yield;
   put(edge, 'edge', -5.7); put(inner, 'inner', -5.6); put(paint, 'paint', -5.5); put(tracks, 'tracks', -5.4); yield;
 
   if (route) yield* addCourse(section, route, put, m => add(group, [m]), near, height);
@@ -535,7 +553,7 @@ export function* buildSection(section, { world, land, grounds, roadGrid, walls }
   yield* addNameSigns(section, put, m => add(detail, [m]), near, walls, wall, height, course);
   yield* addGuardRails(section, put, near, wall, urban, height);
   const loose = findLoose(streets, near, local, course, urban);
-  return { key: section.key, loose, group, detail, trees, lightTrees, segments, path, x: x0 + SECTION / 2, z: z0 + SECTION / 2 };
+  return { key: section.key, loose, group, detail, lines, trees, lightTrees, segments, path, x: x0 + SECTION / 2, z: z0 + SECTION / 2 };
 }
 // What a race adds to the streets: the racing line, the finish, and barriers across the side streets.
 function* addCourse({ i, j }, route, put, add, near, height) {
@@ -655,7 +673,7 @@ const FACADES = [['plaster', '#e9dcc4 #dcc6a4 #d3ad86 #ece7dc #c9c4ba #d19d7c #e
 const between = (p, q, t) => [S.lerp(p[0], q[0], t), S.lerp(p[1], q[1], t)]; // a point part of the way from p to q
 function* addBuildings({ buildings }, put, near, wall, height) {
   const sides = Object.fromEntries(FACADES.map(f => [f.name, new Soup()]));
-  const tiled = new Soup(), slated = new Soup(), flat = new Soup(), trim = new Soup(), doors = new Soup(), slabs = new Soup(), rails = new Soup();
+  const tiled = new Soup(), slated = new Soup(), flat = new Soup(), doors = new Soup(), slabs = new Soup(), rails = new Soup();
   const tileTints = ['#a5533a', '#8f4a37', '#b56a4a'].map(c => new THREE.Color(c)), stone = new THREE.Color('#b8b2a6'), dark = new THREE.Color('#77736c');
   for (const flatOne of buildings) {
     yield;
@@ -663,7 +681,7 @@ function* addBuildings({ buildings }, put, near, wall, height) {
     const levels = fine([...flatOne.pts, flatOne.pts[0]]).map(p => height(...p)), low = min(...levels) - 0.2, b = { ...flatOne, h: flatOne.h + max(...levels) - low };
     const top = ([x, z]) => height(x, z) - low + 5.5; // a passage is this high, measured from the street in it
     const open = (x, z, margin) => b.passage?.some(s => S.distToSegment(x, z, s) < s.w / 2 + margin);
-    for (const soup of [...Object.values(sides), tiled, slated, flat, trim, slabs, rails, doors]) soup.lift = low;
+    for (const soup of [...Object.values(sides), tiled, slated, flat, slabs, rails, doors]) soup.lift = low;
     const n = b.pts.length, pick = k => floor(abs(sin(b.seed * 913 + k) * 4375.5) % 1 * 1000);
     const f = FACADES[b.h > 20 ? [0, 2, 2][pick(1) % 3] : [0, 0, 0, 1, 1][pick(1) % 5]], tint = f.tints[pick(2) % f.tints.length], side = sides[f.name];
     const floors = max(1, Math.round(b.h / 3.2)), fh = b.h / floors, balconies = b.h > 8 && pick(3) % 5 < 2;
@@ -720,17 +738,17 @@ function* addBuildings({ buildings }, put, near, wall, height) {
           flat.quad(...[[c, from, 0], [c, from, top(c)], [d, to, top(d)], [d, to, 0]].map(([r, u, y]) => flat.vert(r[0], y, r[1], u, y, stone)));
         }
       }
-    } else trim.band(b.pts, 0.05, 0, 0.45, dark);
+    } else flat.band(b.pts, 0.05, 0, 0.45, dark);
     if (n === 4 && b.h < 14) {
       const clay = pick(5) % 3; // two roofs in three are clay tiles
       hipRoof(clay ? tiled : slated, { pts: grow(b.pts, 0.45), h: b.h - 0.05 }, clay ? tileTints[pick(6) % 3] : undefined);
-      trim.band(b.pts, 0.43, b.h - 0.2, b.h - 0.04, stone);
+      flat.band(b.pts, 0.43, b.h - 0.2, b.h - 0.04, stone);
     } else {
-      flat.polygon(b.pts, b.h, stone); addRoofThings(trim, b, pick);
-      trim.band(b.pts, 0.28, b.h - 0.3, b.h + 0.12, f.name === 'plaster' ? tint : stone);
+      flat.polygon(b.pts, b.h, stone); addRoofThings(flat, b, pick);
+      flat.band(b.pts, 0.28, b.h - 0.3, b.h + 0.12, f.name === 'plaster' ? tint : stone);
     }
   }
-  for (const [name, soup] of Object.entries({ ...sides, tiled, slated, flat, trim, slabs, doors, rails })) { put(soup, name); yield; }
+  for (const [name, soup] of Object.entries({ ...sides, tiled, slated, flat, slabs, doors, rails })) { put(soup, name); yield; }
 }
 
 const SHOPS = ['#a3231d', '#1f4f8a', '#1d6b45', '#c2801a', '#5b2a6b'].map(c => new THREE.Color(c)), CREAM = new THREE.Color('#e8e2d2'), TANK = new THREE.Color('#1b1c1e'), GREY = new THREE.Color('#a6aaac');
@@ -773,10 +791,11 @@ function hipRoof(roof, b, col) {
 }
 
 /* ---------- repeated objects ---------- */
-// Copies `parts` to every spot, grouped into 90 m squares so that squares out of view cost nothing. Far things need neither squares nor shadows.
+const SQUARE = SECTION / 2;
+// Copies `parts` to every spot, grouped into 125 m squares so that squares out of view cost nothing. Far things need neither squares nor shadows.
 function scatter(group, parts, spots, far = false) {
   const squares = new Map(), m = new THREE.Matrix4(), q = new THREE.Quaternion(), lean = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
-  for (const s of spots) { const k = far ? '' : floor(s.x / 90) + ',' + floor(s.z / 90); squares.set(k, [...squares.get(k) ?? [], s]); }
+  for (const s of spots) { const k = far ? '' : floor(s.x / SQUARE) + ',' + floor(s.z / SQUARE); squares.set(k, [...squares.get(k) ?? [], s]); }
   for (const some of squares.values()) for (const part of parts) {
     const mesh = new THREE.InstancedMesh(part.geometry, part.material, some.length);
     some.forEach((s, i) => {
@@ -785,7 +804,7 @@ function scatter(group, parts, spots, far = false) {
       mesh.setMatrixAt(i, m.multiply(part.matrix));
       if (part.tinted) mesh.setColorAt(i, s.color);
     });
-    mesh.castShadow = mesh.receiveShadow = !far;
+    mesh.receiveShadow = !far; mesh.castShadow = !far && !part.shaded;
     group.add(mesh);
   }
 }

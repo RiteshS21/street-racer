@@ -44,6 +44,7 @@ await Promise.all([
     // The full picture with every camera effect: not black, no complaint from the graphics card, grass on the ground.
     const full = await page.evaluate(() => { const gl = game.renderer.getContext(); while (gl.getError()); game.setQuality(1); for (let i = 0; i < 3; i++) game.draw(); return { black: game.isBlack(), error: gl.getError(), programs: game.renderer.info.programs.filter(p => p.diagnostics).map(p => p.name), grass: game.town.grass.mesh.geometry.instanceCount }; });
     assert.deepEqual({ ...full, grass: full.grass > 50 }, { black: false, error: 0, programs: [], grass: true });
+    const calls = await page.evaluate(() => game.renderer.info.render.calls); assert(calls < 1100, `${calls} drawing calls for one picture`); // about 900 with the reflection of the sea, 1700 before parts were merged
     // Nothing stands on the course. Over the line the result comes up, and the player stops.
     assert.equal(await page.evaluate(() => { const { route, walls } = game.town, bad = new Set(); for (const c of walls.cells.values()) for (const s of c) if (s.ax === s.bx && s.az === s.bz && route.pts.some((p, i) => Math.hypot(p[0] - s.ax, p[1] - s.az) < route.half[i])) bad.add(s); return bad.size; }), 0, 'posts on the course');
     await page.evaluate(() => { game.setQuality(9); const { race, town: { route } } = game, i = Math.floor(route.line / 2) - 3; Object.assign(race.me, { x: route.pts[i][0], z: route.pts[i][1], yaw: route.yaw[i], vx: 15, vy: 0, r: 0 }); race.s = i * 2;
