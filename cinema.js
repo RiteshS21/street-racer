@@ -4,25 +4,26 @@ import * as THREE from 'three';
 import { clock, noise3, screen, WAVE_SLOPE } from './nature.js';
 import { look } from './conditions.js';
 
-const SPACE = `uniform sampler2D tDepth; uniform mat4 unproject, project;
-  vec3 place(vec2 uv) { vec4 p = unproject * vec4(vec3(uv, textureLod(tDepth, uv, 0.0).r) * 2.0 - 1.0, 1.0); return p.xyz / p.w; }
+const SPACE = `uniform sampler2D tDepth; uniform mat4 project;
+  vec3 place(vec2 uv) { float z = project[3][2] / (textureLod(tDepth, uv, 0.0).r * 2.0 - 1.0 + project[2][2]); return vec3((uv * 2.0 - 1.0) * z / vec2(project[0][0], project[1][1]), -z); }
   float dither(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }`;
 
 // The vehicles nearby: `box` is where each one is (x, y, z, yaw) with half its size, `beam` where its lamps are (height, how far in front, how bright).
 const NEAR = 4, INSIDE = `uniform vec4 box[${NEAR}]; uniform vec3 half_[${NEAR}];
   bool inside(vec3 w) {
-    for (int i = 0; i < ${NEAR}; i++) { vec3 d = w - box[i].xyz; float s = sin(box[i].w), c = cos(box[i].w); if (d.y > 0.0 && d.y < half_[i].y && abs(c * d.x - s * d.z) < half_[i].x && abs(s * d.x + c * d.z) < half_[i].z) return true; }
+    for (int i = 0; i < ${NEAR}; i++) { vec3 d = w - box[i].xyz, h = half_[i]; if (d.y < 0.0 || d.y > h.y || dot(d.xz, d.xz) > dot(h.xz, h.xz)) continue; float s = sin(box[i].w), c = cos(box[i].w); if (abs(c * d.x - s * d.z) < h.x && abs(s * d.x + c * d.z) < h.z) return true; }
     return false; }`;
 
+const CELLS = [16, 64];
 export function makeCinema(renderer, sunDir, sea) {
   if (!renderer.extensions.has('EXT_color_buffer_float') && !renderer.extensions.has('EXT_color_buffer_half_float')) return null;
   const half = { type: THREE.HalfFloatType, depthBuffer: false };
   const picture = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4, depthTexture: new THREE.DepthTexture(1, 1) });
-  const bright = new THREE.WebGLRenderTarget(1, 1, { ...half, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter }), air = new THREE.WebGLRenderTarget(1, 1, half);
+  const bright = new THREE.WebGLRenderTarget(1, 1, { ...half, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter }), air = new THREE.WebGLRenderTarget(1, 1, half), glare = new THREE.WebGLRenderTarget(1, 1, half), cells = new THREE.WebGLRenderTarget(...CELLS, half);
   const smooth = new THREE.WebGLRenderTarget(1, 1, half), corners = new THREE.WebGLRenderTarget(1, 1, half), mirror = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType });
-  const shared = { tScene: { value: picture.texture }, tDepth: { value: picture.depthTexture }, unproject: { value: new THREE.Matrix4() }, project: { value: new THREE.Matrix4() }, world: { value: new THREE.Matrix4() }, view: { value: new THREE.Matrix4() },
-    tBright: { value: bright.texture }, tAir: { value: air.texture }, tSea: { value: sea }, sun: { value: sunDir }, sunAt: { value: new THREE.Vector3() }, lumps: { value: noise3() }, time: clock, size: { value: new THREE.Vector2() },
-    day: look.day, sunny: look.sunny, box: { value: Array.from({ length: NEAR }, () => new THREE.Vector4()) }, half_: { value: Array.from({ length: NEAR }, () => new THREE.Vector3()) }, beam: { value: Array.from({ length: NEAR }, () => new THREE.Vector3()) },
+  const shared = { tScene: { value: picture.texture }, tDepth: { value: picture.depthTexture }, project: { value: new THREE.Matrix4() }, world: { value: new THREE.Matrix4() }, view: { value: new THREE.Matrix4() },
+    tBright: { value: bright.texture }, tAir: { value: air.texture }, tGlare: { value: glare.texture }, tSea: { value: sea }, sun: { value: sunDir }, sunAt: { value: new THREE.Vector3() }, lumps: { value: noise3() }, time: clock, size: { value: new THREE.Vector2() },
+    day: look.day, sunny: look.sunny, wet: look.wet, snow: look.snow, box: { value: Array.from({ length: NEAR }, () => new THREE.Vector4()) }, half_: { value: Array.from({ length: NEAR }, () => new THREE.Vector3()) }, beam: { value: Array.from({ length: NEAR }, () => new THREE.Vector3()) },
     before: { value: new THREE.Matrix4() }, much: { value: 0 }, tBlurred: { value: picture.texture }, tCorners: { value: corners.texture }, shade: { value: 0 }, tMirror: { value: mirror.texture }, mirrorAt: { value: new THREE.Matrix4() }, level: { value: 0 }, mirrors: { value: 0 } };
   // One broken pixel here would spread over the whole picture, so everything is limited first.
   const pickBright = screen(shared, `varying vec2 vUv; uniform sampler2D tScene; uniform vec2 size;
@@ -34,9 +35,9 @@ export function makeCinema(renderer, sunDir, sea) {
     void main() {
       vec4 own = textureLod(tScene, vUv, 0.0), w = world * vec4(place(vUv), 1.0), b = before * w; gl_FragColor = own;
       if (b.w <= 0.0 || inside(w.xyz)) return;
-      vec2 way = (vUv - (b.xy / b.w * 0.5 + 0.5)) * much; float l = length(way); way *= min(1.0, 0.035 / max(l, 1e-5));
+      vec2 way = (vUv - (b.xy / b.w * 0.5 + 0.5)) * much; float l = length(way), far = min(l, 0.035); if (far * size.x < 0.7) return; way *= far / l; float steps = clamp(ceil(far * size.x * 0.5), 2.0, 8.0); // a step every two pixels
       vec3 sum = min(max(own.rgb, 0.0), 60.0); float n = 1.0, from = dither(gl_FragCoord.xy) - 0.5;
-      for (int i = 0; i < 8; i++) { vec2 at = vUv + way * ((float(i) + 0.5 + from) / 8.0 - 0.5); if (inside((world * vec4(place(at), 1.0)).xyz)) continue; sum += min(max(textureLod(tScene, at, 0.0).rgb, 0.0), 60.0); n += 1.0; }
+      for (float i = 0.5; i < steps; i++) { vec2 at = vUv + way * ((i + from) / steps - 0.5); if (inside((world * vec4(place(at), 1.0)).xyz)) continue; sum += min(max(textureLod(tScene, at, 0.0).rgb, 0.0), 60.0); n += 1.0; }
       gl_FragColor.rgb = sum / n;
     }`);
   // Ambient occlusion: how much of the open sky the things around a point hide from it.
@@ -64,7 +65,7 @@ export function makeCinema(renderer, sunDir, sea) {
       }
       float c = dot(dir, sun); vec3 glow = mist * (day * vec3(0.62, 0.68, 0.76) + sunny * vec3(1.5, 1.15, 0.75) * 0.5 * pow(max(c, 0.0), 6.0));
       // Rays: walk towards the sun over the picture and count how much open bright sky lies on the way.
-      if (sunAt.z > 0.0) {
+      if (sunAt.z > 0.0 && c > 0.55) {
         vec2 to = (sunAt.xy - vUv) / 26.0; to *= min(1.0, 0.03 / max(length(to), 1e-4)); vec2 at = vUv + to * noisy; float sum = 0.0, w = 1.0;
         for (int i = 0; i < 26; i++, at += to) {
           bool outside = at.x < 0.0 || at.x > 1.0 || at.y > 1.0; // above the picture there is sky
@@ -84,8 +85,23 @@ export function makeCinema(renderer, sunDir, sea) {
       }
       gl_FragColor = clamp(vec4(glow, light), 0.0, 10.0);
     }`);
+  // Glow and the blue lines are soft, so a small picture of them is enough.
+  const makeGlare = screen(shared, `varying vec2 vUv; uniform sampler2D tBright;
+    void main() {
+      vec3 bloom = vec3(0.0), line = vec3(0.0);
+      for (int i = 1; i <= 5; i++) bloom += textureLod(tBright, vUv, float(i)).rgb;
+      for (int i = 1; i <= 14; i++) { float o = float(i * i) * 0.0021, w = exp(-float(i) * 0.22), m = 1.0 + float(i) * 0.22; line += w * (textureLod(tBright, vUv + vec2(o, 0.0), m).rgb + textureLod(tBright, vUv - vec2(o, 0.0), m).rgb); }
+      gl_FragColor = vec4(bloom * 0.035 + dot(line, vec3(0.3, 0.5, 0.2)) * vec3(0.25, 0.55, 1.0) * 0.028, 1.0);
+    }`);
+  // Is water in sight that the mirrored scene would show in? The picture is split into low, wide cells; a cell that is mostly water counts, a speck behind trees does not.
+  const seek = screen(shared, `varying vec2 vUv; ${SPACE} uniform sampler2D tScene; uniform mat4 world; uniform float level, wet, snow;
+    void main() {
+      float n = 0.0, least = wet + snow > 0.0 ? 0.03 : 0.6; // on a dry day only open water, not the puddles
+      for (int i = 0; i < 16; i++) { vec2 at = vUv + (vec2(i % 4, i / 4) - 1.5) / vec2(${CELLS[0] * 4}, ${CELLS[1] * 4}); if (1.0 - textureLod(tScene, at, 0.0).a > least && textureLod(tDepth, at, 0.0).r < 0.99999 && abs((world * vec4(place(at), 1.0)).y - level) < 1.2) n++; }
+      if (n < 12.0) discard; gl_FragColor = vec4(1.0);
+    }`);
   const lens = screen(shared, `varying vec2 vUv; ${SPACE} ${WAVE_SLOPE}
-    uniform sampler2D tBlurred, tBright, tAir, tSea, tCorners, tMirror; uniform mat4 world, view, mirrorAt; uniform vec2 size; uniform vec3 sunAt; uniform float shade, level, mirrors;
+    uniform sampler2D tBlurred, tGlare, tAir, tSea, tCorners, tMirror; uniform mat4 world, view, mirrorAt; uniform vec2 size; uniform vec3 sunAt; uniform float shade, level, mirrors;
     vec3 scene(vec2 uv) { return min(max(textureLod(tBlurred, uv, 0.0).rgb, 0.0), 60.0); }
     vec3 mirrored(vec2 uv, vec3 own, float amount) {
       vec3 p = place(uv), up = mat3(view) * vec3(0.0, 1.0, 0.0), n = cross(place(uv + vec2(2.0, 0.0) / size) - p, place(uv + vec2(0.0, 2.0) / size) - p);
@@ -97,17 +113,19 @@ export function makeCinema(renderer, sunDir, sea) {
       // The scene mirrored at the water also shows what is outside this picture.
       vec3 w = (world * vec4(p, 1.0)).xyz; float fits = mirrors * smoothstep(1.2, 0.4, abs(w.y - level));
       if (fits > 0.0) { vec4 m = mirrorAt * vec4(w, 1.0); vec2 bend = (mat3(world) * (n - up)).xz; own = mix(own, min(textureLod(tMirror, clamp(m.xy / m.w + bend * 0.12, 0.002, 0.998), 0.0).rgb, 60.0), fits * shine * smoothstep(0.0, 0.5, amount)); }
-      float t = 0.25 * (1.0 + 0.3 * dither(gl_FragCoord.xy)), last = 0.0; vec2 at = uv; bool hit = false;
+      float t = 0.25 * (1.0 + 0.3 * dither(gl_FragCoord.xy)), last = 0.0; vec2 at = uv; bool hit = false, hidden = false;
       for (int i = 0; i < 32; i++) {
         vec3 q = p + ray * t; vec4 c = project * vec4(q, 1.0); at = c.xy / c.w * 0.5 + 0.5; if (c.w <= 0.0 || at != clamp(at, 0.0, 1.0)) break;
         float deep = place(at).z - q.z; if (deep > 0.02 && deep < 0.4 + t * 0.35) { hit = true; break; }
-        last = t; t *= 1.21;
+        hidden = deep > 0.02; last = t; t *= 1.21;
       }
-      if (!hit) return own;
+      // A still puddle was drawn with the blue sky in it. Where something stands in front of the sky, that blue has to go.
+      float still = (1.0 - fits) * (1.0 - open) * smoothstep(0.2, 0.5, amount); vec3 dull = vec3(min(own.r, min(own.g, own.b)));
+      if (!hit) return hidden ? mix(own, dull, still) : own;
       for (int i = 0; i < 5; i++) { float m = (last + t) * 0.5; vec3 q = p + ray * m; vec4 c = project * vec4(q, 1.0); at = c.xy / c.w * 0.5 + 0.5; if (place(at).z > q.z + 0.02) t = m; else last = m; }
-      float sure = 1.0 - smoothstep(0.1 + 0.03 * t, 0.4 + 0.12 * t, abs(place(at).z - (p + ray * t).z)); // a ray that slipped behind something mirrors nothing
+      float sure = 1.0 - (1.0 - 0.7 * still) * smoothstep(0.1 + 0.03 * t, 0.4 + 0.12 * t, abs(place(at).z - (p + ray * t).z)); // a ray that slipped behind something mirrors nothing, in a still puddle a little less (or leaves would be specks)
       vec2 rim = smoothstep(0.0, 0.08, at) * smoothstep(1.0, 0.92, at);
-      return mix(own, scene(at), shine * rim.x * rim.y * sure * smoothstep(0.0, 0.5, amount));
+      own = mix(own, dull, still * rim.x * rim.y); return mix(own, scene(at), shine * rim.x * rim.y * sure * smoothstep(0.0, 0.5, amount));
     }
     void main() {
       // An anamorphic lens bends the picture a little, splits colours at the rim and draws bright spots out into blue lines.
@@ -117,10 +135,7 @@ export function makeCinema(renderer, sunDir, sea) {
       float amount = 1.0 - raw.a; if (amount > 0.03 && textureLod(tDepth, uv, 0.0).r < 0.99999) c = mirrored(uv, c, amount);
       if (shade > 0.0) { vec2 e = 1.5 / size; float open = 0.25 * (texture2D(tCorners, uv + e * vec2(-1.0, -0.4)).r + texture2D(tCorners, uv + e * vec2(1.0, 0.4)).r + texture2D(tCorners, uv + e * vec2(-0.4, 1.0)).r + texture2D(tCorners, uv + e * vec2(0.4, -1.0)).r); c *= mix(1.0, open, shade * smoothstep(3.0, 1.0, max(c.r, c.g))); } // lamps and the sun stay bright
       vec2 px = 4.0 / size; vec4 a = 0.25 * (texture2D(tAir, uv + px * vec2(-1.0, -0.5)) + texture2D(tAir, uv + px * vec2(1.0, 0.5)) + texture2D(tAir, uv + px * vec2(-0.5, 1.0)) + texture2D(tAir, uv + px * vec2(0.5, -1.0))); c = c * a.a + a.rgb;
-      vec3 bloom = vec3(0.0), line = vec3(0.0);
-      for (int i = 1; i <= 5; i++) bloom += textureLod(tBright, uv, float(i)).rgb;
-      for (int i = 1; i <= 14; i++) { float o = float(i * i) * 0.0021, w = exp(-float(i) * 0.22), m = 1.0 + float(i) * 0.22; line += w * (textureLod(tBright, uv + vec2(o, 0.0), m).rgb + textureLod(tBright, uv - vec2(o, 0.0), m).rgb); }
-      c += bloom * 0.035 + dot(line, vec3(0.3, 0.5, 0.2)) * vec3(0.25, 0.55, 1.0) * 0.028;
+      c += texture2D(tGlare, uv).rgb;
       c *= 1.0 - 0.2 * far * far;
       // The look of film: a little more contrast and colour, warm light and cool shadows.
       float l = max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 1e-4); c = max(mix(vec3(l), c, 1.10), 0.0) * pow(max(l, 0.06) / 0.35, 0.10) * mix(vec3(0.95, 0.995, 1.06), vec3(1.06, 1.0, 0.92), smoothstep(0.03, 1.1, l));
@@ -128,7 +143,13 @@ export function makeCinema(renderer, sunDir, sea) {
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
     }`);
-  const size = shared.size.value, now = new THREE.Vector2(), p = new THREE.Vector3(), ahead = new THREE.Vector3(), eye = new THREE.PerspectiveCamera(), flip = new THREE.Matrix4(), plane = new THREE.Plane(), cut = new THREE.Vector4(), q = new THREE.Vector4(), last = new THREE.Vector3();
+  const size = shared.size.value, now = new THREE.Vector2(), p = new THREE.Vector3(), ahead = new THREE.Vector3(), eye = new THREE.PerspectiveCamera(), flip = new THREE.Matrix4(), plane = new THREE.Plane(), cut = new THREE.Vector4(), q = new THREE.Vector4(), last = new THREE.Vector3(), turned = new THREE.Quaternion();
+  // Asks the graphics card now and then, without waiting for it: is water in sight? The answer comes a few frames later.
+  const gl = renderer.getContext(); let query = null, found = true, fade = 1;
+  function lookForWater() {
+    if (gl.isQuery(query)) { if (!gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE)) return; found = !!gl.getQueryParameter(query, gl.QUERY_RESULT); } else { query = gl.createQuery(); found = true; } // a new one after the card was reset
+    gl.beginQuery(gl.ANY_SAMPLES_PASSED, query); seek.draw(renderer, cells); gl.endQuery(gl.ANY_SAMPLES_PASSED);
+  }
   // Draws the scene as seen from below the water's surface, without what is under it (the method of three.js' Reflector).
   function mirrored(scene, camera, level, hidden) {
     eye.position.set(camera.position.x, 2 * level - camera.position.y, camera.position.z); camera.getWorldDirection(ahead); ahead.y *= -1; eye.up.set(0, 1, 0).applyQuaternion(camera.quaternion); eye.up.y *= -1;
@@ -146,21 +167,25 @@ export function makeCinema(renderer, sunDir, sea) {
     near(list) { // [{ x, y, z, yaw, spec, light }], the player first
       for (let i = 0; i < NEAR; i++) { const v = list[i]; if (!v) { shared.box.value[i].set(0, -1e6, 0, 0); shared.beam.value[i].z = 0; continue; } const [, y, z] = v.spec.lamps[0]; shared.box.value[i].set(v.x, v.y - 0.3, v.z, v.yaw); shared.half_.value[i].set(v.spec.wide / 2 + 0.2, v.spec.tall + 0.5, v.spec.long / 2 + 0.2); shared.beam.value[i].set(y + 0.3, z, v.light); }
     },
-    dispose() { picture.depthTexture.dispose(); for (const t of [picture, bright, air, smooth, corners, mirror]) t.dispose(); },
+    dispose() { picture.depthTexture.dispose(); for (const t of [picture, bright, air, glare, cells, smooth, corners, mirror]) t.dispose(); },
     draw(scene, camera) {
       renderer.getDrawingBufferSize(now);
-      if (!now.equals(size)) { size.copy(now); picture.setSize(now.x, now.y); for (const t of [bright, air]) t.setSize(Math.ceil(now.x / 4), Math.ceil(now.y / 4)); }
-      const w = this.rich ? size.x : 1, h = this.rich ? size.y : 1; smooth.setSize(w, h); corners.setSize(Math.ceil(w / 2), Math.ceil(h / 2)); mirror.setSize(Math.ceil(w / 3), Math.ceil(h / 3)); // does nothing while the size stays
+      if (!now.equals(size)) { size.copy(now); picture.setSize(now.x, now.y); for (const t of [bright, air, glare]) t.setSize(Math.ceil(now.x / 4), Math.ceil(now.y / 4)); }
+      const w = this.rich ? size.x : 1, h = this.rich ? size.y : 1; smooth.setSize(this.blur ? w : 1, this.blur ? h : 1); corners.setSize(Math.ceil(w / 2), Math.ceil(h / 2)); mirror.setSize(Math.ceil(w / 3), Math.ceil(h / 3)); // does nothing while the size stays
       renderer.setRenderTarget(picture); renderer.render(scene, camera); renderer.setRenderTarget(null);
-      const water = this.rich && this.water !== null; shared.mirrors.value = water ? 1 : 0; if (water) { shared.level.value = this.water; mirrored(scene, camera, this.water, this.hidden); }
-      shared.unproject.value.copy(camera.projectionMatrixInverse); shared.project.value.copy(camera.projectionMatrix); shared.world.value.copy(camera.matrixWorld); shared.view.value.copy(camera.matrixWorldInverse);
+      shared.project.value.copy(camera.projectionMatrix); shared.world.value.copy(camera.matrixWorld); shared.view.value.copy(camera.matrixWorldInverse);
+      const water = this.rich && this.water !== null;
+      if (this.rich && (water || !query)) { shared.level.value = this.water ?? 0; lookForWater(); } // the first time only to prepare the shader
+      if (water) fade = THREE.MathUtils.clamp(fade + (found ? 0.1 : -0.1), 0, 1); else { found = true; fade = 1; }
+      shared.mirrors.value = water ? fade : 0; if (water && fade) mirrored(scene, camera, this.water, this.hidden);
       p.copy(sunDir).multiplyScalar(1000).add(camera.position).project(camera); const facing = camera.getWorldDirection(ahead).dot(sunDir);
       shared.sunAt.value.set(p.x * 0.5 + 0.5, p.y * 0.5 + 0.5, THREE.MathUtils.smoothstep(facing, 0.3, 0.75) * this.sunshine);
       shared.shade.value = this.rich ? 0.85 : 0; if (this.rich) darken.draw(renderer, corners);
-      const blur = this.rich && this.blur; shared.tBlurred.value = blur ? smooth.texture : picture.texture;
-      if (blur) { shared.much.value = this.dt && last.distanceTo(camera.position) < 8 ? Math.min(1, 0.011 / this.dt) : 0; smear.draw(renderer, smooth); } // as if the shutter were open for 11 ms, at any frame rate
-      last.copy(camera.position); shared.before.value.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-      pickBright.draw(renderer, bright); makeAir.draw(renderer, air); lens.draw(renderer, null);
+      shared.much.value = this.dt && last.distanceTo(camera.position) < 8 ? Math.min(1, 0.011 / this.dt) : 0; // as if the shutter were open for 11 ms, at any frame rate
+      const blur = this.rich && this.blur && (!this.dt || last.distanceTo(camera.position) > 0.002 || turned.angleTo(camera.quaternion) > 0.0002); shared.tBlurred.value = blur ? smooth.texture : picture.texture;
+      if (blur) smear.draw(renderer, smooth);
+      last.copy(camera.position); turned.copy(camera.quaternion); shared.before.value.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+      pickBright.draw(renderer, bright); makeAir.draw(renderer, air); makeGlare.draw(renderer, glare); lens.draw(renderer, null);
     },
   };
 }
