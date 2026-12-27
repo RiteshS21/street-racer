@@ -356,7 +356,7 @@ function tick(DT) {
     if (town.police.caught && !race.caught) { race.caught = true; showResult(); }
     return;
   }
-  S.keepOnCourse(me, route, race.s, input.gas && !input.brake ? 1.5 * DT : 0);
+  S.keepOnCourse(me, route, race.s, input.gas && !input.brake ? 1.5 * DT : 0, input.steer);
   ({ s: race.s, off: race.off } = S.advance(route, race.s, me.x, me.z));
   if (race.off) putBack(); // thrown clear of the course by a crash
   if (race.finish === null && race.s >= route.line) { race.finish = race.time; audio?.finish(place() === 1); showResult(); }
