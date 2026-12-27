@@ -24,12 +24,18 @@ export function createLand(lat, lon, load = download) {
   const tiles = new Map(); let flat = false;
   // Where a point of the game's map is on the height picture, in pixels.
   const pixel = (x, z) => { const [la, lo] = S.unproject(x, z, lat, lon); return [(lo + 180) / 360 * WORLD - 0.5, (1 - Math.asinh(Math.tan(la * PI / 180)) / PI) / 2 * WORLD - 0.5]; };
+  let patch = null, pi, pj; // the tile that was read last
   const at = (i, j) => { const t = tiles.get(floor(i / PX) + ',' + floor(j / PX)); return t?.heights ? t.heights[(j & 255) * PX + (i & 255)] : 0; };
   // Smooth curve through 16 neighbours: no kinks, and rough spots are averaged away.
   const raw = (x, z) => {
     if (flat) return 0;
     const [u, v] = pixel(x, z), i = floor(u), j = floor(v), w = t => [(1 - t) ** 3 / 6, (3 * t ** 3 - 6 * t * t + 4) / 6, (-3 * t ** 3 + 3 * t * t + 3 * t + 1) / 6, t ** 3 / 6], a = w(u - i), b = w(v - j);
-    let h = 0;
+    let h = 0; const ti = i - 1 >> 8, tj = j - 1 >> 8;
+    if (i + 2 >> 8 === ti && j + 2 >> 8 === tj) { // all 16 on one tile, as nearly always
+      if (!patch || ti !== pi || tj !== pj) { patch = tiles.get(ti + ',' + tj)?.heights; pi = ti; pj = tj; }
+      if (patch) for (let n = 0, k = (j - 1 & 255) * PX + (i - 1 & 255); n < 4; n++, k += PX) h += b[n] * (a[0] * patch[k] + a[1] * patch[k + 1] + a[2] * patch[k + 2] + a[3] * patch[k + 3]);
+      return h * RISE;
+    }
     for (let n = 0; n < 4; n++) for (let m = 0; m < 4; m++) h += a[m] * b[n] * at(i + m - 1, j + n - 1);
     return h * RISE;
   };
@@ -96,7 +102,7 @@ export function* shapeGround(land, streets, x0, z0, size) {
         if (seen.has(s)) continue; seen.add(s);
         // The ground beside a street takes the height of the middle of the street, so the street does not lean over.
         const dx = s.bx - s.ax, dz = s.bz - s.az, t = S.clamp(((x - s.ax) * dx + (z - s.az) * dz) / (dx * dx + dz * dz || 1), 0, 1), px = s.ax + dx * t, pz = s.az + dz * t;
-        const d = hypot(x - px, z - pz), near = smooth(S.clamp((NEAR - d) / 10, 0, 1));
+        const d = Math.sqrt((x - px) ** 2 + (z - pz) ** 2), near = smooth(S.clamp((NEAR - d) / 10, 0, 1));
         if (!near) continue;
         // The street you are on decides, so that a neighbour higher up the slope tilts it little. A tunnel gives way to real streets.
         const edge = max(0, d - (s.w ?? 0) / 2), w = near / ((edge * edge + 0.3) ** 2 * (d * d + 2)) * (s.tunnel ? 0.02 : 1);

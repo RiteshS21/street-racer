@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
-import { loadArt, sea, setLamps, buildWorld, buildSection, dropSection } from './world.js';
+import { loadArt, sea, setLamps, samples, buildWorld, buildSection, dropSection } from './world.js';
 import { loadVehicles, makeView, makeFleet, makePolice } from './models.js';
 import { makeAudio } from './audio.js';
 import { makeEffects } from './effects.js';
@@ -143,7 +143,7 @@ $('view').addEventListener('webglcontextlost', () => {
   lost = setTimeout(() => text('warn', 'The picture could not be restarted. Reload the page to race again.'), 8000);
 });
 $('view').addEventListener('webglcontextrestored', () => {
-  clearTimeout(lost); darkness = null;
+  clearTimeout(lost); darkness = null; warmed = '';
   if (scene.environment) lightFromSky();
   setQuality(level + 1); best = level;
   if (race) { last = performance.now(); renderer.setAnimationLoop(frame); }
@@ -668,6 +668,33 @@ function pickRoute(map, net, suggested, land) {
   return new Promise(ok => { $('begin').onclick = () => { removeEventListener('resize', paint); $('pick').hidden = true; ok(route); }; });
 }
 
+// Everything that does not depend on the place is made while the player is still choosing or the map is on its way: models, shaders, textures.
+const pause = ms => new Promise(r => setTimeout(r, ms));
+let gear = null, warmed; // warmed: which kind of picture the shaders were prepared for
+const kind = () => [!!film(), sun.castShadow, !!scene.environment].join();
+const makeGear = () => gear ??= (async () => {
+  await Promise.all([loadArt(), loadVehicles()]);
+  const made = { fleet: await makeFleet(PHONE ? 20 : 40), effects: makeEffects(PHONE ? 32 : 70), patrol: await Promise.all([0, 1, 2].map(() => makePolice(vehicle('suv')))), grass: makeGrass(PHONE ? 22 : 38), looseView: makeLooseView() };
+  for (const { root } of made.patrol) { root.visible = false; scene.add(root); }
+  scene.add(made.fleet.group, made.effects.group, made.grass.mesh, made.looseView.group); await chooseCars();
+  lightFromSky(); await warmUp();
+  return made;
+})();
+// All shaders go to the graphics card first, which works on many together. Drawing would ask for them one by one and wait for each.
+// It happens in short pieces, so that the start screen stays quick.
+async function warmUp() {
+  const { all, textures, drop } = await samples(), todo = []; scene.add(all); warmed = kind();
+  let since = performance.now(); const each = async (list, work) => { for (const x of list) { work(x); if (performance.now() - since > 10) { await pause(0); since = performance.now(); } } };
+  try {
+    scene.traverse(o => { if (o.isMesh) todo.push(o); });
+    await each(textures, t => renderer.initTexture(t)); // before the shaders: this asks the card questions, and it does not answer while it is compiling
+    await each(todo, o => { renderer.setRenderTarget(film() ? cinema.target : null); renderer.compile(o, camera, scene); renderer.setRenderTarget(null); });
+    for (let i = 0; i < 300 && !renderer.info.programs.every(p => p.isReady()); i++) await pause(20); // a card that was reset meanwhile never answers
+    await each([...renderer.info.programs], p => p.getUniforms());
+    renderer.setSize(32, 18, false); draw(); // tiny, behind the start screen: this only makes the card take everything in
+  } catch (e) { console.warn(e); } finally { drop(); resize(); } // the game runs without this too, only less smoothly at first
+}
+
 async function play(getPlace) {
   const buttons = document.querySelectorAll('#start button');
   buttons.forEach(b => { b.disabled = true; });
@@ -682,7 +709,7 @@ async function play(getPlace) {
     try { osm = await fetchTown(...spot, AbortSignal.timeout(30000)); }
     catch (e) { console.warn(e); backup = true; osm = await fetchMap(S.overpassQuery(...spot)); }
     say('Building your neighbourhood…');
-    await new Promise(r => setTimeout(r, 50)); // let the message paint before the heavy work
+    const made = await makeGear(); await pause(50); // let the message paint before the heavy work
     const map = S.parseMap(osm, here.latitude, here.longitude), net = S.network(map.roads, RADIUS);
     let route = net && S.findRoute(net); const mode = $('modes').querySelector(':checked').value;
     if (!route) throw new Error('There are not enough connected streets here for a race. Try somewhere else, or race in Monaco.');
@@ -694,18 +721,16 @@ async function play(getPlace) {
     if (backup || S.inView(map.buildings, route).length < 100) map.buildings.push(...S.inventBuildings(map, route));
     const routePath = new Path2D();
     route.pts.forEach((p, i) => routePath[i ? 'lineTo' : 'moveTo'](...p));
-    town = { mode, route, routePath, here, ...await buildWorld(land) };
-    town.fleet = await makeFleet(PHONE ? 20 : 40); town.effects = makeEffects(PHONE ? 32 : 70); town.patrol = await Promise.all([0, 1, 2].map(() => makePolice(vehicle('suv')))); town.grass = makeGrass(PHONE ? 22 : 38);
+    town = { mode, route, routePath, here, ...await buildWorld(land), ...made };
     const sections = split(map, -KNOWN, -KNOWN, 2 * KNOWN), racing = mode === 'race'; S.widenRoute(route, sections.flatMap(s => s.roads), sections.flatMap(s => s.buildings));
     town.stream = createStream(sections, {
       ask: askRegion(here.latitude, here.longitude), build: s => buildSection(s, town, racing ? route : null), drop: s => dropSection(s, town),
       ready: s => land.ready((s.i + 0.5) * SECTION, (s.j + 0.5) * SECTION, SECTION / 2 + REACH) });
     town.traffic = createTraffic(town.roadGrid, { left: drivesLeft(here.latitude, here.longitude), count: racing ? 14 : PHONE ? 20 : 40, busy: busyness(here.longitude), bothWays: racing,
       open: s => !racing || [0, 0.5, 1].every(k => S.onCourse(route, S.lerp(s.ax, s.bx, k), S.lerp(s.az, s.bz, k), -2)) }); // a race closes the side streets
-    town.loose = createLoose(town.height, town.walls); town.looseView = makeLooseView();
+    town.loose = createLoose(town.height, town.walls);
     town.police = createPolice(town.walls, () => town.traffic.left, town.roadGrid);
-    for (const { root } of town.patrol) { root.visible = false; scene.add(root); }
-    scene.add(town.world, town.fleet.group, town.effects.group, town.grass.mesh, town.looseView.group);
+    scene.add(town.world);
     await chooseCars();
     say('Matching the picture to your graphics card…');
     await new Promise(r => setTimeout(r, 50));
@@ -715,7 +740,7 @@ async function play(getPlace) {
     race.rivals.forEach((a, i) => placeCar(cars[i + 1], a, 0, 0, 0)); placeCar(cars[0], race.me, 0, 0, 0); moveCamera(0); race.slope = 0; race.me.light = 0; shine(race.me, []);
     chooseQuality();
     for (let i = 0; i < 2 && isBlack(); i++) { saferPicture(); draw(); }
-    renderer.setRenderTarget(film() ? cinema.target : null); town.warmUp(renderer, camera, scene); renderer.setRenderTarget(null);
+    if (warmed !== kind()) await warmUp(); // the picture is simpler than expected, which needs other shaders
     $('start').hidden = true; $('hud').hidden = false;
     loadRapier().then(r => town.loose.start(r)).catch(e => console.warn('Cones, bins and signs stay where they are:', e));
     last = performance.now();
@@ -739,7 +764,7 @@ function record(now) { // average brightness of the drawn picture (0-255) every 
   game.log.push(Math.round(sum / w / 4)); if (game.log.length > 120) game.log.shift();
 }
 // Unpacked while the player is still choosing. If it fails, play() meets the same error and shows it.
-setTimeout(() => Promise.all([loadArt(), loadVehicles()]).catch(console.warn), 100);
+setTimeout(() => makeGear().catch(console.warn), 100);
 $('go').addEventListener('click', () => play(locate));
 $('demo').addEventListener('click', () => play(async () => MONACO));
 $('again').addEventListener('click', async () => { $('again').disabled = true; try { const at = race.caught && race.me; await chooseCars(); startRace(); if (at) { renew(at); camYaw = at.yaw; } } finally { $('again').disabled = false; } });
