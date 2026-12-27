@@ -51,7 +51,7 @@ The build puts everything into one file, `index.html`. Change the source files b
 | `template.html` | Start screen and displays |
 | `vehicles.js`, `models.js`, `pictures.js` | How the vehicles drive and look |
 | `traffic.js` | Traffic and live speeds |
-| `audio.js`, `effects.js` | Sound; tyre marks, smoke, dust, shadows |
+| `audio.js`, `effects.js` | Sound; lamps, tyre marks, smoke, dust, shadows |
 | `sim.js` | Route, physics, collisions |
 | `world.js`, `land.js` | Streets, buildings, trees, hills |
 | `overture.js`, `stream.js`, `worker.js` | Map download and loading while you drive |

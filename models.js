@@ -75,7 +75,7 @@ export async function makeFleet(most) {
     for (const t of all) {
       const parts = types.get(t.spec), [h, sx, sz] = ground(t.x, t.z), n = parts[0].mesh.count; if (n === most) continue;
       q.setFromUnitVectors(up, normal.set(-sx, 1, -sz).normalize()).multiply(r.setFromAxisAngle(up, t.yaw));
-      if (t.spec.lean) q.multiply(r.setFromAxisAngle(front, -Math.atan((t.turn ?? 0) * t.v / 9.81)));
+      if (t.spec.lean) { t.tip = -Math.atan((t.turn ?? 0) * t.v / 9.81); q.multiply(r.setFromAxisAngle(front, t.tip)); }
       base.compose(p.set(t.x, h + 0.02, t.z), q, one);
       const palette = ONLY[t.spec.id] ?? COLORS;
       for (const { mesh, matrix, wheel, tinted } of parts) {

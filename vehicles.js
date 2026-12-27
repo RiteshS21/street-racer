@@ -25,4 +25,19 @@ export const VEHICLES = [
   make('truck', 'Painted lorry', 'Nothing stops it, not even you', 11000, 420, 110, 1.2, [2.6, 2.35], [9.2, 2.5, 3.45], { gears: 8, rpm: [500, 2500], cylinders: 6, quick: 3, road: 7.5 }),
   make('bus', 'Coach', 'Twelve metres of bus', 12500, 480, 125, 1.25, [3.1, 2.87], [12, 2.5, 3.55], { gears: 6, rpm: [500, 2400], cylinders: 6, quick: 3, road: 7.5 }),
 ];
+// Where the head and tail lamps sit on each model: metres to the side (0: a single lamp in the middle), up, and ahead of the centre.
+const LAMPS = {
+  sports: [[0.62, 0.67, 1.96], [0.52, 0.96, -1.82]],
+  hatchback: [[0.52, 0.87, 1.29], [0.67, 0.95, -1.41]],
+  sedan: [[0.57, 0.6, 1.89], [0.555, 0.8, -1.92]],
+  suv: [[0.63, 0.9, 2], [0.6, 1.08, -2.12]],
+  van: [[0.5, 0.94, 1.64], [0.66, 0.94, -1.59]],
+  rickshaw: [[0, 0.7, 1.21], [0.55, 0.62, -1.2]],
+  scooter: [[0, 1, 0.45], [0, 0.48, -0.84]],
+  motorcycle: [[0, 0.93, 0.56], [0, 0.75, -0.89]],
+  minitruck: [[0.6, 0.98, 1.78], [0.58, 0.65, -1.87]],
+  truck: [[0.99, 1.1, 4.18], [1.12, 1, -4.07]],
+  bus: [[0.9, 0.9, 5.73], [1.1, 1.5, -5.76]],
+};
+for (const v of VEHICLES) v.lamps = LAMPS[v.id];
 export const vehicle = id => VEHICLES.find(v => v.id === id) ?? VEHICLES[0];

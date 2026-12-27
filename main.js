@@ -237,7 +237,7 @@ function tick(DT) {
   const done = race.finish !== null && !race.free;
   const input = done ? { gas: 0, brake: me.vx > 0.6 ? 0.7 : 0, steer: 0, handbrake: false }
     : { gas: held.gas ? 1 : 0, brake: held.brake ? 1 : 0, steer: (held.left ? 1 : 0) - (held.right ? 1 : 0), handbrake: !!held.hand };
-  race.gas = input.gas;
+  race.gas = input.gas; race.braking = input.brake > 0 || input.handbrake;
   if (!input.steer && !done && !race.off && !race.free) input.steer = S.followStreet(me, route, race.s);
   S.stepCar(me, input, !!race.street, DT, race.slope, race.side);
   S.collideWalls(me, walls);
@@ -313,11 +313,14 @@ function drawMap() {
   race.rivals.forEach((a, i) => dot(a.x, a.z, 11, '#' + COLORS[i + 1].toString(16).padStart(6, '0')));
   dot(me.x, me.z, 14, '#e0202b');
 }
+let shownRevs = -1;
 const text = (id, v) => { if ($(id).textContent !== v) $(id).textContent = v; };
 function drawHud() {
   const { me, time } = race, v = abs(me.vx);
   text('speed', String(Math.round(v * 3.6)));
-  text('gear', me.vx < -0.5 ? 'R' : v < 0.5 ? 'N' : String(drivetrain(v, me.spec).gear));
+  const { gear, rpm } = drivetrain(v, me.spec), revs = Math.round(rpm / me.spec.rpm[1] * 50) * 2;
+  text('gear', me.vx < -0.5 ? 'R' : v < 0.5 ? 'N' : String(gear));
+  if (revs !== shownRevs) { shownRevs = revs; $('revs').style.setProperty('--revs', revs + '%'); }
   text('pos', race.free ? '' : `${place()}/4`);
   text('time', race.free ? '' : S.clock(max(0, race.finish ?? time)));
   text('left', race.free ? 'Free drive' : `${max(0, Math.round(town.route.length - race.s))} m to go`);
@@ -413,11 +416,12 @@ function frame(now) {
   cars[0].tilt.rotation.x = S.lerp(cars[0].tilt.rotation.x, -me.ax * 0.0025, min(1, dt * 8));
   race.rivals.forEach((a, i) => {
     const view = cars[i + 1], turn = dt ? S.wrap(a.yaw - (view.yaw ?? a.yaw)) / dt : 0; view.yaw = a.yaw; placeCar(view, a, a.v, 0, dt);
-    if (a.spec.lean) view.tilt.rotation.z = S.lerp(view.tilt.rotation.z, -Math.atan(a.v * turn / S.G) * 0.75, min(1, dt * 6));
+    if (a.spec.lean) a.tip = view.tilt.rotation.z = S.lerp(view.tilt.rotation.z, -Math.atan(a.v * turn / S.G) * 0.75, min(1, dt * 6));
   });
   town.fleet.draw(town.traffic.all, ground); followFlow(now);
-  const v = abs(me.vx), launch = race.gas && v > 0.5 && v < 7 && me.spec.power / me.spec.mass > 90 ? 0.8 : 0, loose = race.street ? 0 : min(1, v / 14);
+  const v = abs(me.vx), launch = race.gas && v > 0.5 && v < 7 && me.spec.power / me.spec.mass > 200 ? 0.8 : 0, loose = race.street ? 0 : min(1, v / 14);
   leave(cars[0], me, max(launch, S.clamp((me.slip - 0.1) * 5, 0, 1)), loose > 0.15 ? loose : 0, me.vx);
+  me.tip = cars[0].tilt.rotation.z; me.braking = !!race.braking;
   town.effects.draw(dt, [me, ...race.rivals, ...town.traffic.all], camera, ground);
   streamMap(race.time < 0 ? 12 : 4);
   moveCamera(dt); drawHud(); sound(dt, me, race.gas ?? 0);

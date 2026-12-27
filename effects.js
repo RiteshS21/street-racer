@@ -1,8 +1,8 @@
-// Things the vehicles leave behind: soft shadows underneath, tyre marks, smoke and dust.
+// Things around the vehicles: soft shadows underneath, lamps, tyre marks, smoke and dust.
 import * as THREE from 'three';
 import { nearer } from './world.js';
 
-const { min, max, floor, sin, cos, hypot } = Math;
+const { abs, min, max, floor, sin, cos, hypot } = Math;
 const MARKS = 1200, PUFFS = 90;
 
 // A soft round spot, drawn once and used for everything here.
@@ -55,7 +55,32 @@ export function makeEffects(most) {
     puffs.push({ x: x + Math.random() * 0.3 - 0.15, y: y + 0.15, z: z + Math.random() * 0.3 - 0.15, vx: vx * 0.25 + Math.random() - 0.5, vz: vz * 0.25 + Math.random() - 0.5, age: 0, life: dust ? 1.1 : 1.5, dust, strength: min(1, strength), turn: Math.random() * 6 });
   }
 
-  group.add(shade, rubber, cloud);
+  // The glow of head and tail lamps. Light is added to the picture, so it shows by day only as much as real lamps do.
+  const glow = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: spot(3), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false }), most * 4), tint = new THREE.Color(), away = new THREE.Vector3();
+  glow.setColorAt(0, tint); glow.renderOrder = 3; glow.frustumCulled = false;
+  function shine(dt, vehicles, camera, ground) {
+    let n = 0;
+    for (const v of vehicles) {
+      const speed = v.v ?? v.vx, slower = dt ? ((v.before ?? speed) - speed) / dt : 0; v.before = speed;
+      v.brake = v.braking ?? (slower > 1.2 || abs(speed) < 0.2) ? 0.15 : max(0, (v.brake ?? 0) - dt); // a moment longer, so that it does not flicker
+      if (n + 4 > most * 4 || hypot(v.x - camera.position.x, v.z - camera.position.z) > 260) continue;
+      const [h, sx, sz] = ground(v.x, v.z), fx = sin(v.yaw), fz = cos(v.yaw), tip = v.tip ?? 0;
+      v.spec.lamps.forEach(([x, y, z], back) => {
+        for (const side of x ? [x, -x] : [0]) {
+          const lx = side * cos(tip) - y * sin(tip), ly = side * sin(tip) + y * cos(tip), dx = fz * lx + fx * z, dz = -fx * lx + fz * z;
+          p.set(v.x + dx, h + 0.02 + ly + sx * dx + sz * dz, v.z + dz); away.copy(camera.position).sub(p); const d = away.length();
+          const facing = (away.x * fx + away.z * fz) / d * (back ? -1 : 1); if (facing < 0.05) continue; // seen from the side or from behind
+          const on = back ? (v.brake > 0 ? 1 : 0.12) : 0.35;
+          p.addScaledVector(away, min(0.12, d * 0.1) / d);
+          glow.setMatrixAt(n, m.compose(p, camera.quaternion, s.setScalar((back ? 0.42 : 0.5) * (0.7 + 0.3 * on) * (1 + d / 60)))); // a lamp far away still catches the eye
+          glow.setColorAt(n++, back ? tint.setRGB(5 * on * facing, 0.12 * on * facing, 0.06 * on * facing) : tint.setRGB(3 * on * facing, 2.9 * on * facing, 2.5 * on * facing));
+        }
+      });
+    }
+    glow.count = n; glow.visible = n > 0; glow.instanceMatrix.needsUpdate = glow.instanceColor.needsUpdate = true;
+  }
+
+  group.add(shade, rubber, cloud, glow);
   return {
     group, mark, puff,
     clear() { dark.fill(0); marks.attributes.color.clearUpdateRanges(); marks.attributes.color.needsUpdate = true; puffs.length = 0; },
@@ -66,7 +91,7 @@ export function makeEffects(most) {
         q.setFromUnitVectors(up, normal.set(-sx, 1, -sz).normalize()).multiply(r.setFromAxisAngle(up, v.yaw));
         shade.setMatrixAt(i, m.compose(p.set(v.x, h + 0.02, v.z), q, s.set(v.spec.wide * 1.45, 1, v.spec.long * 1.22)));
       }
-      shade.instanceMatrix.needsUpdate = true;
+      shade.instanceMatrix.needsUpdate = true; shine(dt, vehicles, camera, ground);
       for (let i = puffs.length - 1; i >= 0; i--) { const o = puffs[i]; o.age += dt; if (o.age > o.life) puffs.splice(i, 1); }
       puffs.forEach((o, i) => {
         const k = o.age / o.life, slow = Math.exp(-1.5 * dt); o.vx *= slow; o.vz *= slow; o.x += o.vx * dt; o.z += o.vz * dt; o.y += (o.dust ? 0.5 : 0.9) * dt;

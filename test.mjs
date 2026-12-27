@@ -141,6 +141,7 @@ assert.deepEqual([0, 59.94, 59.97, 119.96, 605].map(S.clock), ['0:00.0', '0:59.9
   console.warn = warn; performance.now = real;
   assert(calls > 10 && live.size === stream.built.size && live.size < 60 && !live.has('0,0'), `${live.size} sections loaded`);
 }
+for (const { id, long, wide, tall, lamps: [f, b] } of VEHICLES) assert([f, b].every(([x, y]) => x <= wide / 2 && y < tall) && f[2] > 0 && f[2] < long / 2 + 0.05 && b[2] < 0 && b[2] > -long / 2 - 0.05, `lamps of ${id}`);
 for (const car of VEHICLES) { // every vehicle gets close to its top speed and no further, stops, turns without spinning or falling over its own wheels, and climbs
   const c = S.newCar(0, 0, 0, car); run(c, { gas: 1 }, 150); assert(c.vx > 0.93 * car.top && c.vx < 1.02 * car.top, `${car.id} reaches ${c.vx * 3.6} km/h`);
   const z = c.z; let t = 0; while (c.vx > 0.5 && t < 20) { S.stepCar(c, { ...idle, brake: 1 }, true, DT); t += DT; } assert(c.z - z < car.top ** 2 / (1.3 * car.grip * S.G), `${car.id} needs ${c.z - z} m to stop`);
