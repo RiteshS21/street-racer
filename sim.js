@@ -90,8 +90,12 @@ export class SegmentGrid {
 
 // The 2 m of pavement on each side counts: it is paved, so it should grip.
 export function roadAt(grid, x, z) {
-  for (const s of grid.near(x, z, 12)) if (distToSegment(x, z, s) < s.w / 2 + 2) return s;
-  return null;
+  let found = null, best = Infinity;
+  for (const s of grid.near(x, z, 12)) {
+    const d = distToSegment(x, z, s), rank = d + (s.tunnel ? 50 : 0); // the street on top, not the tunnel below it
+    if (d < s.w / 2 + 2 && rank < best) { best = rank; found = s; }
+  }
+  return found;
 }
 
 // The streets a race can use: points at most 20 m apart, joined where the streets join. Only the biggest connected network,
@@ -133,11 +137,22 @@ function shortest({ adj }, start) {
   return { dist, prev };
 }
 export const SHORTEST = 250; // metres; a shorter race has no room for four vehicles to get going
-function routeTo({ pos }, { dist, prev }, end) {
+const RUNOUT = 80; // metres behind the finish line, to brake and park
+// route.line is where the finish is. The route goes on behind it; where the street ends there, the line moves back.
+function routeTo({ pos, adj }, { dist, prev }, end) {
   if (!(dist.get(end) >= SHORTEST)) return null;
-  const line = [];
-  for (let id = end; id !== undefined; id = prev.get(id)) line.unshift(pos.get(id));
-  return buildRoute(line);
+  const ids = [];
+  for (let id = end; id !== undefined; id = prev.get(id)) ids.unshift(id);
+  const yaw = (a, b) => atan2(pos.get(b)[0] - pos.get(a)[0], pos.get(b)[1] - pos.get(a)[1]);
+  for (let more = 0; more < RUNOUT;) {
+    const at = ids.at(-1), from = yaw(ids.at(-2), at); let next = null, least = 1.1;
+    for (const [b, d] of adj.get(at)) { const turn = abs(wrap(yaw(at, b) - from)); if (turn < least && !ids.includes(b)) { least = turn; next = [b, d]; } }
+    if (!next) break;
+    ids.push(next[0]); more += next[1];
+  }
+  const route = buildRoute(ids.map(id => pos.get(id)));
+  route.line = min(dist.get(end), route.length - RUNOUT);
+  return route;
 }
 // The shortest way along the streets between two points of the network, or null if that is too short for a race.
 export const routeBetween = (net, start, end) => routeTo(net, shortest(net, start), end);
@@ -452,15 +467,23 @@ export function stepRival(a, route, others, dt, slope = 0) {
     }
     return { lane, free, by };
   };
-  const best = [a.lane, -a.lane].map(room).reduce((x, y) => y.free > x.free ? y : x), now = room(a.lat);
+  const best = (a.stop ? [a.lane] : [a.lane, -a.lane]).map(room).reduce((x, y) => y.free > x.free ? y : x), now = room(a.lat);
   // Shut in for a few seconds: it pushes through, or a jam would end its race.
   a.shut = a.v < 0.5 && now.by ? (a.shut ?? 0) + dt : max(0, min(a.shut ?? 0, 5) - dt);
   if (now.by && !(a.shut > 4)) target = min(target, max(0, now.by.v * 0.95) + sqrt(2 * 5 * max(0, now.free - 1.5)));
+  if (a.stop) target = min(target, sqrt(2 * a.brake * max(0, a.stop - a.s)));
   if (a.s >= route.length - 3) target = 0;
-  a.v = max(0, a.v + clamp(target - a.v, -9 * dt, max(0.5, min(7.5, 0.6 * grip * G, power * 0.8 / mass / max(a.v, 1)) - G * slope) * dt)); // hills slow them down too
+  a.v = max(0, a.v + clamp(target - a.v, -(a.stop ? a.brake * 1.3 : 9) * dt, max(0.5, min(7.5, 0.6 * grip * G, power * 0.8 / mass / max(a.v, 1)) - G * slope) * dt)); // hills slow them down too
   a.lat += clamp(best.lane - a.lat, -2 * dt, 2 * dt) * clamp(a.v / 5, 0.25, 1);
   a.s = min(route.length, a.s + a.v * dt);
   Object.assign(a, (({ x, z, yaw }) => ({ x, z, yaw }))(routeAt(route, a.s, a.lat)));
+}
+
+// Behind the finish the rivals park at the kerb, one behind the other: nth is how many are there already, side is 1 (left) or -1.
+export function parkRival(a, route, nth, side) {
+  a.stop = route.length - 4 - nth * (a.spec.long + 2);
+  a.brake = max(6, a.v ** 2 / 2 / max(5, a.stop - a.s)); // as hard as it takes: braking before the line would cost it the race
+  a.lane = side * max(1, route.half.at(-1) - 2.3 - a.spec.wide / 2);
 }
 
 export function collideRival(c, a) {

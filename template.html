@@ -59,6 +59,7 @@ a{color:inherit}
 #pick{position:fixed;inset:0;overflow:auto;padding:14px;display:flex;flex-direction:column;align-items:center;gap:12px;background:var(--sign);text-align:center}
 #pick h2{margin:0;font-size:clamp(24px,5vw,34px)}#pick p{margin:0;min-height:1.45em}#pick .row{justify-content:center}
 #plan{width:min(94vw,100vh - 210px);min-width:260px;aspect-ratio:1;border-radius:12px;background:#dfe5da;cursor:crosshair;touch-action:manipulation}
+#hud:has(~#result:not([hidden])) :is(#reset,#menu){display:none}
 #result{position:fixed;inset:0;overflow:auto;display:grid;place-items:center;padding:16px;background:#0006}
 #result .sign{width:min(420px,100%)}#result button{margin-bottom:8px}h2{margin:0 0 12px;font-size:40px;line-height:1.05}
 #table{margin:0 0 22px;padding-left:1.4em;white-space:pre-wrap;font-variant-numeric:tabular-nums}.you{color:var(--line);font-weight:700}

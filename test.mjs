@@ -202,12 +202,12 @@ else {
   osm = { elements };
 }
 const map = S.parseMap(osm, lat, lon), net = S.network(map.roads, 900), route = S.findRoute(net);
-assert(route && route.length > 250 && route.length <= 2602);
+assert(route && route.length > 250 && route.line <= 2602 && route.line <= route.length - 80);
 const roads = new S.SegmentGrid(), walls = new S.SegmentGrid();
 for (const r of map.roads) for (let i = 1; i < r.pts.length; i++) roads.add(r.pts[i - 1], r.pts[i], { w: r.w });
 { // a race between two chosen points: it starts and ends there, and nobody gets off the course
-  const [a, b] = [route.pts[0], route.pts.at(-1)].map(p => S.nearestPoint(net, ...p)), chosen = S.routeBetween(net, b, a), away = (p, id) => Math.hypot(p[0] - net.pos.get(id)[0], p[1] - net.pos.get(id)[1]);
-  assert(away(chosen.pts[0], b) < 3 && away(chosen.pts.at(-1), a) < 3 && Math.abs(chosen.length - route.length) < 60 && S.routeBetween(net, a, a) === null);
+  const [a, b] = [route.pts[0], route.pts[route.line / S.STEP | 0]].map(p => S.nearestPoint(net, ...p)), chosen = S.routeBetween(net, b, a), away = (p, id) => Math.hypot(p[0] - net.pos.get(id)[0], p[1] - net.pos.get(id)[1]);
+  assert(away(chosen.pts[0], b) < 3 && Math.abs(chosen.line - route.line) < 100 && (chosen.line < chosen.length - 81 || away(chosen.pts[chosen.line / S.STEP | 0], a) < 90) && S.routeBetween(net, a, a) === null);
   S.widenRoute(chosen, map.roads); assert(chosen.half.every(h => h > 4 && h < 14));
   for (const car of VEHICLES) for (const turn of [-1, 1]) {
     const p = S.routeAt(chosen, 60), c = S.newCar(p.x, p.z, p.yaw + turn * 1.2, car); let at = 60; c.vx = 25;
@@ -228,7 +228,8 @@ for (const b of kept) b.pts.forEach((p, i) => walls.add(p, b.pts[(i + 1) % b.pts
 const c = S.newCar(route.pts[0][0], route.pts[0][1], route.yaw[0], car);
 const rivals = [0.8, 0.84, 0.88].map((k, i) => S.newRival(20 - i * 6, i % 2 ? 1.6 : -1.6, k, car));
 let s = 0, t = 0, onRoad = 0, n = 0, hits = 0; const done = [];
-while (s < route.length - 4 && t < 400) {
+S.widenRoute(route, map.roads);
+while ((s < route.line || rivals.some(a => a.v > 0 || a.time == null)) && t < 400) {
   const v = Math.hypot(c.vx, c.vy), look = S.routeAt(route, s + 5 + v * 0.35);
   const err = S.wrap(Math.atan2(look.x - c.x, look.z - c.z) - c.yaw), want = S.routeAt(route, s + v * 0.15).speed * 0.85;
   const road = !!S.roadAt(roads, c.x, c.z); onRoad += road; n++;
@@ -236,10 +237,11 @@ while (s < route.length - 4 && t < 400) {
   S.stepCar(c, { gas: v < want ? 1 : 0, brake: v > want + 1.5 ? 1 : 0, steer: S.clamp(err * 3, -1, 1), handbrake: false }, road, DT);
   S.collideWalls(c, walls);
   const me = { s, lat: 0, v, spec: car };
-  for (const a of rivals) { S.stepRival(a, route, [...rivals, me], DT); S.collideRival(c, a); if (a.s >= route.length - 4 && a.time == null) done.push(a.time = t); }
+  for (const a of rivals) { S.stepRival(a, route, [...rivals, me], DT); S.collideRival(c, a); if (a.s >= route.line && a.time == null) { S.parkRival(a, route, done.length, 1); done.push(a.time = t); } }
   if (c.hit > 3) hits++;
   s = S.advance(route, s, c.x, c.z).s; t += DT;
   assert(Number.isFinite(c.x + c.z + c.yaw + c.vx));
 }
-assert(s >= route.length - 4, `driver stuck at ${s} of ${route.length}`);
-console.log(`ok  route ${route.length} m, driver ${t.toFixed(1)} s, rivals ${done.map(x => x.toFixed(1))}, on road ${(100 * onRoad / n).toFixed(0)}%, hard hits ${hits}, buildings ${kept.length} (${invented.length} invented)`);
+for (const [i, a] of rivals.entries()) for (const b of rivals.slice(i + 1)) assert(Math.abs(a.s - b.s) > a.spec.long && a.s > route.line && b.lat > 0.9, `rivals of ${rivals.map(a => [a.s, a.stop, a.v, a.lat])} parked at ${a.s} and ${b.s}`);
+assert(s >= route.line, `driver stuck at ${s} of ${route.length}`);
+console.log(`ok  route ${Math.round(route.line)} m, driver ${t.toFixed(1)} s, rivals ${done.map(x => x.toFixed(1))}, on road ${(100 * onRoad / n).toFixed(0)}%, hard hits ${hits}, buildings ${kept.length} (${invented.length} invented)`);

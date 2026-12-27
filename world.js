@@ -289,7 +289,7 @@ function prepare() {
   mats = {
     base: patchy(std({ ...grassLook, color: 0xb9c296 }), 1.6),
     far: hazy(patchy(std({ ...grassLook, color: 0x98a088 }), 1.6)),
-    town: patchy(std({ ...paved, color: 0xd8d0c4, normalScale: new THREE.Vector2(0.4, 0.4) }), 2),
+    town: patchy(std({ ...slabs, color: new THREE.Color(1.9, 1.75, 1.5) }), 2), // paving between the houses; asphalt looked like dark slabs on the hills
     green: patchy(layer({ ...grassLook, color: 0xb4c48a }), 1.6), water: wavy(layer({ color: 0x12303c, roughness: 0.08 })),
     pave: patchy(layer({ ...slabs, color: 0xf2ebdf }), 1), kerb: layer({ color: 0xa9a59c, roughness: 0.9 }), gutter: layer({ color: 0x24242a }),
     road: puddled(tar()), edge: layer(white), inner: puddled(tar()), paint: layer(white), tracks: decal({ color: 0x0c0c0e, opacity: 0.16, roughness: 0.7 }),
@@ -446,7 +446,7 @@ export function* buildSection(section, { world, land, grounds, roadGrid, walls }
 
   const kerb = new Flat(height), pave = new Flat(height), gutter = new Flat(height), road = new Flat(height), edge = new Flat(height), inner = new Flat(height), paint = new Flat(height), tracks = new Flat(height);
   for (const r of section.roads) {
-    r.pts.forEach((p, i) => { path[i ? 'lineTo' : 'moveTo'](...p); if (i) segments.push([roadGrid, roadGrid.add(r.pts[i - 1], p, { w: r.w, name: r.name, type: r.type, oneway: r.oneway })]); });
+    r.pts.forEach((p, i) => { path[i ? 'lineTo' : 'moveTo'](...p); if (i) segments.push([roadGrid, roadGrid.add(r.pts[i - 1], p, { w: r.w, name: r.name, type: r.type, oneway: r.oneway, tunnel: r.tunnel })]); });
     const strip = (soup, w) => { soup.ribbon(r.pts, w); soup.disc(...r.pts[0], w / 2); soup.disc(...r.pts.at(-1), w / 2); };
     const big = /motorway|trunk/.test(r.type);
     if (r.town && !big) { strip(pave, r.w + 4); yield; strip(kerb, r.w + 0.36); yield; } // no pavement in open country
@@ -477,12 +477,14 @@ export function* buildSection(section, { world, land, grounds, roadGrid, walls }
   put(pave, 'pave', -7); put(kerb, 'kerb', -6); put(gutter, 'gutter', -5.9); put(road, 'road', -5.8); yield;
   put(edge, 'edge', -5.7); put(inner, 'inner', -5.6); put(paint, 'paint', -5.5); put(tracks, 'tracks', -5.4); yield;
 
-  yield* addNameSigns(section, put, m => add(detail, [m]), near, wall, height);
   if (route) yield* addCourse(section, route, put, m => add(group, [m]), near, height);
-  const here = route?.pts.filter(([x, z]) => x > x0 - 10 && x < x0 + SECTION + 10 && z > z0 - 10 && z < z0 + SECTION + 10) ?? [];
+  // The part of the race course in this section. Nothing may stand on it.
+  const here = { pts: [], half: [] }, course = (x, z, margin) => S.onCourse(here, x, z, margin);
+  route?.pts.forEach(([x, z], k) => { if (x > x0 - 20 && x < x0 + SECTION + 20 && z > z0 - 20 && z < z0 + SECTION + 20) { here.pts.push([x, z]); here.half.push(route.half[k]); } });
   yield* addBuildings(section, put, near, wall, height);
-  yield* addTrees({ ...section, roads: streets }, m => add(trees, m), m => add(lightTrees, m), m => add(detail, m), near, local, wall, urban, height);
-  yield* addStreetFurniture({ ...section, roads: streets }, m => add(detail, m), put, here, near, local, wall, urban, height);
+  yield* addTrees({ ...section, roads: streets }, m => add(trees, m), m => add(lightTrees, m), m => add(detail, m), near, local, wall, urban, height, course);
+  yield* addStreetFurniture({ ...section, roads: streets }, m => add(detail, m), put, course, near, local, wall, urban, height);
+  yield* addNameSigns(section, put, m => add(detail, [m]), near, local, wall, height, course);
   yield* addGuardRails(section, put, near, wall, urban, height);
   return { key: section.key, group, detail, trees, lightTrees, segments, path, x: x0 + SECTION / 2, z: z0 + SECTION / 2 };
 }
@@ -498,36 +500,45 @@ function* addCourse({ i, j }, route, put, add, near, height) {
     }
   }
   put(line, 'line', -5.2);
-  const end = S.routeAt(route, route.length - 4);
+  const end = S.routeAt(route, route.line);
   if (inHere([end.x, end.z])) add(finishArch(end, height(end.x, end.z)));
 
   yield;
-  const boards = new Soup(), post = ([x, z], y, u, v) => { boards.lift = height(x, z); return boards.vert(x, y, z, u, v); };
-  const board = (a, b, u) => { const long = hypot(b[0] - a[0], b[1] - a[1]) / 2; boards.quad(post(a, 0.25, u, 0), post(b, 0.25, u + long, 0), post(b, 1, u + long, 1), post(a, 1, u, 1)); };
+  const boards = new Soup(), rail = new Soup(), post = (soup, [x, z], y, u, v) => { soup.lift = height(x, z); return soup.vert(x, y, z, u, v); };
+  const plank = (soup, a, b, u, low, high) => { const long = hypot(b[0] - a[0], b[1] - a[1]) / 2; soup.quad(post(soup, a, low, u, 0), post(soup, b, low, u + long, 0), post(soup, b, high, u + long, 1), post(soup, a, high, u, 1)); };
+  const board = (a, b, u) => plank(boards, a, b, u, 0.25, 1);
   const edge = (k, side) => { const [x, z] = route.pts[k], o = (route.half[k] + 0.1) * side; return [x + cos(route.yaw[k]) * o, z - sin(route.yaw[k]) * o]; };
   const last = route.pts.length - 1;
   for (const side of [-1, 1]) for (let k = 1; k <= last; k++) {
     const a = edge(k - 1, side), b = edge(k, side), m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; if (!inHere(m)) continue;
     let street = false; for (const s of near.near(...m, 14)) if (!s.tunnel && S.distToSegment(...m, s) < s.w / 2 + 1) { street = true; break; }
-    if (street && !S.onCourse(route, ...m, -0.3)) board(a, b, k);
+    if (S.onCourse(route, ...m, -0.3)) continue;
+    if (street) { board(a, b, k); continue; }
+    // Everywhere else a steel rail shows where the course ends.
+    plank(rail, a, b, 0, 0.4, 0.75); if (k % 2) plank(rail, a, [a[0] + (b[0] - a[0]) * 0.08, a[1] + (b[1] - a[1]) * 0.08], 0, 0, 0.75);
   }
-  // Across the street behind the finish.
-  const [ex, ez] = route.pts[last], h = route.half[last], yaw = route.yaw[last], over = o => [ex + sin(yaw) * h + cos(yaw) * o, ez + cos(yaw) * h - sin(yaw) * o];
-  if (inHere([ex, ez])) for (let o = -h; o < h; o += 2) board(over(o), over(min(h, o + 2)), o / 2);
-  put(boards, 'barrier');
+  // Across the street at both ends.
+  for (const [k, way] of [[0, -1], [last, 1]]) {
+    const [ex, ez] = route.pts[k], h = route.half[k], yaw = route.yaw[k], over = o => [ex + sin(yaw) * h * way + cos(yaw) * o, ez + cos(yaw) * h * way - sin(yaw) * o];
+    if (inHere([ex, ez])) for (let o = -h; o < h; o += 2) board(over(o), over(min(h, o + 2)), o / 2);
+  }
+  put(boards, 'barrier'); put(rail, 'guard');
 }
 
 // A sign with the street's name on every street that has one on the map: near both of its ends and every 130 m between.
-function* addNameSigns({ roads }, put, add, near, wall, height) {
+function* addNameSigns({ roads }, put, add, near, local, wall, height, course) {
   const spots = [], names = [], poles = new Soup();
   for (const r of roads) {
-    if (!r.name || /motorway/.test(r.type)) continue;
+    if (!r.name || r.tunnel || /motorway/.test(r.type)) continue;
     let along = 0, next = 14;
     for (let i = 1; i < r.pts.length; i++) {
       const a = r.pts[i - 1], b = r.pts[i], d = dir(a, b), len = hypot(b[0] - a[0], b[1] - a[1]);
       if (d) for (; next < along + len; next += 5) for (const side of [1, -1]) {
-        const t = next - along, o = (r.w / 2 + 1.5) * side, p = [a[0] + d[0] * t - d[1] * o, a[1] + d[1] * t + d[0] * o];
-        if (!clearOfOthers(near, r.id, p, 1.2, 0.8) || spots.some(s => hypot(s.p[0] - p[0], s.p[1] - p[1]) < (s.name === r.name ? 90 : 9))) continue;
+        const t = next - along, at = o => [a[0] + d[0] * t - d[1] * o * side, a[1] + d[1] * t + d[0] * o * side];
+        let o = r.w / 2 + 1.5; while (o < r.w / 2 + 5 && course(...at(o), 0.5)) o += 0.4;
+        const p = at(o), half = min(8, max(2.4, r.name.length * 0.3 + 0.6)) / 2; let blocked = course(...p, 0.4); // the board must not reach into a wall
+        for (const k of [-half, 0, half]) for (const s of local.near(...at(o + k), 0.8)) if (!s.low) blocked = true;
+        if (blocked || !clearOfOthers(near, r.id, p, 1.2, 0.8) || spots.some(s => hypot(s.p[0] - p[0], s.p[1] - p[1]) < (s.name === r.name ? 90 : 9))) continue;
         spots.push({ p, d, name: r.name }); if (!names.includes(r.name)) names.push(r.name);
         wall(p, p); next += 125; break;
       }
@@ -732,8 +743,9 @@ function partsOf(model) {
   return parts;
 }
 
-function* addTrees({ i, j, trees, roads, buildings, areas }, add, addLight, addBushes, near, local, wall, urban, height) {
+function* addTrees({ i, j, trees, roads, buildings, areas }, add, addLight, addBushes, near, local, wall, urban, height, course) {
   const spots = [...trees], free = (x, z) => {
+    if (course(x, z, 0.6)) return false;
     if (max(abs(x - (i + 0.5) * SECTION), abs(z - (j + 0.5) * SECTION)) > SECTION / 2 + SKIRT - 5) return false; // the neighbour's ground
     for (const s of near.near(x, z, 14)) if (S.distToSegment(x, z, s) < s.w / 2 + 1) return false;
     if (areas.some(a => a.water && S.inside(a.pts, x, z))) return false;
@@ -777,11 +789,11 @@ function* place(add, parts, spots, far) {
   add(group.children.slice());
 }
 
-function* addStreetFurniture({ roads }, add, put, route, near, local, wall, urban, height) {
+function* addStreetFurniture({ roads }, add, put, course, near, local, wall, urban, height) {
   const parked = [], lamps = [], covers = new Flat(height);
   const paints = ['#d9dbdc', '#1a1c1f', '#7d8287', '#8e1f1c', '#23395c', '#b9b4a6', '#f1f1ee', '#3c4a3f'].map(c => new THREE.Color(c));
-  // Free of walls, and clear of the line the rivals drive.
-  const open = ([x, z], r) => { for (const _ of local.near(x, z, r)) return false; return !route.some(p => hypot(p[0] - x, p[1] - z) < 3 + r * 0.5); };
+  // Free of walls, and clear of the race course.
+  const open = ([x, z], r) => { for (const _ of local.near(x, z, r)) return false; return !course(x, z, r * 0.6); };
   for (const r of roads) {
     let along = 0, nextCar = 10, nextLamp = 14, nextCover = 25, flip = 1;
     for (let i = 1; i < r.pts.length; i++) {
@@ -797,7 +809,8 @@ function* addStreetFurniture({ roads }, add, put, route, near, local, wall, urba
         wall([p[0] - d[0] * 1.6, p[1] - d[1] * 1.6], [p[0] + d[0] * 1.6, p[1] + d[1] * 1.6], { low: true });
       }
       for (; nextLamp < along + len; nextLamp += 32, flip = -flip) {
-        const p = at(nextLamp, flip * (r.w / 2 + 0.7));
+        let o = r.w / 2 + 0.7; while (o < r.w / 2 + 5 && course(...at(nextLamp, flip * o), 0.5)) o += 0.4; // behind the edge of a race course
+        const p = at(nextLamp, flip * o);
         if (urban < 0.25 || !clearOfOthers(near, r.id, p, 1, 0.4) || !open(p, 0.8)) continue; // country roads are not lit
         lamps.push({ x: p[0], y: height(...p) - 0.1, z: p[1], yaw: Math.atan2(d[1] * flip, -d[0] * flip) }); // the arm reaches over the road
         wall(p, p);
