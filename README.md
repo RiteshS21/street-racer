@@ -35,10 +35,11 @@ On a phone, use the buttons on the screen.
 
 - **Weather:** sunny, cloudy, rain, fog, snow or sunny after snow. Rain, fog and snow have less grip, for the rivals too, and traffic slows down.
 - **Time of day:** as it is now, sunrise, day, noon, evening, night or midnight. "As it is now" puts the sun where it really stands at your place and time. Headlights come on by themselves in the dark and in bad weather.
+- **Crashes:** a hard hit throws sparks and dust and shakes the camera. The shaking stays off if your system asks for less motion.
 - **Motion blur:** a box in the menu. It starts switched off if your system asks for less motion.
 - **Traffic:** as it is now, empty streets, light, rush hour or traffic jam. Only "as it is now" uses the time of day or live speeds.
 - **Driving style:** calm (gentle; keeps to the speed limit in a free ride), normal, sporty (stronger, sharper) or drift (the tail slides out on the gas).
-- **Police, in a free ride only:** they come after you for speeding by more than 10 km/h, hitting a vehicle, driving on the wrong side, or going the wrong way in a one-way street. Up to three cars follow. Stay 150 m away for 10 seconds and they give up; stand still next to them and you are caught. The game doesn't know red lights. Speed limits come from the map; where it has none, the game uses a usual limit for that kind of street.
+- **Police, in a free ride only:** they come after you for speeding by more than 10 km/h, driving into a vehicle, staying on the wrong side, or going the wrong way in a one-way street. A message warns you first, and behind a sign with a lower limit you have time to brake. The stars show how serious it is: one car follows you, a second cuts you off through the side streets, a third helps to box you in. A long chase or more offences add a star. Turn off where they can't see you and stay hidden for 8 to 12 seconds to get away; on the map their dots turn pale while they search. Stand still next to them and you are caught. The game doesn't know red lights. Speed limits come from the map; where it has none, the game uses a usual limit for that kind of street.
 
 ## Traffic
 

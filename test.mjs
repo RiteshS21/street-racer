@@ -263,6 +263,21 @@ for (const r of map.roads) for (let i = 1; i < r.pts.length; i++) roads.add(r.pt
   };
   const slow = chase(14, 15); assert(slow.p.caught && slow.most > 0 && slow.t < 40, `not caught: ${slow.t} s, ${slow.most} cars`);
   const quick = chase(50, 90); assert(quick.p.caught || !quick.p.level, 'the chase must end'); console.log(`ok  police: caught ${(slow.t - 15).toFixed(1)} s after stopping; at 180 km/h: ${quick.p.news} after ${quick.t.toFixed(0)} s`);
+  // Behind a sign with a lower limit there is time to brake, but not for ever. Beside an opposite one-way street nobody drives the wrong way.
+  const sign = braking => { const p = createPolice(new S.SegmentGrid(), () => false), me = S.newCar(-2, 0, 0, car); me.vx = 90 / 3.6; for (let t = 0; t < 12 && !p.level; t += DT) { if (t > 2 && braking) me.vx = Math.max(50 / 3.6, me.vx - 3 * DT); p.step(DT, me, { ...street, limit: t < 1 ? 90 : 50 }, 0, []); } return p.level; };
+  assert.equal(sign(true), 0); assert.equal(sign(false), 1);
+  const twin = both => { const g = new S.SegmentGrid(), p = createPolice(new S.SegmentGrid(), () => false, g), s = g.add([0, 0], [0, 1000], { w: 11, type: 'primary', limit: 50, oneway: -1 }), me = S.newCar(4, 0, 0, car); if (both) g.add([7, 0], [7, 1000], { w: 11, type: 'primary', limit: 50, oneway: 1 }); me.vx = 13; for (let t = 0; t < 5; t += DT) { me.z += 13 * DT; p.step(DT, me, s, 0, []); } return p.level; };
+  assert.equal(twin(true), 0); assert.equal(twin(false), 1);
+  // Whoever drives into the other is to blame.
+  const crash = (mine, theirs) => { const me = S.newCar(0, 0, 0, car), other = { x: 0, z: 4.4, yaw: Math.PI, v: theirs, kx: 0, kz: 0, kr: 0, spec: car }; me.vx = mine; S.collideTraffic(me, other); return [me.hit > 2, me.ownHit]; };
+  assert.deepEqual(crash(12, 0), [true, true]); assert.deepEqual(crash(4, 12), [true, false]);
+  // Three cars, none of which appears close by, come over a grid of streets; behind a wall the player gets away, and in the open does not.
+  const g = new S.SegmentGrid(), fence = new S.SegmentGrid(); for (let i = -6; i <= 6; i++) for (let k = -6; k < 6; k++) { g.add([i * 80, k * 80], [i * 80, k * 80 + 80], { w: 8, type: 'residential', oneway: 0 }); g.add([k * 80, i * 80], [k * 80 + 80, i * 80], { w: 8, type: 'residential', oneway: 0 }); }
+  for (const [a, b] of [[[-15, -15], [15, -15]], [[15, -15], [15, 15]], [[15, 15], [-15, 15]], [[-15, 15], [-15, -15]]]) fence.add([a[0] + 40, a[1] + 40], [b[0] + 40, b[1] + 40]);
+  const p = createPolice(fence, () => false, g, () => { n = (n * 16807) % 2147483647; return n / 2147483647; }), me = S.newCar(0, -300, 0, car), roles = new Set(); let n = 7; p.report('fast', 'Speeding'); p.level = 3;
+  for (let t = 0; t < 30 && roles.size < 3; t += DT) { const was = p.cars.length; me.vx = 8; me.z = -300 + 8 * t; p.step(DT, me, S.roadAt(g, me.x, me.z), 0, []); if (p.cars.length > was) { const c = p.cars.at(-1); roles.add(c.role); assert(Math.hypot(c.x - me.x, c.z - me.z) > 40, 'appears close by'); } }
+  assert.equal(roles.size, 3); assert(p.seen); Object.assign(me, { vx: 0, x: 40, z: me.z < 0 ? me.z : 40 }); while (Math.abs(me.z - 40) > 40) { me.z += 40; p.step(DT, me, null, 0, []); } me.z = 40;
+  for (let t = 0; t < 20 && p.level && !p.caught; t += DT) p.step(DT, me, null, 0, []); assert.equal(p.news, 'You got away');
 }
 // The sun: overhead places and times that can be looked up, and light that only grows as it climbs.
 {

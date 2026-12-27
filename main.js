@@ -12,7 +12,7 @@ import { createStream, split, REGION, RIM, SECTION } from './stream.js';
 import { fetchTown } from './overture.js';
 import { createLand, REACH, slopeOf } from './land.js';
 import { daylight, HOURS, look as air, makeFall, STYLES, sunAt, TRAFFIC, tuned, WEATHER } from './conditions.js';
-import { createPolice, limitOf, LOST } from './police.js';
+import { createPolice, limitOf } from './police.js';
 import { createLoose, makeLooseView } from './knock.js';
 import * as S from './sim.js';
 import * as PICTURES from './pictures.js';
@@ -253,7 +253,10 @@ function leave(c, slide, loose, v) {
     if (i < spots.length / 2 && Math.random() < (loose ? loose * 0.35 : (much - 0.35) * 0.8)) town.effects.puff(x, town.height(x, z), z, sin(c.yaw) * v, cos(c.yaw) * v, !!loose, loose || much);
     if (!loose && abs(v) > 3 && (inPuddle(x, z) || soaked && Math.random() < 0.3)) town.effects.spray(x, town.height(x, z), z, sin(c.yaw) * v, cos(c.yaw) * v, side || (i ? 0.1 : -0.1), c.yaw);
   });
-  if (c.hit > 2) town.effects.sparks(c.x + sin(c.yaw) * spec.a, town.height(c.x, c.z) + 0.5, c.z + cos(c.yaw) * spec.a, sin(c.yaw) * v, cos(c.yaw) * v, c.hit);
+  if (c.hit > 2 || c.hit && abs(v) > 8) { // also while it scrapes along a wall
+    town.effects.sparks(c.hitX, town.height(c.x, c.z) + 0.5, c.hitZ, sin(c.yaw) * v, cos(c.yaw) * v, max(0.3, c.hit));
+    for (let i = 5; i < min(16, c.hit); i++) town.effects.puff(c.hitX, town.height(c.x, c.z) + 0.3, c.hitZ, sin(c.yaw) * v, cos(c.yaw) * v, true, 1);
+  }
 }
 
 /* ---------- input ---------- */
@@ -344,7 +347,7 @@ function tick(DT) {
   S.collideWalls(me, walls, input.gas && !input.brake ? input.steer * 1.5 * DT : 0);
   const { hit } = me, quick = hypot(me.vx, me.vy) > 3; me.hit = 0;
   for (const t of traffic.all) if (abs(t.x - me.x) + abs(t.z - me.z) < 18) S.collideTraffic(me, t);
-  const bump = quick ? me.hit : 0; me.hit = max(hit, me.hit); // an accident is only the player's fault when moving
+  const bump = quick && me.ownHit ? me.hit : 0; me.hit = max(hit, me.hit); // an accident is only the player's fault when they drove into the other
   const all = [...rivals, { s: race.s, v: me.vx, lat: lateral(route, me), spec: me.spec, me: true }, ...race.ahead];
   for (const a of rivals) {
     S.stepRival(a, route, all, DT, a.slope);
@@ -384,7 +387,7 @@ function showResult() {
 }
 
 /* ---------- camera and HUD ---------- */
-const camPos = new THREE.Vector3(), look = new THREE.Vector3(); let camYaw = 0, camBack = 6, camRise = 1.95, aim = 0;
+const camPos = new THREE.Vector3(), look = new THREE.Vector3(); let camYaw = 0, camBack = 6, camRise = 1.95, aim = 0, jolt = 0; const still0 = matchMedia('(prefers-reduced-motion: reduce)');
 function moveCamera(dt) {
   const { me } = race, v = hypot(me.vx, me.vy);
   const heading = v > 3 && me.vx > 0 ? me.yaw + Math.atan2(me.vy, me.vx) * 0.6 : me.yaw;
@@ -406,6 +409,8 @@ function moveCamera(dt) {
   camera.position.copy(camPos);
   sky.position.copy(camPos); // or you could drive out of it, into black
   camera.lookAt(look.set(me.x + sin(camYaw) * 6, here + aim * 0.8 + 0.9 + high * 0.6, me.z + cos(camYaw) * 6));
+  jolt = still0.matches ? 0 : max(jolt * Math.exp(-5 * dt), min(1, (me.hit - 1.5) / 12)); // a hit shakes the camera, the harder the more
+  if (jolt > 0.02) { const t = race.time * 60; camera.position.y += sin(t * 1.3) * 0.16 * jolt; camera.rotateX(sin(t) * 0.022 * jolt); camera.rotateZ(sin(t * 0.7) * 0.03 * jolt); }
   const fov = (innerWidth < innerHeight ? 75 : 56) + min(22, v * 0.35);
   if (abs(camera.fov - fov) > 0.05) { camera.fov = fov; camera.updateProjectionMatrix(); }
   // Shadows cover the street ahead. Moving the lamp in whole shadow pixels keeps their edges from crawling.
@@ -414,6 +419,11 @@ function moveCamera(dt) {
   sun.position.copy(sun.target.position).addScaledVector(sunDir, 250);
 }
 
+function inWay(c) { // stands between the camera and the player, where it would hide everything
+  const { me } = race, dx = me.x - camPos.x, dz = me.z - camPos.z, l = hypot(dx, dz), sx = sin(c.yaw), cx = cos(c.yaw); if (abs(c.x - me.x) + abs(c.z - me.z) > 24) return false;
+  for (let d = -0.5; d < l - me.spec.long / 2; d += 0.5) { const x = camPos.x + dx * d / l - c.x, z = camPos.z + dz * d / l - c.z; if (abs(x * sx + z * cx) < c.spec.long / 2 + 0.3 && abs(x * cx - z * sx) < c.spec.wide / 2 + 0.3) return true; }
+  return false;
+}
 const mini = $('map'), mg = mini.getContext('2d');
 function drawMap() {
   const n = mini.width, { me } = race, k = n / 420;
@@ -424,7 +434,7 @@ function drawMap() {
   if (!race.free) { mg.lineWidth = 11; mg.strokeStyle = '#ffd400'; mg.stroke(town.routePath); }
   const dot = (x, z, r, c) => { mg.beginPath(); mg.arc(x, z, r, 0, 7); mg.fillStyle = c; mg.fill(); mg.lineWidth = 3; mg.strokeStyle = '#111'; mg.stroke(); };
   if (!race.free) dot(...town.route.pts[town.route.line / S.STEP | 0], 14, '#fff');
-  for (const c of town.police.cars) dot(c.x, c.z, 12, '#2f6bff');
+  for (const c of town.police.cars) dot(c.x, c.z, 12, town.police.seen ? '#2f6bff' : '#9fb2cc');
   race.rivals.forEach((a, i) => dot(a.x, a.z, 11, '#' + COLORS[i + 1].toString(16).padStart(6, '0')));
   dot(me.x, me.z, 14, '#e0202b');
 }
@@ -443,8 +453,9 @@ function drawHud() {
   text('count', time < 0 ? String(min(3, ceil(-time))) : time < 1 ? 'Go' : '');
   const { police } = town, limit = race.free && race.street ? limitOf(race.street) : 0;
   $('limit').hidden = !limit; if (limit) { text('limit', String(limit)); $('limit').classList.toggle('over', v * 3.6 > limit + 10); }
-  $('chase').hidden = !police.level && !(police.news && newsUntil > performance.now()); if (police.news !== shownNews) { shownNews = police.news; newsUntil = performance.now() + 5000; }
-  $('chase').classList.toggle('on', police.level > 0); text('chase', police.level ? `Police! ${police.news}. Get ${LOST} m away, or stop.` : police.news);
+  $('chase').hidden = !police.level && !police.warning && !(police.news && newsUntil > performance.now()); if (police.news !== shownNews) { shownNews = police.news; newsUntil = performance.now() + 5000; }
+  $('chase').classList.toggle('on', police.level > 0); $('chase').classList.toggle('lost', !police.seen); $('chase').style.setProperty('--part', `${Math.round((police.hidden || police.held) * 50) * 2}%`);
+  text('chase', !police.level ? police.warning || police.news : !police.seen ? 'They lost sight of you. Stay hidden!' : police.held > 0.15 ? 'You are being caught. Drive on to get away!' : `${'★'.repeat(police.level)}${'☆'.repeat(3 - police.level)} Police! ${police.news}. Turn off where they can’t see you, or stop.`);
   text('flow', town.traffic.share !== null ? `Traffic: ${town.traffic.chosen.name.toLowerCase()}, simulated.` : town.traffic.flow?.lines ? 'Traffic: live speeds © TomTom, vehicles simulated.' : `Traffic: simulated${town.traffic.note ? ` (${town.traffic.note})` : ''}, not live.`);
   text('warn', problem || (!town.stream.ready(me.x, me.z) ? (mapDown ? 'The map ends here for now: the map server does not answer.' : 'Loading the streets ahead…') : ''));
   drawMap();
@@ -536,11 +547,12 @@ function frame(now) {
     const view = cars[i + 1], turn = dt ? S.wrap(a.yaw - (view.yaw ?? a.yaw)) / dt : 0; view.yaw = a.yaw; view.steer = S.lerp(view.steer ?? 0, S.clamp(Math.atan((a.spec.a + a.spec.b) * turn / max(a.v, 2)), -0.5, 0.5), min(1, dt * 8)); placeCar(view, a, a.v, view.steer, dt);
     if (a.spec.lean) a.tip = view.tilt.rotation.z = S.lerp(view.tilt.rotation.z, -Math.atan(a.v * turn / S.G) * 0.75, min(1, dt * 6));
   });
-  town.patrol.forEach((view, i) => { const c = town.police.cars[i]; view.root.visible = !!c; if (c) { placeCar(view, c, c.vx, c.steer, dt); view.tilt.rotation.z = -c.ay * 0.0035; } });
+  const drawn = c => !inWay(c), cops = town.police.cars.filter(drawn), crowd = town.traffic.all.filter(drawn);
+  town.patrol.forEach((view, i) => { const c = cops[i]; view.root.visible = !!c; if (c) { placeCar(view, c, c.vx, c.steer, dt); view.tilt.rotation.z = -c.ay * 0.0035; } });
   const kg = town.loose.step(dt, town.stream.built.values(), [me, ...town.police.cars, ...race.rivals, ...town.traffic.all], me);
   if (kg) { audio?.knock(kg, abs(me.vx)); me.vx *= me.spec.mass / (me.spec.mass + kg); }
   town.looseView.draw(town.loose.known);
-  town.fleet.draw(town.traffic.all, ground, camPos, camYaw); followFlow(now); clock.value += dt;
+  town.fleet.draw(crowd, ground, camPos, camYaw); followFlow(now); clock.value += dt;
   town.grass.mesh.material.visible = !air.snow.value; town.grass.update(me.x + sin(camYaw) * 12, me.z + cos(camYaw) * 12, town.grows);
   const v = abs(me.vx), launch = race.gas && v > 0.5 && v < 7 && me.spec.power / me.spec.mass > 200 ? 0.8 : 0, loose = race.street ? 0 : min(1, v / 14);
   leave(me, max(launch, S.clamp((me.slip - 0.1) * 5, 0, 1)), loose > 0.15 ? loose : 0, me.vx);
@@ -548,7 +560,7 @@ function frame(now) {
   if (air.wet.value || air.snow.value) for (const c of close.slice(0, 12)) leave(c, 0, 0, c.v ?? c.vx);
   me.light = race.lights ? max(1, town.effects.lamps.front) : 0; shine(me, close);
   me.tip = cars[0].tilt.rotation.z; me.braking = !!race.braking;
-  town.effects.draw(dt, [me, ...town.police.cars, ...race.rivals, ...town.traffic.all], camera, ground);
+  town.effects.draw(dt, [me, ...cops, ...race.rivals, ...crowd], camera, ground);
   streamMap(race.time < 0 ? 12 : 4);
   moveCamera(dt); fall.update(camera, dt); drawHud(); sound(dt, me, race.gas ?? 0);
   audio?.rain(air.wet.value === 1 ? 1 : 0); audio?.siren(min(Infinity, ...town.police.cars.map(c => hypot(c.x - me.x, c.z - me.z))));
@@ -691,7 +703,7 @@ async function play(getPlace) {
     town.traffic = createTraffic(town.roadGrid, { left: drivesLeft(here.latitude, here.longitude), count: racing ? 14 : PHONE ? 20 : 40, busy: busyness(here.longitude), bothWays: racing,
       open: s => !racing || [0, 0.5, 1].every(k => S.onCourse(route, S.lerp(s.ax, s.bx, k), S.lerp(s.az, s.bz, k), -2)) }); // a race closes the side streets
     town.loose = createLoose(town.height, town.walls); town.looseView = makeLooseView();
-    town.police = createPolice(town.walls, () => town.traffic.left);
+    town.police = createPolice(town.walls, () => town.traffic.left, town.roadGrid);
     for (const { root } of town.patrol) { root.visible = false; scene.add(root); }
     scene.add(town.world, town.fleet.group, town.effects.group, town.grass.mesh, town.looseView.group);
     await chooseCars();

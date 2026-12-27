@@ -425,11 +425,12 @@ function resolve(c, o, nx, nz, depth, wallVx = 0, wallVz = 0, other = Infinity) 
   const wl = wallVx * fx + wallVz * fz, wt = wallVx * fz - wallVz * fx;
   const vn = (c.vx - wl) * nl + (c.vy + c.r * o - wt) * nt;
   if (vn >= 0) return 0;
+  const hard = -vn * min(1, other / M);
+  if (hard > c.hit) { c.hit = hard; c.hitX = c.x + fx * o - nx * c.spec.r; c.hitZ = c.z + fz * o - nz * c.spec.r; c.ownHit = o > 0 && c.vx * nl + (c.vy + c.r * o) * nt < vn / 2; } // ownHit: this one drove into the other, with its front half
   const j = -1.25 * vn / (1 / M + 1 / other + (o * nt) ** 2 / IZ);
   c.vx += j * nl / M; c.vy += j * nt / M; c.r += j * nt * o / IZ;
   const scrape = max(0, 1 - 0.25 * j / M / max(3, abs(c.vx)));
   c.vx *= scrape;
-  c.hit = max(c.hit, -vn * min(1, other / M));
   return j;
 }
 
