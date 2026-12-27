@@ -31,6 +31,7 @@ await Promise.all([
     });
     assert(pieces > 200 && covers > 5, `${pieces} pieces, ${covers} with manhole covers`); assert.deepEqual(broken, [], 'pieces without valid points, by renderOrder');
     await page.waitForFunction(() => document.querySelector('#flow').textContent.includes('refused the key'), null, { timeout: 20000 });
+    assert(await page.evaluate(() => { const { effects } = game.town, track = {}, flat = () => [0, 0, 0]; for (let z = 0; z < 5; z++) effects.mark(track, 0, z, 0, 0.2, 1, flat); return effects.group.children[1].geometry.attributes.color.array.some(v => v > 0.5); }), 'tyre marks');
     // Another vehicle for the next race.
     await page.evaluate(() => { document.querySelector('#result').hidden = false; document.querySelector('#change').click(); document.querySelector('#garage input[value=bus]').click(); document.querySelector('#again').click(); });
     await page.waitForFunction(() => game.race.me.spec.id === 'bus' && game.cars.spec.id === 'bus' && document.querySelector('#result').hidden, null, { timeout: 20000 });

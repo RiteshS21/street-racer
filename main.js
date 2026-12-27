@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
-import { buildWorld, buildSection, dropSection } from './world.js';
-import { makeView, makeFleet } from './models.js';
+import { loadArt, buildWorld, buildSection, dropSection } from './world.js';
+import { loadVehicles, makeView, makeFleet } from './models.js';
+import { makeAudio } from './audio.js';
+import { makeEffects } from './effects.js';
 import { VEHICLES, vehicle } from './vehicles.js';
 import { busyness, createTraffic, drivesLeft, fetchFlow } from './traffic.js';
 import { createStream, split, REGION, RIM, SECTION } from './stream.js';
@@ -141,35 +143,30 @@ function placeCar(view, c, v, steer, dt) {
 let audio;
 function startAudio() {
   if (audio) return audio.ctx.resume();
-  const ctx = new AudioContext(), master = ctx.createGain(), low = ctx.createBiquadFilter(), engine = ctx.createGain();
-  master.gain.value = 0.5; low.type = 'lowpass'; engine.gain.value = 0;
-  low.connect(engine).connect(master).connect(ctx.destination);
-  const osc = [['sawtooth', 1, 0.5], ['sawtooth', 0.503, 0.6], ['square', 0.25, 0.25]].map(([type, k, g]) => {
-    const o = ctx.createOscillator(), a = ctx.createGain(); o.type = type; a.gain.value = g; o.connect(a).connect(low); o.start(); return [o, k];
-  });
-  const buf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate), d = buf.getChannelData(0);
-  for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
-  const noise = (freq, q) => {
-    const s = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain();
-    s.buffer = buf; s.loop = true; f.type = 'bandpass'; f.frequency.value = freq; f.Q.value = q; g.gain.value = 0;
-    s.connect(f).connect(g).connect(master); s.start(); return g;
-  };
-  audio = { ctx, master, low, engine, osc, skid: noise(1100, 6), wind: noise(500, 0.5), thud: noise(90, 1) };
+  audio = makeAudio(new AudioContext());
 }
 function drivetrain(v, { gears, top, rpm: [idle, most] }) {
   const reach = g => top * 1.08 * ((g + 1.5) / (gears + 0.5)) ** 1.1; // top speed of each gear
   let g = 0; while (g < gears - 1 && v > reach(g) * 0.96) g++;
   return { gear: g + 1, rpm: idle + (most - idle) * min(1, v / reach(g)) };
 }
-function sound(c, gas) {
+function sound(dt, c, gas) {
+  const { traffic } = town, hoots = traffic.hoots.splice(0);
   if (!audio) return;
-  const t = audio.ctx.currentTime, v = abs(c.vx), { rpm } = drivetrain(v, c.spec), set = (p, x, k = 0.04) => p.setTargetAtTime(x, t, k);
-  for (const [o, k] of audio.osc) set(o.frequency, rpm * max(2, c.spec.cylinders) / 120 * k);
-  set(audio.low.frequency, 350 + rpm * 0.12 + gas * 1500);
-  set(audio.engine.gain, 0.1 + gas * 0.16);
-  set(audio.skid.gain, S.clamp((c.slip - 0.13) * 2.5, 0, 0.5));
-  set(audio.wind.gain, min(0.25, v * v / 9000));
-  if (c.hit > 1.5) { audio.thud.gain.setValueAtTime(min(3, c.hit * 0.3), t); audio.thud.gain.setTargetAtTime(0, t, 0.08); }
+  audio.update(dt, c, gas, drivetrain(abs(c.vx), c.spec), !!race.street, [...traffic.all, ...race.rivals], camYaw);
+  if (hoots.length) audio.horn(hoots[0], c, camYaw);
+  const tick = race.time < 0 ? ceil(-race.time) : 0; // 3, 2, 1, go
+  if (tick !== race.beeped) { if (race.beeped !== undefined && tick < 4) audio.count(!tick); race.beeped = tick; }
+}
+// Marks, smoke and dust of one vehicle. wheels: the ones that can slide, `slide` and `loose` how much (0 to 1).
+function leave(view, c, slide, loose, v) {
+  const { spec } = c, half = spec.lean ? 0 : spec.wide * 0.4; view.tracks ??= [{}, {}, {}, {}];
+  const spots = spec.lean ? [[0, -spec.b], [0, spec.a]] : [[half, -spec.b], [-half, -spec.b], [half, spec.a], [-half, spec.a]];
+  spots.forEach(([side, on], i) => {
+    const x = c.x + sin(c.yaw) * on + cos(c.yaw) * side, z = c.z + cos(c.yaw) * on - sin(c.yaw) * side, much = slide * (i < spots.length / 2 ? 1 : 0.6);
+    town.effects.mark(view.tracks[i], x, z, c.yaw, spec.lean ? 0.1 : 0.2, loose ? 0 : much, ground);
+    if (i < spots.length / 2 && Math.random() < (loose ? loose * 0.35 : (much - 0.35) * 0.8)) town.effects.puff(x, town.height(x, z), z, sin(c.yaw) * v, cos(c.yaw) * v, !!loose, loose || much);
+  });
 }
 
 /* ---------- input ---------- */
@@ -180,7 +177,7 @@ addEventListener('keydown', e => {
   if (KEYS[e.code] && !(e.target instanceof HTMLButtonElement)) { held[KEYS[e.code]] = true; e.preventDefault(); }
   if (e.repeat) return;
   if (e.code === 'KeyR') putBack();
-  if (e.code === 'KeyM' && audio) audio.master.gain.value = audio.master.gain.value ? 0 : 0.5;
+  if (e.code === 'KeyM' && audio) audio.master.gain.value = audio.master.gain.value ? 0 : 0.7;
 });
 addEventListener('keyup', e => { held[KEYS[e.code]] = false; });
 addEventListener('blur', () => { for (const k in held) held[k] = false; });
@@ -206,13 +203,13 @@ function startRace() {
   for (const a of race.rivals) Object.assign(a, S.routeAt(route, a.s, a.lat));
   traffic.clear(p.x, p.z, 60); traffic.fill(racer(race.me), 60);
   camPos.set(p.x - sin(p.yaw) * 7, 2.4, p.z - cos(p.yaw) * 7);
-  camYaw = p.yaw;
+  camYaw = p.yaw; town.effects.clear();
   $('result').hidden = $('restart').hidden = true; $('change').hidden = false; $('choose').append($('garage'));
   $('hud').hidden = false;
 }
 // The player as the traffic sees them: speed over the ground, as one number.
 const racer = c => c.v === undefined ? { x: c.x, z: c.z, yaw: c.yaw, v: c.vx, spec: c.spec } : c;
-function renew(p) { race.me = S.newCar(p.x, p.z, p.yaw, race.me.spec); town.traffic.clear(p.x, p.z, 12); }
+function renew(p) { race.me = S.newCar(p.x, p.z, p.yaw, race.me.spec); cars[0].tracks = null; town.traffic.clear(p.x, p.z, 12); }
 function putBack() {
   if (!race || race.time < 0 || (race.finish && !race.free)) return;
   const p = race.free ? nearestStreet() : S.routeAt(town.route, race.s);
@@ -253,7 +250,7 @@ function tick(DT) {
   }
   ({ s: race.s, off: race.off } = S.advance(route, race.s, me.x, me.z));
   race.lostFor = race.off ? race.lostFor + DT : 0;
-  if (race.finish === null && race.s >= route.length - 4) { race.finish = race.time; showResult(); }
+  if (race.finish === null && race.s >= route.length - 4) { race.finish = race.time; audio?.finish(place() === 1); showResult(); }
 }
 function lateral(route, c) {
   const p = S.routeAt(route, race.s);
@@ -419,8 +416,11 @@ function frame(now) {
     if (a.spec.lean) view.tilt.rotation.z = S.lerp(view.tilt.rotation.z, -Math.atan(a.v * turn / S.G) * 0.75, min(1, dt * 6));
   });
   town.fleet.draw(town.traffic.all, ground); followFlow(now);
+  const v = abs(me.vx), launch = race.gas && v > 0.5 && v < 7 && me.spec.power / me.spec.mass > 90 ? 0.8 : 0, loose = race.street ? 0 : min(1, v / 14);
+  leave(cars[0], me, max(launch, S.clamp((me.slip - 0.1) * 5, 0, 1)), loose > 0.15 ? loose : 0, me.vx);
+  town.effects.draw(dt, [me, ...race.rivals, ...town.traffic.all], camera, ground);
   streamMap(race.time < 0 ? 12 : 4);
-  moveCamera(dt); drawHud(); sound(me, race.gas ?? 0);
+  moveCamera(dt); drawHud(); sound(dt, me, race.gas ?? 0);
   draw(); checkPicture(now); globalThis.game?.record(now);
 }
 
@@ -498,12 +498,12 @@ async function play(getPlace) {
     await land.fetch(0, 0, KNOWN);
     if (!land.ready(0, 0, KNOWN)) land.goFlat(); // no heights, so no hills this time
     town = { route, routePath, here, ...await buildWorld(land) };
-    town.fleet = await makeFleet(PHONE ? 20 : 40);
+    town.fleet = await makeFleet(PHONE ? 20 : 40); town.effects = makeEffects(PHONE ? 24 : 44);
     town.stream = createStream(split(map, -KNOWN, -KNOWN, 2 * KNOWN), {
       ask: askRegion(here.latitude, here.longitude), build: s => buildSection(s, town, route), drop: s => dropSection(s, town),
       ready: s => land.ready((s.i + 0.5) * SECTION, (s.j + 0.5) * SECTION, SECTION / 2 + REACH) });
     town.traffic = createTraffic(town.roadGrid, { left: drivesLeft(here.latitude, here.longitude), count: PHONE ? 20 : 40, busy: busyness(here.longitude) });
-    scene.add(town.world, town.fleet.group);
+    scene.add(town.world, town.fleet.group, town.effects.group);
     await chooseCars();
     say('Matching the picture to your graphics card…');
     await new Promise(r => setTimeout(r, 50));
@@ -535,6 +535,8 @@ function record(now) { // average brightness of the drawn picture (0-255), twice
   for (const y of [0.2, 0.4, 0.6, 0.8]) { gl.readPixels(0, floor(gl.drawingBufferHeight * y), w, 1, gl.RGBA, gl.UNSIGNED_BYTE, row); for (let i = 0; i < row.length; i += 4) sum += max(row[i], row[i + 1], row[i + 2]); }
   game.log.push(Math.round(sum / w / 4)); if (game.log.length > 1200) game.log.shift();
 }
+// Unpacked while the player is still choosing. If it fails, play() meets the same error and shows it.
+setTimeout(() => Promise.all([loadArt(), loadVehicles()]).catch(console.warn), 100);
 $('go').addEventListener('click', () => play(locate));
 $('demo').addEventListener('click', () => play(async () => MONACO));
 $('again').addEventListener('click', async () => { $('again').disabled = true; try { await chooseCars(); startRace(); } finally { $('again').disabled = false; } });

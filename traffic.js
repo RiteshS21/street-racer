@@ -61,7 +61,7 @@ const allowed = (s, dir) => !(s.oneway && s.oneway !== dir) && !(s.type.startsWi
 export function createTraffic(grid, { left, count, busy, rnd = Math.random }) {
   const all = [], types = VEHICLES.filter(v => SHARE[v.id]), total = types.reduce((n, v) => n + SHARE[v.id], 0);
   const pick = () => { let k = rnd() * total; return types.find(v => (k -= SHARE[v.id]) < 0) ?? types[0]; };
-  const traffic = { all, left, flow: null, busy, step, fill, clear };
+  const traffic = { all, left, flow: null, hoots: [], busy, step, fill, clear };
 
   // How far left of the street's middle to drive.
   const lane = (t, s) => { const o = min(max(1.1, s.w / 4), s.w / 2 - 0.4); return s.oneway ? o * t.side : traffic.left ? o : -o; };
@@ -155,7 +155,9 @@ export function createTraffic(grid, { left, count, busy, rnd = Math.random }) {
           want = min(want, max(0, o.v * same * 0.95) + sqrt(6 * max(0, room - 1.6)));
         }
       };
-      blocked(racers); const alone = want; if (t.pass <= 0) blocked(all);
+      const freely = want; blocked(racers); const alone = want;
+      t.waits = freely > 2 && alone < 0.5 && t.v < 1 ? (t.waits ?? 0) + dt : 0; // a racer is in the way: it hoots
+      if (t.waits > 1.5 + t.look * 2) { t.waits = -4; traffic.hoots.push(t); } if (t.pass <= 0) blocked(all);
       // Two that wait for each other would wait for ever, so after a while one edges past.
       t.stuck = t.v < 0.4 && alone > 1 ? t.stuck + dt : 0; t.pass = t.stuck > 3 + t.look * 4 ? 2.5 : t.pass - dt;
       t.dazed = max(0, (t.dazed ?? 0) - dt); if (hypot(t.kx, t.kz) > 1.5) t.dazed = 2.5; if (t.dazed) want = 0;

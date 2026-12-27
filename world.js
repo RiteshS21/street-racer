@@ -39,8 +39,9 @@ export const loadModel = async bytes => (await new GLTFLoader().setMeshoptDecode
 
 const images = { asphalt, paving, grass, slate, tiles, concrete, plaster, brick, block, door, manhole };
 const data = { asphaltN, pavingN, grassN, slateN, tilesN, plasterN, plasterM, brickN, brickM, blockN, blockM };
-let art; // textures and models, loaded once
-async function loadArt() {
+let art, artJob; // textures and models, loaded once
+export const loadArt = () => artJob ??= readArt();
+async function readArt() {
   const loader = new THREE.TextureLoader();
   const load = async ([name, url]) => {
     const t = await loader.loadAsync(url);
@@ -168,7 +169,7 @@ function grow(pts, d) {
 // Ground layers all follow the ground closely and are painted over it in renderOrder. Only the ground itself writes depth, which hides
 // streets behind a hill. The layers are tested as if 6% nearer to the camera, so small differences in shape do not poke through.
 const std = o => new THREE.MeshStandardMaterial({ roughness: 1, ...o });
-const nearer = s => { s.vertexShader = s.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\ngl_Position = projectionMatrix * vec4(mvPosition.xyz * 0.94, 1.0);'); };
+export const nearer = s => { s.vertexShader = s.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\ngl_Position = projectionMatrix * vec4(mvPosition.xyz * 0.94, 1.0);'); };
 const layer = o => { const m = std({ depthWrite: false, side: THREE.DoubleSide, ...o }); m.onBeforeCompile = nearer; m.customProgramCacheKey = () => 'layer'; return m; };
 // See-through layers. Custom blending keeps them in the same early drawing pass; `transparent` would move them to the end.
 // The canvas itself must stay solid, or the page behind shines through as pale stripes.

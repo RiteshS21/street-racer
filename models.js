@@ -20,6 +20,7 @@ import riderMotorcycle from './assets/vehicles/rider_motorcycle.glb';
 const FILES = { sports, hatchback, sedan, suv, van, rickshaw, scooter, motorcycle, minitruck, truck, bus }, RIDERS = { rickshaw: riderRickshaw, scooter: riderScooter, motorcycle: riderMotorcycle };
 const loaded = new Map();
 const load = (key, bytes) => { if (!loaded.has(key)) loaded.set(key, loadModel(bytes)); return loaded.get(key); };
+export const loadVehicles = () => Promise.all([...Object.entries(FILES), ...Object.entries(RIDERS).map(([k, v]) => ['rider ' + k, v])].map(f => load(...f)));
 const paint = (color, map) => new THREE.MeshPhysicalMaterial({ color, map: map?.map ?? null, roughnessMap: map?.roughnessMap ?? null, metalness: map ? 0.3 : 0.5, roughness: 0.42, clearcoat: 1, clearcoatRoughness: 0.03, side: THREE.DoubleSide });
 const flipped = wheels => wheels.every(w => w[4] === 0); // one wheel model for both sides: turned round on the right
 
