@@ -67,10 +67,11 @@ const clouds = makeClouds(sky, sunDir, PHONE);
 sky.scale.setScalar(5000);
 sky.material.uniforms.sunPosition.value.copy(sunDir);
 scene.environmentIntensity = 0.36; // the sky shader outputs far more light than the sun lamp below expects
+let measure, skyLight; // kept, or every change of the weather would leave textures on the graphics card
 const lightFromSky = () => {
   sky.position.set(0, 0, 0); // the light is measured from the centre of the map
   sky.material.uniforms.showSunDisc.value = 0; // the disc would burn hot spots into the reflections
-  scene.environment?.dispose(); scene.environment = new THREE.PMREMGenerator(renderer).fromScene(sky).texture;
+  skyLight?.dispose(); skyLight = (measure ??= new THREE.PMREMGenerator(renderer)).fromScene(sky); scene.environment = skyLight.texture;
   sky.material.uniforms.showSunDisc.value = 1;
 };
 sky.renderOrder = -20; // before the ground, which writes no depth
@@ -374,8 +375,8 @@ function tick(DT) {
   if (!input.steer && !race.free) input.steer = S.followStreet(me, route, race.s);
   S.stepCar(me, input, !!race.street, DT, race.slope, race.side);
   S.collideWalls(me, walls, input.gas && !input.brake ? input.steer * 1.5 * DT : 0);
-  const { hit } = me, quick = hypot(me.vx, me.vy) > 3; me.hit = 0;
-  for (const t of traffic.all) if (abs(t.x - me.x) + abs(t.z - me.z) < 18) S.collideTraffic(me, t);
+  const { hit } = me, quick = hypot(me.vx, me.vy) > 3; me.hit = 0; let other = null;
+  for (const t of traffic.all) if (abs(t.x - me.x) + abs(t.z - me.z) < 18) { const was = me.hit; S.collideTraffic(me, t); if (me.hit > was) other = t; }
   const bump = quick && me.ownHit ? me.hit : 0; me.hit = max(hit, me.hit); // an accident is only the player's fault when they drove into the other
   const all = [...rivals, { s: race.s, v: me.vx, lat: lateral(route, me), spec: me.spec, me: true }, ...race.ahead];
   for (const a of rivals) {
@@ -384,7 +385,7 @@ function tick(DT) {
     if (a.time === null && a.s >= route.line) { S.parkRival(a, route, rivals.filter(o => o.time !== null).length, traffic.left ? 1 : -1); a.time = race.time; if (done) showResult(); }
   }
   if (race.free) {
-    const { police } = town; if (town.mode === 'free') police.step(DT, me, race.street, bump, traffic.all);
+    const { police } = town; if (town.mode === 'free') police.step(DT, me, race.street, bump, traffic.all, other);
     if (police.level && !race.caught) race.chase += DT;
     if (race.chase && !police.level) { const most = +saved('escape') || 0, now = S.clock(race.chase); police.news = `You got away after ${now}${race.chase > most ? ', your longest escape' : `. Your longest escape: ${S.clock(most)}`}`; if (race.chase > most) save('escape', race.chase.toFixed(1)); race.chase = 0; }
     if (police.caught && !race.caught) { race.caught = true; race.note = `The chase lasted ${S.clock(race.chase)}.${+saved('escape') ? ` Your longest escape: ${S.clock(+saved('escape'))}.` : ''}`; showResult(); }
@@ -499,9 +500,9 @@ function drawHud() {
   text('count', time < 0 ? String(min(3, ceil(-time))) : time < 1 ? 'Go' : '');
   const { police } = town, limit = race.free && race.street ? limitOf(race.street) : 0;
   $('limit').hidden = !limit; if (limit) { text('limit', String(limit)); $('limit').classList.toggle('over', v * 3.6 > limit + 10); }
-  $('chase').hidden = !police.level && !police.warning && !(police.news && newsUntil > performance.now()); if (police.news !== shownNews) { shownNews = police.news; newsUntil = performance.now() + 5000; }
+  $('chase').hidden = race.caught || !police.level && !police.warning && !(police.news && newsUntil > performance.now()); if (police.news !== shownNews) { shownNews = police.news; newsUntil = performance.now() + 5000; }
   $('chase').classList.toggle('on', police.level > 0); $('chase').classList.toggle('lost', !police.seen); $('chase').style.setProperty('--part', `${Math.round((police.hidden || police.held) * 50) * 2}%`);
-  text('chase', !police.level ? police.warning || police.news : !police.seen ? 'They lost sight of you. Stay hidden!' : police.held > 0.15 ? 'You are being caught. Drive on to get away!' : `${'★'.repeat(police.level)}${'☆'.repeat(3 - police.level)} Police! ${police.news}. Take a side street out of their sight, or stop.`);
+  text('chase', !police.level ? police.warning || police.news : !police.seen ? 'They lost sight of you. Stay hidden!' : police.held > 0.15 ? 'You are being caught. Drive on to get away!' : `${'★'.repeat(police.level)}${'☆'.repeat(3 - police.level)} Police! ${police.warning || police.news}. Take a side street out of their sight, or stop.`);
   text('flow', town.traffic.share !== null ? `Traffic: ${town.traffic.chosen.name.toLowerCase()}, simulated.` : town.traffic.flow?.lines ? 'Traffic: live speeds © TomTom, vehicles simulated.' : `Traffic: simulated${town.traffic.note ? ` (${town.traffic.note})` : ''}, not live.`);
   text('warn', problem || (!town.stream.ready(me.x, me.z) ? (mapDown ? 'The map ends here for now: the map server does not answer.' : 'Loading the streets ahead…') : ''));
   drawMap();
@@ -569,7 +570,7 @@ function shine(me, close) {
   const [, y, z] = me.spec.lamps[0], h = town.height(me.x, me.z) + y, fx = sin(me.yaw), fz = cos(me.yaw);
   beam.intensity = race.lights ? 240 * (0.15 + 0.85 * air.dark.value) : 0; beam.position.set(me.x + fx * z, h + 0.35, me.z + fz * z); beam.target.position.set(me.x + fx * (z + 14), h - 0.9 + race.slope * 14, me.z + fz * (z + 14));
   if ($('lights').ariaPressed !== String(race.lights)) $('lights').ariaPressed = race.lights;
-  cinema?.near([me, ...close].slice(0, 4).map(c => ({ x: c.x, y: town.height(c.x, c.z), z: c.z, yaw: c.yaw, spec: c.spec, light: lamps.beam * (c === me ? me.light : town.effects.lamps.front > 0.5 ? 1 : 0) })));
+  cinema?.near([me, ...close].slice(0, 4).map(c => ({ x: c.x, y: town.height(c.x, c.z), z: c.z, yaw: c.yaw, slope: slopeOf(town.height, c.x, c.z), spec: c.spec, light: lamps.beam * (c === me ? me.light : town.effects.lamps.front > 0.5 ? 1 : 0) })));
 }
 function frame(now) {
   const dt = S.clamp((now - last) / 1000, 0, 0.1); last = now; // the first frame can carry a time from before the start
@@ -609,7 +610,7 @@ function frame(now) {
   town.effects.draw(dt, [me, ...cops, ...race.rivals, ...crowd], camera, ground);
   streamMap(race.time < 0 ? 12 : 4);
   moveCamera(dt); fall.update(camera, dt); drawHud(); sound(dt, me, race.gas ?? 0);
-  audio?.rain(air.wet.value === 1 ? 1 : 0); audio?.siren(min(Infinity, ...town.police.cars.map(c => hypot(c.x - me.x, c.z - me.z))));
+  audio?.rain(air.wet.value === 1 ? 1 : 0); audio?.siren(race.caught ? Infinity : min(Infinity, ...town.police.cars.map(c => hypot(c.x - me.x, c.z - me.z))));
   if (cinema) cinema.dt = dt;
   draw(); checkPicture(now); globalThis.game?.record(now);
 }

@@ -26,9 +26,10 @@ export function createPolice(walls, left, grid = new S.SegmentGrid(), rnd = Math
     for (const s of grid.near(me.x, me.z, 12)) { const same = sin(me.yaw) * (s.bx - s.ax) + cos(me.yaw) * (s.bz - s.az); if (same * (s.oneway || same) > 0 && abs(same) > 0.8 * hypot(s.bx - s.ax, s.bz - s.az) && S.distToSegment(me.x, me.z, s) < s.w / 2 + 1) return true; }
     return false;
   }
-  function judge(dt, me, street, bump) {
+  function judge(dt, me, street, bump, other) {
     const v = hypot(me.vx, me.vy); calm = max(0, calm - dt); pushed = max(0, pushed - dt); police.warning = '';
-    if (bump > 4 && calm < 3 && !pushed) { report('crash', 'You hit another vehicle'); calm = 5; }
+    const careful = other && other.v > 0.5 && abs(sin(other.yaw - me.yaw)) > 0.2 && !fast && !wrong && !against; // someone who comes across the way of a driver who keeps to the law is to blame
+    if (bump > 4 && !careful && calm < 3 && !pushed) { report('crash', 'You hit another vehicle'); calm = 5; }
     if (!street || calm > 0) { fast = wrong = against = 0; return; }
     const limit = limitOf(street), along = atan2(street.bx - street.ax, street.bz - street.az), same = cos(along - me.yaw), going = me.vx > 4 && abs(same) > 0.8;
     allowed = max(limit, allowed - 9 * dt); // behind a sign with a lower limit there is time to brake
@@ -41,7 +42,8 @@ export function createPolice(walls, left, grid = new S.SegmentGrid(), rnd = Math
     const yaw = same > 0 ? along : along + PI, side = (me.x - street.ax) * cos(yaw) - (me.z - street.az) * sin(yaw), keep = left() ? 'left' : 'right';
     wrong = going && !street.oneway && street.w >= 6 && (left() ? -side : side) > 1 ? wrong + dt : max(0, wrong - 2 * dt);
     if (wrong > 5) { report('side', `Driving on the wrong side: keep ${keep} here`); wrong = 0; }
-    if (!police.level) police.warning = against > 0.8 ? 'Wrong way: this is a one-way street' : wrong > 2 ? `Keep ${keep}` : fast > 0.4 ? `Slow down: ${limit} km/h here` : '';
+    const due = kind => !police.offences.some(o => o.kind === kind); // during a chase only what would be a new offence
+    police.warning = against > 0.8 && due('against') ? 'Wrong way: this is a one-way street' : wrong > 2 && due('side') ? `Keep ${keep}` : fast > 0.4 && due('fast') ? `Slow down: ${limit} km/h here` : '';
   }
 
   /* ---------- streets ---------- */
@@ -151,10 +153,10 @@ export function createPolice(walls, left, grid = new S.SegmentGrid(), rnd = Math
     b.vx += b.kx * sin(b.yaw) + b.kz * cos(b.yaw); b.vy += b.kx * cos(b.yaw) - b.kz * sin(b.yaw); b.r += b.kr; b.kx = b.kz = b.kr = 0;
   }
 
-  // hit: how hard the player ran into someone in the traffic just now, in m/s
-  function step(dt, me, street, hit, traffic) {
+  // hit: how hard the player ran into someone in the traffic just now, in m/s, and who that was
+  function step(dt, me, street, hit, traffic, other) {
     if (police.caught) return;
-    follow(me); judge(dt, me, street, hit);
+    follow(me); judge(dt, me, street, hit, other);
     if (!police.level) return;
     let near = Infinity; const { cars } = police;
     for (const c of cars) near = min(near, drive(c, dt, me, traffic, street));

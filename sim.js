@@ -515,7 +515,7 @@ export function stepRival(a, route, others, dt, slope = 0) {
   for (const o of others) {
     const way = abs(o.s - a.s), gap = (way < 3 * long && o.x !== undefined ? min(way, hypot(o.x - a.x, o.z - a.z) || way) : way) - (long + o.spec.long) / 2; if (o === a) continue; // straight across a hairpin it is nearer than along the street
     if (gap < 0.6 && abs(o.lat - a.lat) > (wide + o.spec.wide) / 2 - 0.1) { if (o.lat > a.lat) hi = min(hi, o.lat - clear(o)); else lo = max(lo, o.lat + clear(o)); } // side by side: leave it room
-    if (o.s > a.s && (o.v < -1 || gap < 10 + a.v * a.v / (2 * brake))) near.push([o, gap, a.v / max(a.v - min(0, o.v), 0.1)]); // of the gap to something oncoming only this share is left
+    if (o.s > a.s && (o.v < -1 || gap < 10 + a.v * a.v / (2 * brake))) near.push([o, gap, max(a.v, 3) / (max(a.v, 3) - min(0, o.v))]); // of the gap to something oncoming only this share is left; one that stands counts as slow, or it would never set off
   }
   if (lo > hi) lo = hi = (lo + hi) / 2;
   const fast = min(top, nerve * sqrt(hold) * along(pace, a.s + a.v * 0.1));
@@ -525,7 +525,7 @@ export function stepRival(a, route, others, dt, slope = 0) {
     let v = fast;
     for (const [o, gap, share] of near) {
       const t = max(0, gap) / max(a.v - o.v, 1), there = moved ? goal : a.lat + clamp(goal - a.lat, -swing * t, swing * t);
-      if (abs(o.lat + (o.aside ?? 0) * min(t, 1) - there) < clear(o) - 0.1) { const its = max(0, o.v), left = max(0, gap * share - (a.stop ? 1.5 : o.v > 1 ? 2 : 4.5 + long * 0.4)); v = min(v, its + (moved ? max(0, fast - its) * left / (40 + 5 * long) : sqrt(2 * brake * 0.8 * left))); }
+      const off = abs(o.lat + (o.aside ?? 0) * min(t, 1) - there) - clear(o) + 0.1; if (off < 0) { const its = max(0, o.v), left = max(0, gap * share - (a.stop ? 1.5 : o.v > 1 ? 2 : 4.5 + long * 0.4)); v = min(v, max(off > -0.2 && !a.stop ? 4 : 0, its + (moved ? max(0, fast - its) * left / (40 + 5 * long) : sqrt(2 * brake * 0.8 * left)))); } // a tight gap: past at walking pace
     }
     return v;
   };
@@ -537,13 +537,14 @@ export function stepRival(a, route, others, dt, slope = 0) {
   }
   a.goal = to;
   // Shut in: it backs up until there is room to steer round. After the third try it pushes through, or a jam would end its race.
-  a.shut = abs(a.v) < 0.5 && target < 0.5 && !a.stop ? a.shut + dt : 0; if (a.s > a.jam + long + 5) a.tries = 0; // only new ground counts, not the way it backed up
+  const stands = near.some(([o, gap]) => gap < 5 + long * 0.45 && abs(o.v) < 1); // nobody backs up from something that drives on
+  a.shut = abs(a.v) < 0.5 && target < 0.5 && !a.stop && stands ? a.shut + dt : 0; if (a.s > a.jam + long + 5) a.tries = 0; // only new ground counts, not the way it backed up
   const boxed = others.some(o => o !== a && o.s < a.s && a.s - o.s - (long + o.spec.long) / 2 < 1.5 && abs(o.lat - a.lat) < clear(o));
-  if (a.shut > 4 / long && !a.back) { a.back = boxed ? 0 : 2.5; a.shut = 0; if (!a.tries++) a.jam = a.s; } // a short one needs less room, so it waits longer first; nobody waits for a way back that is blocked too
+  if (a.shut > 0.6 && !a.back) { a.back = boxed ? 0 : 2.5; a.shut = 0; if (!a.tries++) a.jam = a.s; } // nobody waits for a way back that is blocked too
   // Wedged against something it saw no need to brake for: the same, after 3 s without getting any further.
   if (a.s > a.far + 1 || a.stop) { a.far = a.s; a.idle = 0; } else a.idle += dt;
   if (a.idle > 3 && !a.back) { a.idle = -3; a.far = a.s; a.back = boxed ? 0 : 2.5; if (a.tries > 2) a.tries = 0; else if (!a.tries++) a.jam = a.s; }
-  a.back = near.some(([, gap]) => gap < 7) ? max(0, a.back - dt) : 0;
+  a.back = stands && target < 1.5 ? max(0, a.back - dt) : 0;
   if (a.tries > 2) target = max(target, 4); else if (a.back) target = boxed ? 0 : -2.5;
   if (a.stop) target = min(target, sqrt(2 * a.slowing * max(0, a.stop - a.s)));
   if (a.s >= route.length - 3) target = 0;

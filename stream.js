@@ -6,7 +6,7 @@ import * as S from './sim.js';
 export const SECTION = 250, REGION = 1000; // metres; map data is fetched one region at a time
 const BUILD = 600, REMOVE = 800, FETCH = 1300, FORGET = 3000; // distances from the car
 export const RIM = REACH + 6; // sections also know the streets this far outside, to shape the ground and keep trees and cars off them
-const { floor, hypot, max, min, abs } = Math;
+const { floor, hypot, max, min } = Math;
 
 const cutToSquare = (pts, x, z, size) => cutToTile(pts.map(p => ({ x: p[0] - x, y: p[1] - z })), size).map(piece => piece.map(p => [p.x + x, p.y + z]));
 

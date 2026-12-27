@@ -3,7 +3,7 @@ import * as S from './sim.js';
 
 const ZOOM = 12, PX = 256, WORLD = 2 ** ZOOM * PX, STORE = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/';
 export const CELL = 5; // metres between the points of a section's ground
-const { floor, hypot, max, min, abs, PI } = Math;
+const { floor, max, min, PI } = Math;
 // Hills are lower than in reality: the coarse data knows no walls, cuttings or bridges, which keep real streets on a steep slope level.
 const RISE = 0.7;
 const smooth = t => t * t * (3 - 2 * t);

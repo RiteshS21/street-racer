@@ -10,9 +10,9 @@ const SPACE = `uniform sampler2D tDepth; uniform mat4 project; uniform vec2 size
   float dither(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }`;
 
 // The vehicles nearby: `box` is where each one is (x, y, z, yaw) with half its size, `beam` where its lamps are (height, how far in front, how bright).
-const NEAR = 4, INSIDE = `uniform vec4 box[${NEAR}]; uniform vec3 half_[${NEAR}];
+const NEAR = 4, INSIDE = `uniform vec4 box[${NEAR}]; uniform vec3 half_[${NEAR}]; uniform vec2 tilt[${NEAR}];
   bool inside(vec3 w) {
-    for (int i = 0; i < ${NEAR}; i++) { vec3 d = w - box[i].xyz, h = half_[i]; if (d.y < 0.0 || d.y > h.y || dot(d.xz, d.xz) > dot(h.xz, h.xz)) continue; float s = sin(box[i].w), c = cos(box[i].w); if (abs(c * d.x - s * d.z) < h.x && abs(s * d.x + c * d.z) < h.z) return true; }
+    for (int i = 0; i < ${NEAR}; i++) { vec3 d = w - box[i].xyz, h = half_[i]; if (d.y < 0.36 + dot(tilt[i], d.xz) || d.y > h.y || dot(d.xz, d.xz) > dot(h.xz, h.xz)) continue; float s = sin(box[i].w), c = cos(box[i].w); if (abs(c * d.x - s * d.z) < h.x && abs(s * d.x + c * d.z) < h.z) return true; }
     return false; }`;
 
 const CELLS = [16, 64];
@@ -24,7 +24,7 @@ export function makeCinema(renderer, sunDir, sea) {
   const smooth = new THREE.WebGLRenderTarget(1, 1, half), corners = new THREE.WebGLRenderTarget(1, 1, half), mirror = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType });
   const shared = { tScene: { value: picture.texture }, tDepth: { value: picture.depthTexture }, project: { value: new THREE.Matrix4() }, world: { value: new THREE.Matrix4() }, view: { value: new THREE.Matrix4() },
     tBright: { value: bright.texture }, tAir: { value: air.texture }, tGlare: { value: glare.texture }, tSea: { value: sea }, sun: { value: sunDir }, sunAt: { value: new THREE.Vector3() }, lumps: { value: noise3() }, time: clock, size: { value: new THREE.Vector2() },
-    day: look.day, sunny: look.sunny, wet: look.wet, snow: look.snow, box: { value: Array.from({ length: NEAR }, () => new THREE.Vector4()) }, half_: { value: Array.from({ length: NEAR }, () => new THREE.Vector3()) }, beam: { value: Array.from({ length: NEAR }, () => new THREE.Vector3()) },
+    day: look.day, sunny: look.sunny, wet: look.wet, snow: look.snow, box: { value: Array.from({ length: NEAR }, () => new THREE.Vector4()) }, half_: { value: Array.from({ length: NEAR }, () => new THREE.Vector3()) }, tilt: { value: Array.from({ length: NEAR }, () => new THREE.Vector2()) }, beam: { value: Array.from({ length: NEAR }, () => new THREE.Vector3()) },
     before: { value: new THREE.Matrix4() }, much: { value: 0 }, tBlurred: { value: picture.texture }, tCorners: { value: corners.texture }, shade: { value: 0 }, tMirror: { value: mirror.texture }, mirrorAt: { value: new THREE.Matrix4() }, level: { value: 0 }, mirrors: { value: 0 } };
   // One broken pixel here would spread over the whole picture, so everything is limited first.
   const pickBright = screen(shared, `varying vec2 vUv; uniform sampler2D tScene; uniform vec2 size;
@@ -152,7 +152,7 @@ export function makeCinema(renderer, sunDir, sea) {
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
     }`);
-  const size = shared.size.value, now = new THREE.Vector2(), p = new THREE.Vector3(), ahead = new THREE.Vector3(), eye = new THREE.PerspectiveCamera(), flip = new THREE.Matrix4(), plane = new THREE.Plane(), cut = new THREE.Vector4(), q = new THREE.Vector4(), last = new THREE.Vector3(), turned = new THREE.Quaternion();
+  const size = shared.size.value, now = new THREE.Vector2(), p = new THREE.Vector3(), ahead = new THREE.Vector3(), eye = new THREE.PerspectiveCamera(), plane = new THREE.Plane(), cut = new THREE.Vector4(), q = new THREE.Vector4(), last = new THREE.Vector3(), turned = new THREE.Quaternion();
   // Asks the graphics card now and then, without waiting for it: is water in sight? The answer comes a few frames later.
   const gl = renderer.getContext(); let query = null, found = true, fade = 1;
   function lookForWater() {
@@ -173,8 +173,8 @@ export function makeCinema(renderer, sunDir, sea) {
   return {
     target: picture, sunshine: 1, // how much of the sun comes through the weather
     rich: true, blur: true, water: null, hidden: [], dt: 0, // rich: with the costly effects; water: the height of the surface that mirrors, if any; hidden: not worth mirroring
-    near(list) { // [{ x, y, z, yaw, spec, light }], the player first
-      for (let i = 0; i < NEAR; i++) { const v = list[i]; if (!v) { shared.box.value[i].set(0, -1e6, 0, 0); shared.beam.value[i].z = 0; continue; } const [, y, z] = v.spec.lamps[0]; shared.box.value[i].set(v.x, v.y - 0.3, v.z, v.yaw); shared.half_.value[i].set(v.spec.wide / 2 + 0.2, v.spec.tall + 0.5, v.spec.long / 2 + 0.2); shared.beam.value[i].set(y + 0.3, z, v.light); }
+    near(list) { // [{ x, y, z, yaw, slope, spec, light }], the player first
+      for (let i = 0; i < NEAR; i++) { const v = list[i]; if (!v) { shared.box.value[i].set(0, -1e6, 0, 0); shared.beam.value[i].z = 0; continue; } const [, y, z] = v.spec.lamps[0]; shared.box.value[i].set(v.x, v.y - 0.3, v.z, v.yaw); shared.tilt.value[i].set(...v.slope); shared.half_.value[i].set(v.spec.wide / 2 + 0.2, v.spec.tall + 0.5, v.spec.long / 2 + 0.2); shared.beam.value[i].set(y + 0.3, z, v.light); }
     },
     dispose() { picture.depthTexture.dispose(); for (const t of [picture, bright, air, glare, cells, smooth, corners, mirror]) t.dispose(); },
     draw(scene, camera) {

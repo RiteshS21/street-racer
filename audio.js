@@ -19,8 +19,9 @@ function cycle(ctx, cylinders) {
 export function makeAudio(ctx) {
   const out = ctx.createGain(), limit = ctx.createDynamicsCompressor(), master = ctx.createGain(), waves = new Map();
   master.gain.value = 0.7; Object.assign(limit.threshold, { value: -10 }); limit.ratio.value = 12; limit.attack.value = 0.003; limit.release.value = 0.2;
-  out.connect(limit).connect(master).connect(ctx.destination);
   const gain = (to, v = 0) => { const g = ctx.createGain(); g.gain.value = v; g.connect(to); return g; };
+  const last = ctx.createWaveShaper(); last.curve = Float32Array.from({ length: 2049 }, (_, i) => { const x = i / 512 - 2, l = abs(x); return l < 0.7 ? x : Math.sign(x) * (0.7 + 0.28 * tanh((l - 0.7) / 0.28)); }); // rounds off what the compressor is too slow for, or a crash with siren and horn would crackle
+  out.connect(limit).connect(master).connect(gain(last, 0.5)); last.connect(ctx.destination);
   const filter = (to, type, f, q = 0.7) => { const b = ctx.createBiquadFilter(); b.type = type; b.frequency.value = f; b.Q.value = q; b.connect(to); return b; };
   const buf = ctx.createBuffer(1, ctx.sampleRate * 3, ctx.sampleRate), d = buf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
   const noise = (to, rate = 1) => { const s = ctx.createBufferSource(); s.buffer = buf; s.loop = true; s.playbackRate.value = rate; s.connect(to); s.start(0, Math.random() * 3); return s; };

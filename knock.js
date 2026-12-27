@@ -12,7 +12,7 @@ const UP = new THREE.Vector3(0, 1, 0), DRAWN = 100, LET_GO = 180, REACH = 45, MO
 /* ---------- physics ---------- */
 // height(x, z): the ground. Sections come from buildSection: { x, z, segments, loose: [{ kind, x, z, yaw }] }.
 export function createLoose(height, walls) {
-  const known = new Map(), drivers = new Map(), q = new THREE.Quaternion(), n = new THREE.Vector3(); let R = null, world = null;
+  const known = new Map(), drivers = new Map(), q = new THREE.Quaternion(), n = new THREE.Vector3(); let R = null, world = null, owed = 0; // owed: seconds that still have to be simulated
   const lean = (x, z, yaw) => { const [sx, sz] = slopeOf(height, x, z); return new THREE.Quaternion().setFromUnitVectors(UP, n.set(-sx, 1, -sz).normalize()).multiply(q.setFromAxisAngle(UP, yaw)); };
   function solid(s, entry) { // the ground, the walls and the loose things of one section
     const size = SECTION / CELL, heights = new Float32Array((size + 1) ** 2), body = entry.fixed = world.createRigidBody(R.RigidBodyDesc.fixed().setTranslation(s.x, 0, s.z));
@@ -42,7 +42,13 @@ export function createLoose(height, walls) {
   }
   return {
     known,
-    start(rapier) { R = rapier; world = new R.World({ x: 0, y: -9.81, z: 0 }); },
+    start(rapier) {
+      R = rapier; world = new R.World({ x: 0, y: -9.81, z: 0 });
+      // The browser compiles the engine at its first steps, so those are done while loading: two bins and two cones that fall on a patch of ground, and a wall that moves into them.
+      const s = { x: 0, z: 0, segments: [] }, items = ['bin', 'bin', 'cone', 'cone'].map((kind, i) => ({ kind, p: new THREE.Vector3(0, height(0, 0) + 0.6 + i * 0.7, 0), q: new THREE.Quaternion() })), trial = { fixed: null, items }, push = { x: -2, z: 0, yaw: 0, spec: { wide: 2, tall: 1.5, long: 4 } };
+      solid(s, trial); for (const o of items) o.body.wakeUp(); world.timestep = 1 / 30; for (let i = 0; i < 20; i++) { push.x += 0.1; drive(1 / 30, [push], push); world.step(); }
+      release(trial); drive(1, [], push);
+    },
     reset() { for (const { items } of known.values()) for (const o of items) { o.p.copy(o.home.p); o.q.copy(o.home.q); o.awake = false; if (o.body) { o.body.setTranslation(o.p, false); o.body.setRotation(o.q, false); o.body.setLinvel({ x: 0, y: 0, z: 0 }, false); o.body.setAngvel({ x: 0, y: 0, z: 0 }, false); o.body.sleep(); } } },
     // sections: those of the map that are built. Returns the mass of what the player has just run into, in kg.
     step(dt, sections, vehicles, me) {
@@ -52,10 +58,11 @@ export function createLoose(height, walls) {
         let entry = known.get(s);
         if (!entry) known.set(s, entry = { fixed: null, items: s.loose.map(({ kind, x, z, yaw }) => { const turn = lean(x, z, yaw), p = new THREE.Vector3(0, KINDS[kind].half[1], 0).applyQuaternion(turn).add(new THREE.Vector3(x, height(x, z), z)); return { kind, p, q: turn, home: { p: p.clone(), q: turn.clone() }, body: null, awake: false }; }) });
         const away = max(abs(s.x - me.x), abs(s.z - me.z)) - SECTION / 2; entry.near = away < DRAWN;
-        if (away > LET_GO) release(entry); else if (world && entry.near && !entry.fixed && !busy) { busy = true; solid(s, entry); } // one in each frame
+        if (busy || owed || !world) continue; if (away > LET_GO) { busy = !!entry.fixed; release(entry); } else if (entry.near && !entry.fixed) { busy = true; solid(s, entry); } // one in every other frame, so that the engine takes them in one by one too
       }
       if (!world || !dt) return 0;
-      drive(dt, vehicles, me); world.timestep = min(dt, 1 / 15); world.step();
+      owed += dt; if (busy) return 0; // that was enough work for this frame
+      drive(owed, vehicles, me); world.timestep = min(owed, 1 / 15); world.step(); owed = 0;
       for (const { fixed, items } of known.values()) if (fixed) for (const o of items) {
         if (o.body.isSleeping()) { o.awake = false; continue; }
         const { x, y, z } = o.body.translation(), low = height(x, z);
