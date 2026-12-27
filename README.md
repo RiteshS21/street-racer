@@ -21,9 +21,12 @@ Streets that have a name on the map have signs with it.
 | Headlights on or off | L, or the Lights button |
 | Get back on the street | R |
 | Start the race over | Backspace |
+| View: behind the vehicle, further away, or from the driver's seat | C, or the View button |
 | Mute | M |
 
-On a phone, use the buttons on the screen.
+On a phone, use the buttons on the screen. Slide your thumb between Left and Right to steer more or less, and from Gas to Brake without lifting it.
+
+A gamepad works too, if the browser knows its buttons: left stick to steer, right trigger for gas, left trigger to brake, A for the handbrake, B for the horn, Y for the view, up on the cross for the lights, Back to get back on the street, Start to race again.
 
 ## Vehicles
 
@@ -36,7 +39,7 @@ On a phone, use the buttons on the screen.
 
 - **Weather:** sunny, cloudy, rain, fog, snow or sunny after snow. Rain, fog and snow have less grip, for the rivals too, and traffic slows down.
 - **Time of day:** as it is now, sunrise, day, noon, evening, night or midnight. "As it is now" puts the sun where it really stands at your place and time. Headlights come on by themselves in the dark and in bad weather.
-- **Crashes:** a hard hit throws sparks and dust and shakes the camera. The shaking stays off if your system asks for less motion.
+- **Crashes:** a hard hit throws sparks and dust and shakes the camera. The shaking stays off if your system asks for less motion; the camera then doesn't turn further into bends or widen its view with speed either.
 - **Motion blur:** a box in the menu. It starts switched off if your system asks for less motion.
 - **Traffic:** as it is now, empty streets, light, rush hour or traffic jam. Only "as it is now" uses the time of day or live speeds.
 - **Driving style:** calm (gentle; keeps to the speed limit in a free ride), normal, sporty (stronger, sharper) or drift (the tail slides out on the gas).

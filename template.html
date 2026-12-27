@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Street Racer</title>
 <style>
-:root{--sign:#00539f;--ink:#fff;--line:#ffd400;--safe:env(safe-area-inset-bottom)}
+:root{--sign:#00539f;--ink:#fff;--line:#ffd400}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 html,body{margin:0;height:100%;overflow:hidden;background:#2b2d30;color:var(--ink);font:500 17px/1.45 "Overpass","Highway Gothic","Arial Narrow","Roboto Condensed",Arial,sans-serif;overscroll-behavior:none}
@@ -38,7 +38,7 @@ summary{cursor:pointer;font-weight:700;padding:8px 0}details{margin-top:12px;fon
 #key{display:block;width:100%;min-height:44px;margin:4px 0 12px;padding:8px 12px;border:0;border-radius:8px;font:inherit}
 .sign small{display:block;margin-top:14px;font-size:14px;line-height:1.45;color:#dbe9f7}
 a{color:inherit}
-#hud{position:fixed;inset:0;pointer-events:none;text-shadow:0 0 2px #000,0 1px 4px #000,0 0 14px #000a}
+#hud{position:fixed;inset:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);pointer-events:none;text-shadow:0 0 2px #000,0 1px 4px #000,0 0 14px #000a}
 #hud>*{position:absolute}
 #rank,#dial,#credit{background:#15181c99;border-radius:8px;padding:6px 12px}
 #rank{left:16px;top:16px}#pos{font-size:52px;font-weight:800;line-height:1}#time,#gap,#left{font-variant-numeric:tabular-nums}#gap.ahead{color:#7ee08a}
@@ -46,7 +46,7 @@ a{color:inherit}
 #map{right:16px;top:16px;width:170px;height:170px;border-radius:50%;background:#15181cb0}
 #dial{right:16px;bottom:16px;text-align:right}#speed{font-size:84px;font-weight:800;line-height:.9;font-variant-numeric:tabular-nums}
 #limit{position:absolute;right:calc(100% + 10px);bottom:0;width:70px;height:70px;border-radius:50%;border:8px solid #d4000f;background:#fff;color:#14171a;display:grid;place-items:center;font-size:26px;font-weight:800;text-shadow:none}#limit.over{background:#ffd400}
-#chase{top:72px;left:50%;transform:translateX(-50%);width:max-content;max-width:min(560px,calc(100vw - 28px));padding:8px 16px;border-radius:8px;background:#15181ccc;font-weight:700;text-align:center;text-shadow:none}#chase.on{background:linear-gradient(90deg,#a3121b var(--part),#15181ccc 0);border-left:10px solid #e0202b;border-right:10px solid #2f6bff}
+#chase{top:72px;left:50%;transform:translateX(-50%);width:max-content;max-width:min(560px,calc(100% - 404px));padding:8px 16px;border-radius:8px;background:#15181ccc;font-weight:700;text-align:center;text-shadow:none}#chase.on{background:linear-gradient(90deg,#a3121b var(--part),#15181ccc 0);border-left:10px solid #e0202b;border-right:10px solid #2f6bff}
 #chase.lost{background:linear-gradient(90deg,#1d6b3c var(--part),#15181ccc 0)}
 @media(prefers-reduced-motion:no-preference){#chase.on{animation:beacon 1s steps(2,jump-none) infinite}}@keyframes beacon{to{border-left-color:#2f6bff;border-right-color:#e0202b}}
 #revs{--revs:0%;width:150px;height:9px;margin:4px 0 4px auto;border-radius:5px;background:linear-gradient(90deg,#fff 0 60%,var(--line) 78%,#ff4a3d 92%);position:relative;overflow:hidden}
@@ -55,13 +55,16 @@ a{color:inherit}
 #warn{inset:auto 0 32%;text-align:center;font-weight:700;color:#ffe250;font-size:20px}
 #credit{left:16px;right:310px;bottom:12px;width:fit-content;max-width:620px;font-size:12px;line-height:1.35;pointer-events:auto}#credit details{display:inline;margin:0;font-size:inherit}#credit summary{display:inline;padding:0;font-weight:inherit;text-decoration:underline}
 #tools{right:16px;top:204px;display:grid;grid-template-columns:1fr 1fr;gap:8px}#tools button{pointer-events:auto;touch-action:manipulation;user-select:none;-webkit-user-select:none;min-height:44px;padding:6px 14px;background:#15181cb0;color:#fff}#tools button[aria-pressed=true]{background:var(--line);color:#14171a;text-shadow:none}
-#pads{display:none;inset:auto 14px calc(38px + var(--safe));justify-content:space-between}
-#pads div{display:flex;gap:10px}
+#pads{display:none;inset:auto 14px 56px;justify-content:space-between}
+#pads div{display:flex;gap:10px;pointer-events:auto;touch-action:none}
 #pads button{pointer-events:auto;touch-action:none;user-select:none;-webkit-user-select:none;width:min(76px,20vw);height:min(76px,20vw);padding:0;border-radius:50%;background:#15181c99;color:#fff;box-shadow:inset 0 0 0 2px #fff9}
-@media(pointer:coarse){#pads{display:flex}#dial{bottom:calc(130px + var(--safe))}#speed{font-size:60px}#credit{right:14px;bottom:8px;font-size:11px}}
-@media(max-height:450px){#tools{top:72px;right:196px}#chase{left:14px;transform:none;max-width:calc(100vw - 400px)}}
-@media(max-height:450px) and (pointer:coarse){#dial{right:196px}}
-@media(max-width:600px){#map{width:118px;height:118px}#tools{top:142px;right:14px}#rank{left:14px;top:8px}#pos{font-size:40px}#chase{top:246px}#limit{width:54px;height:54px;border-width:6px;font-size:20px}#name{top:112px;max-width:56vw;left:14px;transform:none;font-size:15px;padding:4px 12px}#pads{bottom:calc(76px + var(--safe))}#dial{bottom:calc(168px + var(--safe))}#count{font-size:100px}#credit{left:14px;bottom:8px;right:14px;font-size:11px;line-height:1.35}}
+@media(pointer:coarse){#pads{display:flex}#dial{bottom:142px}#speed{font-size:60px}#credit{right:14px;bottom:8px;font-size:11px}}
+@media(max-height:560px) and (orientation:landscape){#rank{left:14px;top:8px;display:flex;gap:10px;align-items:center;min-height:44px}#pos{font-size:28px}#pos:empty,#time:empty{display:none}#name{left:14px;top:58px;transform:none;max-width:calc(100% - 158px);font-size:15px;padding:4px 12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ #map{right:14px;top:60px;width:110px;height:110px}#tools{right:14px;top:8px;grid-template-columns:repeat(5,auto);gap:6px}#tools button{padding:4px;min-width:44px;font-size:13px}#chase{left:14px;top:58px;transform:none;max-width:calc(100% - 152px);padding:4px 12px;font-size:14px;line-height:1.35}#hud:has(#chase:not([hidden])) #name{display:none}#warn{inset:auto 290px 70px 14px;font-size:15px}}
+@media(max-height:560px) and (orientation:landscape) and (pointer:coarse){#warn{inset:auto 200px 62px}#dial{left:14px;right:auto;bottom:136px;padding:4px 12px;font-size:13px}#speed{font-size:40px}#revs{width:110px}#limit{left:calc(100% + 10px);right:auto;width:54px;height:54px;border-width:6px;font-size:20px}}
+@media(max-width:600px) and (orientation:portrait){#rank{left:14px;top:8px}#pos{font-size:40px}#map{right:14px;top:8px;width:118px;height:118px}#name{top:116px;max-width:calc(100% - 156px);left:14px;transform:none;font-size:15px;padding:4px 12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#tools{top:156px;right:14px;grid-template-columns:repeat(5,auto);gap:6px}#tools button{padding:4px 7px;min-width:44px;font-size:14px}#chase{top:208px;max-width:calc(100% - 28px);font-size:15px;line-height:1.35}
+ #limit{width:54px;height:54px;border-width:6px;font-size:20px}#pads{bottom:66px}#dial{bottom:calc(74px + min(76px,20vw))}#warn{inset:auto 14px calc(190px + min(76px,20vw));font-size:16px;line-height:1.3}#speed{font-size:60px}#count{font-size:100px}#credit{left:14px;bottom:8px;right:14px;font-size:11px;line-height:1.35}}
+@media(max-height:600px) and (orientation:portrait){#hud:has(#chase:not([hidden])) #warn{inset:50px 152px auto 14px}#hud:has(#chase:not([hidden])):has(#warn:not(:empty)) #name{display:none}}
 #pick{position:fixed;inset:0;overflow:auto;padding:14px;display:flex;flex-direction:column;align-items:center;gap:12px;background:var(--sign);text-align:center}
 #pick h2{margin:0;font-size:clamp(24px,5vw,34px)}#pick p{margin:0;min-height:1.45em}#pick .row{justify-content:center}
 #plan{width:min(94vw,100vh - 210px);min-width:260px;aspect-ratio:1;border-radius:12px;background:#dfe5da;cursor:crosshair;touch-action:manipulation}
@@ -88,7 +91,7 @@ a{color:inherit}
     <p>Without a key, the traffic is simulated from the time of day. With your own free key from <a href="https://developer.tomtom.com/user/register" target="_blank" rel="noopener">TomTom</a>, it runs as fast or as slow as the real streets do right now. The vehicles themselves stay simulated: nobody publishes where each real car is.</p>
     <label for="key">TomTom key</label><input id="key" type="password" autocomplete="off" spellcheck="false">
     <p>The key stays in this browser and goes only to TomTom, which then also sees the 2 km map squares you drive in.</p></details>
-  <small>Arrow keys or WASD to drive, Space for the handbrake, H for the horn, L for the headlights, R to get back on the street, Backspace to start a race over, M to mute. On a phone, use the buttons on screen.</small>
+  <small>Arrow keys or WASD to drive, Space for the handbrake, H for the horn, L for the headlights, R to get back on the street, C for another view, Backspace to start a race over, M to mute. On a phone, use the buttons on screen: slide your thumb between Left and Right to steer more or less. A gamepad works too: left stick to steer, right trigger for gas, left trigger to brake.</small>
   <small>The map comes from Overture Maps, stored on Amazon, which sees only the 2 km map squares you load. Land heights by Mapzen, also stored on Amazon, come in 7 km squares. If that fails, your location, rounded to about 100 m, goes to a backup map server. Your choices and best times stay in this browser. Where no buildings are mapped at all, the game invents some. This is a game: don't play it while driving.</small>
 </div></main>
 <div id="pick" hidden><h2 id="ask">Tap the start of your race</h2>
@@ -99,16 +102,16 @@ a{color:inherit}
   <div id="rank"><div id="pos"></div><div><span id="time"></span> <span id="gap"></span></div><div id="left"></div></div>
   <div id="name"><span id="street"></span></div>
   <canvas id="map" width="340" height="340" aria-hidden="true"></canvas>
-  <div id="tools"><button id="menu">Menu</button><button id="reset">Reset</button><button id="lights" aria-pressed="false">Lights</button><button data-hold="horn">Horn</button></div>
+  <div id="tools"><button id="menu">Menu</button><button id="reset">Reset</button><button id="lights" aria-pressed="false">Lights</button><button id="eye">View</button><button data-hold="horn">Horn</button></div>
   <div id="count" aria-live="assertive"></div>
   <div id="warn" role="status"></div>
   <div id="chase" role="status" hidden></div>
   <div id="dial"><div id="limit" aria-label="Speed limit" hidden></div><div id="speed"></div><div id="revs" aria-hidden="true"></div>km/h, gear <span id="gear"></span></div>
   <div id="pads">
-    <div><button data-hold="left" aria-label="Steer left">Left</button><button data-hold="right" aria-label="Steer right">Right</button></div>
+    <div><button aria-label="Steer left">Left</button><button aria-label="Steer right">Right</button></div>
     <div><button data-hold="brake">Brake</button><button data-hold="gas">Gas</button></div>
   </div>
-  <div id="credit"><span id="flow"></span> Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>, <a href="https://docs.overturemaps.org/attribution/" target="_blank" rel="noopener">Overture Maps</a>, Microsoft, Google. Land heights: Mapzen. <a href="https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CarConcept" target="_blank" rel="noopener">Sports car</a> © Darmstadt Graphics Group, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>, modified. <details><summary>Other vehicle models</summary>BumpkinCZ, Artem P, razor24, ProPolyModels, IanWhittaker, SANYABEAST, drydoctoregg, ROY, danieljorge435 and Aditya Graphical, CC BY 4.0, modified. Riders: Microsoft Rocketbox, MIT.</details></div>
+  <div id="credit"><span id="flow"></span> Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>, <a href="https://docs.overturemaps.org/attribution/" target="_blank" rel="noopener">Overture Maps</a>. <details><summary>More credits</summary> Map also from Microsoft and Google. Land heights: Mapzen. <a href="https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CarConcept" target="_blank" rel="noopener">Sports car</a> © Darmstadt Graphics Group, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>, modified. Other vehicle models: BumpkinCZ, Artem P, razor24, ProPolyModels, IanWhittaker, SANYABEAST, drydoctoregg, ROY, danieljorge435 and Aditya Graphical, CC BY 4.0, modified. Riders: Microsoft Rocketbox, MIT.</details></div>
 </div>
 <div id="result" hidden><div class="sign" role="dialog" aria-labelledby="place"><h2 id="place"></h2><p id="note"></p><ol id="table"></ol><div id="swap"></div><button id="again">Race again</button> <button id="new">New race</button> <button id="change" class="quiet">Change vehicle</button></div></div>
 <script type="module">/*GAME*/</script>
