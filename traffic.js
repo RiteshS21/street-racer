@@ -72,37 +72,38 @@ export function createTraffic(grid, { left, count, busy, open = () => true, both
     for (const o of grid.near(x, z, 0.5)) {
       if (o === s || seen.has(o)) continue; seen.add(o);
       const d = hypot(o.ax - x, o.az - z) < 0.5 ? 1 : hypot(o.bx - x, o.bz - z) < 0.5 ? -1 : 0;
-      if (!d || !allowed(o, d) || o.w < t.spec.road || !open(o)) continue;
+      if (!d || !allowed(o, d) || o.w < min(5, t.spec.road) || !open(o)) continue;
       const turn = abs(S.wrap(heading(o, d) - yaw)); if (turn > 2.6) continue;
-      const weight = (turn < 0.5 ? 4 : 1) * o.w * (kind(o) === 'service' ? 0.05 : 1);
-      ways.push([o, d, weight]); sum += weight;
+      const weight = (turn < 0.5 ? 4 : 1) * o.w * (kind(o) === 'service' ? 0.05 : 1) * (o.w < t.spec.road ? 1e-3 : 1); // too narrow for a lorry, but better than standing there for ever
+      ways.push([o, d, weight, S.wrap(heading(o, d) - yaw)]); sum += weight;
     }
-    let k = rnd() * sum; return ways.find(w => (k -= w[2]) < 0);
+    let k = rnd() * sum; const way = ways.find(w => (k -= w[2]) < 0); if (way && (ways.length < 2 || abs(way[3]) < 0.5)) way[3] = 0; return way; // a bend is no turning
   }
   function plan(t) { // keeps the route known for 45 m ahead
     let far = -t.along; for (const p of t.path) far += p.long;
     while (far < 45 && !t.end) {
       const { s, dir } = t.path.at(-1), way = next(t, s, dir);
       if (!way) { t.end = true; break; }
-      const p = { s: way[0], dir: way[1], long: long(way[0]), yaw: heading(way[0], way[1]) };
+      const p = { s: way[0], dir: way[1], long: long(way[0]), yaw: heading(way[0], way[1]), turning: way[3] };
       t.path.push(p); far += p.long;
     }
   }
   function lanePoint(t, d) { // d metres on from the last point used
     let i = 0, along = t.along + d;
     while (i < t.path.length - 1 && along > t.path[i].long) along -= t.path[i++].long;
-    const p = t.path[i], k = min(along, p.long) * p.dir, sx = p.dir > 0 ? p.s.ax : p.s.bx, sz = p.dir > 0 ? p.s.az : p.s.bz, o = lane(t, p.s);
-    return { i, along: min(along, p.long), x: sx + (p.s.bx - p.s.ax) / p.long * k + cos(p.yaw) * o, z: sz + (p.s.bz - p.s.az) / p.long * k - sin(p.yaw) * o, yaw: p.yaw };
+    const p = t.path[i], k = min(along, p.long) * p.dir, sx = p.dir > 0 ? p.s.ax : p.s.bx, sz = p.dir > 0 ? p.s.az : p.s.bz, mid = lane(t, p.s), edge = max(abs(mid), p.s.w / 2 - t.spec.wide / 2 + 0.2), o = S.clamp(mid + t.off, -edge, edge);
+    return { i, along: min(along, p.long), x: sx + (p.s.bx - p.s.ax) / p.long * k + cos(p.yaw) * o, z: sz + (p.s.bz - p.s.az) / p.long * k - sin(p.yaw) * o, yaw: p.yaw, o, mid, edge };
   }
   function spawn(me, near, now) {
     const a = rnd() * 2 * PI, r = near + rnd() * (FAR - near), x = me.x + sin(a) * r, z = me.z + cos(a) * r; let s = null, best = 25;
+    if (now === undefined && r < 320 && cos(a - me.yaw) > 0.5) return; // not where the player would see it appear
     for (const o of grid.near(x, z, 25)) { const d = S.distToSegment(x, z, o) - (kind(o) === 'service' ? -20 : o.w); if (d < best) { best = d; s = o; } } // big roads carry more
     if (!s || long(s) < 0.5) return;
     const spec = pick(), dir = (!bothWays && s.oneway) || (rnd() < 0.5 ? 1 : -1);
     if (s.w < spec.road || !allowed(s, dir) || !open(s)) return;
     const flow = live(x, z, heading(s, dir)), crowd = flow ? 1.3 - flow.level : 0.8;
     if (flow?.closed || rnd() > crowd) return; // slow streets are full streets
-    const t = { spec, side: rnd() < 0.5 ? 1 : -1, path: [{ s, dir, long: long(s), yaw: heading(s, dir) }], along: rnd() * long(s), v: 0, kx: 0, kz: 0, kr: 0, spin: 0, stuck: 0, pass: 0, bold: 0.85 + rnd() * 0.3, look: rnd(), at: now };
+    const t = { spec, side: rnd() < 0.5 ? 1 : -1, path: [{ s, dir, long: long(s), yaw: heading(s, dir) }], along: rnd() * long(s), v: 0, off: 0, lead: 0, kx: 0, kz: 0, kr: 0, spin: 0, stuck: 0, pass: 0, bold: 0.85 + rnd() * 0.3, look: rnd(), at: now };
     Object.assign(t, lanePoint(t, 0));
     if ([me, ...all].some(o => hypot(o.x - t.x, o.z - t.z) < 6 + (o.spec.long + spec.long) / 2)) return;
     t.v = speed(t); all.push(t);
@@ -117,12 +118,36 @@ export function createTraffic(grid, { left, count, busy, open = () => true, both
   function clear(x, z, r) { all.splice(0, all.length, ...all.filter(t => hypot(t.x - x, t.z - z) > r)); }
   const wanted = () => traffic.share ?? 0.3 + 0.7 * traffic.busy;
 
-  // racers: the player and the rivals, { x, z, yaw, v, spec }
+  // Moves aside within its street: for a horn or a siren behind it, for someone who comes at it, and round someone who stands in its way.
+  function dodge(t, dt, racers) {
+    let goal = 0, quick = 2; const round = t.round; t.round = null; t.calm = 99;
+    for (const o of t.stuck > 2 + t.look * 3 && t.behind ? [...racers, t.behind] : racers) {
+      const dx = o.x - t.x, dz = o.z - t.z; if (abs(dx) + abs(dz) > 70) continue;
+      const ahead = dx * sin(t.yaw) + dz * cos(t.yaw), same = cos(o.yaw - t.yaw), wide = (t.spec.wide + abs(same) * o.spec.wide + (1 - abs(same)) * o.spec.long) / 2, close = (t.spec.long + o.spec.long) / 2;
+      if (ahead < 0 && !(round && ahead > -close - 1 && abs(o.v) < 1)) { // still beside the one it goes round: stays out
+        if ((o.horn || o.beacon) && ahead > -30 && same > 0.7 && abs(dx * cos(t.yaw) - dz * sin(t.yaw)) < 3.5) { const at = lanePoint(t, 0); goal = Math.sign(at.mid) * at.edge - at.mid; t.calm = max(3, speed(t) * 0.6); }
+        continue;
+      }
+      if (ahead > 45) continue;
+      const at = lanePoint(t, ahead - t.lead), turn = cos(at.yaw), left = dx - (at.x - t.x), aside = left * turn - (dz - (at.z - t.z)) * sin(at.yaw), there = at.o + aside; // there: how far left of the street's middle it is
+      if (cos(o.yaw - at.yaw) < -0.6 && o.v > 4) {
+        if (ahead > close + (t.v + o.v) * 2 || abs(there - at.mid) > wide + 0.5) continue;
+        goal = (abs(there - at.mid) < 0.5 ? Math.sign(at.mid) : Math.sign(at.mid - there)) * at.edge - at.mid; t.calm = 4; quick = 5; if (!(t.waits < 0)) { t.waits = -4; traffic.hoots.push(t); }
+      } else if (abs(o.v) < 1 && ahead < 30 && abs(there - at.mid) < wide + 0.3) { // the nearest way past it that is free
+        const ways = [there + wide + 0.4, there - wide - 0.4].filter(w => abs(w) <= at.edge).sort((a, b) => abs(a - at.mid) - abs(b - at.mid));
+        const way = ways.find(w => w * at.mid > 0 || round || !all.some(c => { const x = c.x - t.x, z = c.z - t.z, far = x * sin(t.yaw) + z * cos(t.yaw); return c !== t && c !== o && (c.v > 0.5 || c.look > t.look) && far > 0 && far < ahead + 15 + c.v * 4 && cos(c.yaw - t.yaw) < -0.5 && abs(x * cos(t.yaw) - z * sin(t.yaw)) < 7; }));
+        if (way !== undefined) { goal = way - at.mid; t.round = o; t.calm = 4; }
+      }
+    }
+    t.off += S.clamp(goal - t.off, -quick * dt, quick * dt);
+  }
+
+  // racers: the player and the rivals, { x, z, yaw, v, spec }; horn: it hoots, beacon: it has a siren
   function step(dt, me, racers) {
     for (let i = all.length - 1; i >= 0; i--) { const d = hypot(all[i].x - me.x, all[i].z - me.z); if (d > GONE || (all[i].lost && d > 60)) all.splice(i, 1); }
     for (let i = 0; i < 6 && all.length < count * wanted(); i++) spawn(me, NEAR);
     for (const t of all) {
-      plan(t);
+      plan(t); dodge(t, dt, racers);
       const reach = 3 + t.spec.long * 0.35 + t.v * 0.45, to = lanePoint(t, 0);
       // Slide the point it steers for along the lane, so that it stays `reach` ahead.
       let gap = hypot(to.x - t.x, to.z - t.z), aim = to;
@@ -132,13 +157,16 @@ export function createTraffic(grid, { left, count, busy, open = () => true, both
         gap = hypot(aim.x - t.x, aim.z - t.z);
         if (t.end && t.path.length === 1 && t.along >= t.path[0].long) break;
       }
+      t.lead = gap; // the point it steers for is so far ahead of it
       const bend = S.wrap(atan2(aim.x - t.x, aim.z - t.z) - t.yaw), last = t.path[0];
-      let want = t.pass > 0 ? min(4, speed(t)) : speed(t);
+      let want = min(t.calm, t.pass > 0 ? min(4, speed(t)) : speed(t)); t.behind = null;
       want = min(want, 2.5 + 3.2 / max(0.1, abs(bend)));
+      t.signal = t.round ? Math.sign(t.off) : last.turning && t.along < gap + 3 ? Math.sign(last.turning) : 0; // the side it indicates to: 1 left, -1 right
       let d = last.long - t.along + gap; // slow down in time for the corners ahead
       for (let k = 1; k < t.path.length; k++) {
         const turn = abs(S.wrap(t.path[k].yaw - t.path[k - 1].yaw));
         if (turn > 0.15) want = min(want, sqrt((2.5 + 2.5 / turn) ** 2 + 5 * max(0, d - reach)));
+        if (!t.signal && t.path[k].turning && d - reach < 30) t.signal = Math.sign(t.path[k].turning);
         d += t.path[k].long;
       }
       if (t.end) want = min(want, sqrt(5 * max(0, d - reach)));
@@ -147,22 +175,27 @@ export function createTraffic(grid, { left, count, busy, open = () => true, both
         const p = t.path.at(-1);
         if (allowed(p.s, -p.dir)) { t.path = [{ ...p, dir: -p.dir, yaw: heading(p.s, -p.dir) }]; t.along = min(p.long, 0.1); t.end = false; } else t.lost = true;
       }
-      const blocked = way => {
-        const f = [sin(t.yaw), cos(t.yaw)];
+      const blocked = (way, gap) => { // gap: metres it leaves when it stops
+        const f = [sin(t.yaw), cos(t.yaw)], view = min(70, 25 + t.v * 4);
         for (const o of way) {
-          if (o === t) continue;
-          const dx = o.x - t.x, dz = o.z - t.z; if (abs(dx) + abs(dz) > 70) continue;
+          if (o === t || o === t.round) continue;
+          const dx = o.x - t.x, dz = o.z - t.z; if (abs(dx) + abs(dz) > view) continue;
           const ahead = dx * f[0] + dz * f[1], aside = abs(dx * f[1] - dz * f[0]), same = cos(o.yaw - t.yaw), room = ahead - t.spec.long / 2 - (abs(same) * o.spec.long + (1 - abs(same)) * o.spec.wide) / 2;
+          const cut = sin(t.yaw - o.yaw); // at a crossing: whoever gets there first goes first, and a racer always does
+          if (abs(cut) > 0.5) {
+            const mine = (dx * cos(o.yaw) - dz * sin(o.yaw)) / cut, its = (dx * f[1] - dz * f[0]) / cut, stop = mine - (o.spec.wide + t.spec.long) / 2 - 1, when = mine / max(2, t.v), then = its / max(0.1, o.v);
+            if (stop > 0 && its > 0 && abs(when - then) < 1 + (t.spec.long + o.spec.long) / 2 / max(3, t.v) && (then < when || way !== all)) want = min(want, sqrt(6 * stop));
+          }
           if (ahead < 0.5 || aside > (t.spec.wide + abs(same) * o.spec.wide + (1 - abs(same)) * o.spec.long) / 2 + 0.25) continue;
           if (room > 4 + t.v * 1.2 + t.v * t.v / 8) continue;
-          want = min(want, max(0, o.v * same * 0.95) + sqrt(6 * max(0, room - 1.6)));
+          const most = max(0, o.v * same * 0.95) + sqrt(6 * max(0, room - gap)); if (most < want) { want = most; t.behind = o; }
         }
       };
-      const freely = want; blocked(racers); const alone = want;
-      t.waits = freely > 2 && alone < 0.5 && t.v < 1 ? (t.waits ?? 0) + dt : 0; // a racer is in the way: it hoots
-      if (t.waits > 1.5 + t.look * 2) { t.waits = -4; traffic.hoots.push(t); } if (t.pass <= 0) blocked(all);
+      const freely = want; blocked(racers, 5); const alone = want;
+      t.waits = t.waits < 0 || (freely > 2 && alone < 0.5 && t.v < 1) ? (t.waits ?? 0) + dt : 0; // a racer is in the way: it hoots
+      if (t.waits > 1.5 + t.look * 2) { t.waits = -4; traffic.hoots.push(t); } if (t.pass <= 0) blocked(all, 1.6);
       // Two that wait for each other would wait for ever, so after a while one edges past.
-      t.stuck = t.v < 0.4 && alone > 1 ? t.stuck + dt : 0; t.pass = t.stuck > 3 + t.look * 4 ? 2.5 : t.pass - dt;
+      t.stuck = t.v < 0.4 && alone > 1 ? t.stuck + dt : 0; t.pass = t.stuck > 3 + t.look * 4 && !(t.behind?.pass > 0) ? 2.5 : t.pass - dt;
       t.dazed = max(0, (t.dazed ?? 0) - dt); if (hypot(t.kx, t.kz) > 1.5) t.dazed = 2.5; if (t.dazed) want = 0;
 
       t.v = max(0, t.v + S.clamp(want - t.v, -7 * dt, min(2.6, t.spec.power * 0.5 / t.spec.mass / max(2, t.v)) * dt));
