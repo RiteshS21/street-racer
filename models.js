@@ -48,6 +48,18 @@ export async function makeView(spec, color) {
   return { root, tilt, wheels, spin: 0, up: new THREE.Vector3(0, 1, 0) };
 }
 
+// A police car: the SUV in white, with a lamp bar on the roof and lettering on both sides.
+export async function makePolice(spec) {
+  const view = await makeView(spec, 0xf4f6f8), c = document.createElement('canvas'), g = c.getContext('2d'); c.width = 512; c.height = 96;
+  g.fillStyle = '#12326e'; g.fillRect(0, 0, 512, 96); g.fillStyle = '#fff'; g.font = '700 74px Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('POLICE', 256, 52);
+  const map = new THREE.CanvasTexture(c); map.colorSpace = THREE.SRGBColorSpace;
+  const box = (w, h, d, material, x, y, z) => { const o = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material); o.position.set(x, y, z); view.tilt.add(o); return o; };
+  const lamp = color => new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.5, roughness: 0.2 });
+  box(1.15, 0.05, 0.26, new THREE.MeshStandardMaterial({ color: 0x15171a, roughness: 0.6 }), 0, spec.tall + 0.03, 0); box(0.5, 0.12, 0.22, lamp(0xc80d14), -0.3, spec.tall + 0.11, 0); box(0.5, 0.12, 0.22, lamp(0x1240d0), 0.3, spec.tall + 0.11, 0);
+  for (const side of [-1, 1]) { const o = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 0.32), new THREE.MeshStandardMaterial({ map, roughness: 0.5 })); o.position.set(side * (spec.wide / 2 + 0.012), spec.tall * 0.48, 0); o.rotation.y = side * Math.PI / 2; view.tilt.add(o); }
+  return view;
+}
+
 const COLORS = [0xe9ecef, 0xe9ecef, 0xc3c8cd, 0xc3c8cd, 0x7d848b, 0x23262a, 0x8f1218, 0x1c3f7a, 0x5b4636, 0x2f5d4a].map(c => new THREE.Color(c)), ONLY = { rickshaw: [0xf0b400, 0x1c7a3e, 0xf0b400].map(c => new THREE.Color(c)), bus: [0x9c1b1b, 0x1f4c8f, 0xe4e6e8, 0x2f6b4c].map(c => new THREE.Color(c)) };
 const NEAR = 4; // so many of each type, close to the camera, are drawn in full detail
 // The whole traffic: one draw per part of each vehicle type, however many there are.

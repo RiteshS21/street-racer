@@ -38,11 +38,11 @@ export function split(map, x0, z0, size) {
     for (let i = index(a - rim); i <= index(c + rim); i++) for (let j = index(b - rim); j <= index(d + rim); j++) if (at.has(i + ',' + j)) yield at.get(i + ',' + j);
   };
   const grid = new S.SegmentGrid(), tunnels = new S.SegmentGrid();
-  S.fitRoads(map.roads, map.buildings).forEach(({ pts, w, type, name, tunnel, town, oneway }, id) => {
+  S.fitRoads(map.roads, map.buildings).forEach(({ pts, w, type, name, tunnel, town, oneway, limit }, id) => {
     for (let i = 1; i < pts.length; i++) (tunnel ? tunnels : grid).add(pts[i - 1], pts[i], { w });
     for (const s of touching(pts, RIM)) {
       const x = s.i * SECTION, z = s.j * SECTION;
-      for (const piece of cutToSquare(pts, x, z, SECTION)) if (piece.length > 1) s.roads.push({ pts: piece, w, type, name, tunnel, town, oneway, id });
+      for (const piece of cutToSquare(pts, x, z, SECTION)) if (piece.length > 1) s.roads.push({ pts: piece, w, type, name, tunnel, town, oneway, limit, id });
       for (const piece of cutToSquare(pts, x - RIM, z - RIM, SECTION + 2 * RIM)) if (piece.length > 1) s.around.push({ pts: piece, w, tunnel, id });
     }
   });

@@ -27,13 +27,16 @@ export function makeAudio(ctx) {
   // The player's engine: the firing pulses, through the exhaust, with air rushing in when you press the pedal.
   const engine = gain(out), rough = ctx.createWaveShaper(), tone = filter(rough, 'lowpass', 800), osc = ctx.createOscillator(), body = filter(engine, 'peaking', 140, 1), intake = gain(engine), air = filter(intake, 'bandpass', 900, 0.8);
   body.gain.value = 6; rough.curve = Float32Array.from({ length: 513 }, (_, i) => tanh((i / 256 - 1) * 2.2)); rough.connect(body); osc.connect(tone); osc.start(); noise(air);
-  const skid = hiss('bandpass', 950, 5), squeal = hiss('bandpass', 1450, 14), wind = hiss('lowpass', 500, 0.4), road = hiss('lowpass', 220, 0.5), gravel = hiss('bandpass', 420, 0.6), thud = hiss('lowpass', 160, 1), crunch = hiss('highpass', 1800, 0.5), town = hiss('lowpass', 260, 0.3);
+  const skid = hiss('bandpass', 950, 5), squeal = hiss('bandpass', 1450, 14), wind = hiss('lowpass', 500, 0.4), road = hiss('lowpass', 220, 0.5), gravel = hiss('bandpass', 420, 0.6), thud = hiss('lowpass', 160, 1), crunch = hiss('highpass', 1800, 0.5), town = hiss('lowpass', 260, 0.3), drops = hiss('bandpass', 2600, 0.35);
+  const siren = gain(out), wail = ctx.createOscillator(), sweep = ctx.createOscillator(), swing = gain(wail.frequency, 330); wail.type = 'triangle'; wail.frequency.value = 1000; sweep.frequency.value = 0.42; sweep.connect(swing); wail.connect(siren); wail.start(); sweep.start();
   const others = Array.from({ length: VOICES }, () => { const pan = ctx.createStereoPanner(), g = gain(pan), low = filter(g, 'lowpass', 500), o = ctx.createOscillator(), hum = filter(gain(g, 0.5), 'bandpass', 600, 0.5); pan.connect(out); o.connect(low); o.start(); noise(hum); return { who: null, g: g.gain, pan: pan.pan, low: low.frequency, o }; });
 
   let kind = 0, pitch = 900, gear = 1, dip = 0, load = 0;
   const beep = (f, secs, loud, at = 0, type = 'sine') => { const g = gain(out), o = ctx.createOscillator(), t = ctx.currentTime + at; o.type = type; o.frequency.value = f; o.connect(g); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(loud, t + 0.01); g.gain.setValueAtTime(loud, t + secs * 0.7); g.gain.exponentialRampToValueAtTime(0.0001, t + secs); o.start(t); o.stop(t + secs + 0.02); };
   return {
     ctx, master,
+    rain(loud) { set(drops.g, loud * 0.07, 0.5); },
+    siren(d) { set(siren.gain, d < 400 ? 0.16 / (1 + (d / 22) ** 1.5) : 0, 0.15); }, // d: metres to the nearest police car
     count: go => beep(go ? 1046 : 523, go ? 0.7 : 0.22, 0.22),
     finish: won => (won ? [523, 659, 784, 1046] : [523, 494, 440]).forEach((f, i) => beep(f, i === 3 ? 0.7 : 0.2, 0.16, i * 0.15, 'triangle')),
     horn(t, me, yaw) {

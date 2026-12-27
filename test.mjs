@@ -5,6 +5,8 @@ import { fetchTown, readRoads } from './overture.js';
 import * as S from './sim.js';
 import { VEHICLES } from './vehicles.js';
 import { PbfWriter } from 'pbf';
+import { STYLES, tuned, WEATHER } from './conditions.js';
+import { createPolice, limitOf } from './police.js';
 import { createTraffic, drivesLeft, fetchFlow, flowAt } from './traffic.js';
 import { createLand, cutToGround, shapeGround, slopeOf } from './land.js';
 import { inPuddle, ridges, seaWaves } from './nature.js';
@@ -225,6 +227,32 @@ for (const r of map.roads) for (let i = 1; i < r.pts.length; i++) roads.add(r.pt
       assert(!now.off && S.onCourse(chosen, c.x, c.z, 0.5), `${car.id} left the course at ${at} m`);
     }
   }
+}
+// Weather and driving style change the vehicle: longer braking on snow, less power when calm, a tail that comes out when drifting.
+{
+  const brake = w => { const c = S.newCar(0, 0, 0, tuned(car, STYLES.normal, WEATHER[w])); c.vx = 25; while (c.vx > 0.5) S.stepCar(c, { gas: 0, brake: 1, steer: 0, handbrake: false }, true, DT); return c.z; };
+  const [dry, wet, white] = ['sunny', 'rain', 'snow'].map(brake); assert(dry * 1.2 < wet && wet * 1.2 < white, `braking takes ${dry}, ${wet}, ${white} m`);
+  const slide = style => { const c = S.newCar(0, 0, 0, tuned(car, STYLES[style], WEATHER.sunny)); let most = 0; c.vx = 16; for (let i = 0; i < 360; i++) { S.stepCar(c, { gas: 1, brake: 0, steer: 1, handbrake: false }, true, DT); most = Math.max(most, Math.abs(Math.atan2(c.vy, c.vx))); } assert(most < 1, `${style} spins: ${most}`); return most; };
+  assert(slide('drift') > slide('normal') + 0.3, `drift ${slide('drift')}, normal ${slide('normal')}`);
+  assert.equal(limitOf({ type: 'primary', limit: 0 }), 60); assert.equal(limitOf({ type: 'motorway_link', limit: 90 }), 90);
+  const [mph] = S.parseMap({ elements: [{ type: 'way', tags: { highway: 'primary', maxspeed: '30 mph' }, geometry: [{ lat: 0, lon: 0 }, { lat: 0.001, lon: 0 }] }] }, 0, 0).roads; assert.equal(mph.limit, 48);
+}
+// The police: what counts as an offence, and a chase along a real street that ends caught or away.
+{
+  const street = { ax: 0, az: 0, bx: 0, bz: 1000, w: 8, type: 'primary', limit: 50, oneway: 0 };
+  const seen = (speed, x, yaw, road, secs = 6, hit = 0) => { const p = createPolice(new S.SegmentGrid(), () => false), me = S.newCar(x, 0, yaw, car); me.vx = speed; for (let t = 0; t < secs && !p.level; t += DT) { me.z += Math.cos(yaw) * speed * DT; p.step(DT, me, road, t ? 0 : hit, []); } return p.offences.map(o => o.kind).join(); };
+  assert.equal(seen(13, -2, 0, street), '', 'right side, within the limit'); assert.equal(seen(20, -2, 0, street), 'fast'); assert.equal(seen(13, 2, 0, street), 'side');
+  assert.equal(seen(13, 2, 0, { ...street, oneway: 1 }), '', 'either side of a one-way street'); assert.equal(seen(13, 2, Math.PI, { ...street, oneway: 1 }), 'against'); assert.equal(seen(13, -2, 0, street, 1, 5), 'crash');
+  const chase = (speed, stop) => {
+    const p = createPolice(walls, () => false), me = S.newCar(...route.pts[0], route.yaw[0], car); let at = 0, t = 0, most = 0; p.report('fast', 'Speeding');
+    for (; t < 90 && !p.caught && p.level; t += DT) {
+      at = Math.min(at + (t < stop ? speed : 0) * DT, route.line); if (at >= route.line && !stop) break; const q = S.routeAt(route, at); Object.assign(me, { x: q.x, z: q.z, yaw: q.yaw, vx: t < stop && at < route.line ? speed : 0, vy: 0 });
+      p.step(DT, me, null, 0, []); most = Math.max(most, p.cars.length); for (const c of p.cars) assert(Number.isFinite(c.x + c.z + c.vx));
+    }
+    return { p, t, most };
+  };
+  const slow = chase(14, 15); assert(slow.p.caught && slow.most > 0 && slow.t < 40, `not caught: ${slow.t} s, ${slow.most} cars`);
+  const quick = chase(50, 90); assert(quick.p.caught || !quick.p.level, 'the chase must end'); console.log(`ok  police: caught ${(slow.t - 15).toFixed(1)} s after stopping; at 180 km/h: ${quick.p.news} after ${quick.t.toFixed(0)} s`);
 }
 const kept = S.clearRoute(map.buildings, route), invented = S.inventBuildings({ ...map, buildings: kept }, route);
 if (!process.argv[2]) assert(invented.length > 100, 'fills an unmapped town');

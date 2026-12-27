@@ -1,5 +1,6 @@
 // Weather and nature worked out by the graphics card: clouds, waves, puddles and grass.
 import * as THREE from 'three';
+import { look } from './conditions.js';
 
 const { sin, cos, floor, min, max, sqrt, PI, hypot } = Math;
 export const clock = { value: 0 }; // seconds, shared by everything that moves in the wind
@@ -14,9 +15,9 @@ export function screen(uniforms, fragmentShader) {
 }
 
 // Puddles: the same formula for the picture and for the spray under the wheels.
-export const PUDDLE = `float puddle(vec2 p) {
+export const PUDDLE = `float puddle(vec2 p, float wet) {
   float a = sin(p.x * 0.21 + 1.3 * sin(p.y * 0.13)) * sin(p.y * 0.19 + 1.7 * sin(p.x * 0.11)) + 0.12 * sin(p.x * 0.9 + 1.5 * sin(p.y * 0.7)) * sin(p.y * 0.8 + sin(p.x * 1.1));
-  return smoothstep(0.74, 0.84, a); }`;
+  return smoothstep(0.74 - 0.42 * wet, 0.84 - 0.36 * wet, a); }`;
 export const inPuddle = (x, z) => sin(x * 0.21 + 1.3 * sin(z * 0.13)) * sin(z * 0.19 + 1.7 * sin(x * 0.11)) + 0.12 * sin(x * 0.9 + 1.5 * sin(z * 0.7)) * sin(z * 0.8 + sin(x * 1.1)) > 0.79;
 
 /* ---------- noise ---------- */
@@ -75,12 +76,13 @@ export function makeClouds(sky, sunDir, small) {
       }
       gl_FragColor = clamp(vec4(sum, 1.0 - light) * smoothstep(0.03, 0.10, y), 0.0, 20.0);
     }`);
-  const u = sky.material.uniforms; Object.assign(u, { cloudA: { value: targets[0].texture }, cloudB: { value: targets[0].texture }, cloudMix: { value: 0 } });
+  const u = sky.material.uniforms; Object.assign(u, look, { cloudA: { value: targets[0].texture }, cloudB: { value: targets[0].texture }, cloudMix: { value: 0 } });
   u.cloudCoverage.value = 0; // these replace the sky's own flat clouds
-  sky.material.fragmentShader = sky.material.fragmentShader.replace('varying vec3 vWorldPosition;', 'varying vec3 vWorldPosition; uniform sampler2D cloudA, cloudB; uniform float cloudMix;')
+  sky.material.fragmentShader = sky.material.fragmentShader.replace('varying vec3 vWorldPosition;', 'varying vec3 vWorldPosition; uniform sampler2D cloudA, cloudB; uniform float cloudMix, veil; uniform vec3 haze;')
     .replace('gl_FragColor = vec4( min(', `if (direction.y > 0.0) { vec2 at = vec2(atan(direction.z, direction.x) / 6.2831853 + 0.5, sqrt(direction.y)); vec4 c = vec4(0.0); // the average of a few points next to each other hides the grain
         for (int i = 0; i < 5; i++) { vec2 o = at + (i == 0 ? vec2(0.0) : i == 1 ? vec2(1.5, 0.5) : i == 2 ? vec2(-0.5, 1.5) : i == 3 ? vec2(-1.5, -0.5) : vec2(0.5, -1.5)) / vec2(${W}.0, ${H}.0); c += 0.2 * mix(texture2D(cloudA, o), texture2D(cloudB, o), cloudMix); }
         texColor = texColor * (1.0 - c.a) + c.rgb; }
+      texColor = mix(texColor, haze * (1.0 + 0.35 * max(direction.y, 0.0)), veil); // a grey sky, the same grey as the distance
       gl_FragColor = vec4( min(`);
   let back = 1, shown = 0, before = 0, piece = 0, wait = 0, first = true;
   return {

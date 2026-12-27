@@ -108,6 +108,12 @@ function oneWay(rules) {
   return closed.length !== 1 ? undefined : closed[0] === 'backward' ? 'yes' : '-1';
 }
 
+// The highest limit posted along this street, in the words of OpenStreetMap. Limits for some vehicles or times only are left out.
+function speedLimit(rules) {
+  const all = JSON.parse(rules ?? '[]').filter(r => r.max_speed && !r.when).map(r => r.max_speed).sort((a, b) => b.value - a.value);
+  return all.length ? `${all[0].value}${all[0].unit === 'mph' ? ' mph' : ''}` : undefined;
+}
+
 // Streets, cut at the tile edge and given node ids that match wherever two pieces really join.
 export function* readRoads(layers, x, y, nodes) {
   const joints = new Map(), roads = layers.segment;
@@ -117,7 +123,7 @@ export function* readRoads(layers, x, y, nodes) {
     if (p.subtype !== 'road' || !ROADS.test(p.class) || PRIVATE.test(p.subclass)) continue;
     const tunnel = JSON.parse(p.road_flags ?? '[]').filter(r => r.values.includes('is_tunnel')).reduce((sum, { between: [a, b] = [0, 1] }) => sum + b - a, 0);
     // shortcut: tunnels are drawn as open streets on the surface, dig them when the land can have holes
-    const tags = { highway: p.class + (p.subclass === 'link' ? '_link' : ''), name: p['@name'], tunnel: tunnel > 0.5 ? 'yes' : undefined, oneway: oneWay(p.access_restrictions) };
+    const tags = { highway: p.class + (p.subclass === 'link' ? '_link' : ''), name: p['@name'], tunnel: tunnel > 0.5 ? 'yes' : undefined, oneway: oneWay(p.access_restrictions), maxspeed: speedLimit(p.speed_limits) };
     for (const line of f.loadGeometry()) {
       const pts = line.map(q => ({ x: q.x, y: q.y }));
       for (const { connector_id: id } of JSON.parse(p.connectors ?? '[]')) if (joints.has(id)) addJoint(pts, joints.get(id), id);

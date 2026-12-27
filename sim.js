@@ -35,7 +35,7 @@ export function parseMap(osm, lat0, lon0) {
     const pts = e.geometry.map(project);
     if (t.highway) {
       const w = max(WIDTH[t.highway.replace('_link', '')] ?? 7, min(parseInt(t.lanes) || 0, 6) * 3.2);
-      roads.push({ pts, ids: e.nodes, w, type: t.highway, name: t.name ?? '', tunnel: !!t.tunnel && t.tunnel !== 'no',
+      roads.push({ pts, ids: e.nodes, w, type: t.highway, name: t.name ?? '', limit: Math.round((parseFloat(t.maxspeed) || 0) * (/mph/.test(t.maxspeed) ? 1.609 : 1)), tunnel: !!t.tunnel && t.tunnel !== 'no',
         oneway: t.oneway === '-1' ? -1 : t.oneway === 'yes' || t.junction === 'roundabout' || t.highway === 'motorway' ? 1 : 0 }); // 1: only in the direction it is drawn
       continue;
     }
@@ -352,7 +352,7 @@ export function followStreet(c, route, s) {
 // slope, side: how steeply the ground rises ahead of the car and to its left, 0.1 is 10%.
 // input: { gas 0..1, brake 0..1, steer -1..1 (left positive), handbrake bool }
 export function stepCar(c, input, onRoad, dt, slope = 0, side = 0) {
-  const { mass: M, inertia: IZ, a: A, b: B, power: POWER, drag: DRAG, grip, quick } = c.spec, L = A + B, light = 0.034 * M * G;
+  const { mass: M, inertia: IZ, a: A, b: B, power: POWER, drag: DRAG, grip, quick, loose = 0 } = c.spec, L = A + B, light = 0.034 * M * G;
   const v = hypot(c.vx, c.vy), mu = onRoad ? grip : grip * 0.65;
   // Steering lock shrinks with speed to roughly what the front tyres can use.
   const lock = min(0.6, atan(L * mu * G / max(v * v, 1)) + 0.02), goal = input.steer * lock;
@@ -365,6 +365,9 @@ export function stepCar(c, input, onRoad, dt, slope = 0, side = 0) {
   const u = max(abs(c.vx), 2), dir = c.vx < -0.5 ? -1 : 1;
   const af = dir * c.steer - atan2(c.vy + A * c.r, u), ar = -atan2(c.vy - B * c.r, u);
   let fyf = gf * tyre(af), fyr = gr * tyre(ar);
+  // The drift style: on the gas the rear tyres hold less and nothing straightens the car, until it slides at an angle that would end in a spin.
+  const tail = input.brake ? 0 : loose * (c.spec.lean ? 0.5 : 1) * input.gas * clamp((v - 5) / 4, 0, 1) * clamp((0.75 - abs(atan2(c.vy, u))) / 0.35, 0, 1);
+  fyr *= 1 - 0.3 * tail;
   // Traction control and ABS: pedals only get the grip that cornering leaves over.
   const spare = (g, fy) => g * sqrt(max(0.04, 1 - (fy / g) ** 2));
 
@@ -390,9 +393,9 @@ export function stepCar(c, input, onRoad, dt, slope = 0, side = 0) {
   c.r += (A * fyf * cos(c.steer) - B * fyr) / IZ * dt;
   // Stability control: steer the rotation towards what the wheels ask for and the tyres can hold. Off while drifting.
   const hold = 0.95 * mu * G / max(v, 3);
-  if (!input.handbrake) c.r += (clamp(c.vx * Math.tan(c.steer) / L, -hold, hold) - c.r) * min(1, 7 * dt);
+  if (!input.handbrake) c.r += (clamp(c.vx * Math.tan(c.steer) / L, -hold, hold) - c.r) * min(1, (7 - 4.5 * tail) * dt);
   // Keep the car pointing where it goes, so it corners instead of sliding. The handbrake is for sliding.
-  if (!input.handbrake) c.vy += (c.r * B - c.vy) * min(1, 8 * dt);
+  if (!input.handbrake) c.vy += (c.r * B - c.vy) * min(1, (8 - 7.2 * tail) * dt);
   // Slip angles are meaningless near standstill, so blend to pure rolling geometry there.
   const t = clamp((v - 1) / 4, 0, 1);
   c.r = lerp(c.vx * Math.tan(c.steer) / L, c.r, t);

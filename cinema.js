@@ -80,7 +80,7 @@ export function makeCinema(renderer, sunDir, sea) {
     }`);
   const size = shared.size.value, now = new THREE.Vector2(), p = new THREE.Vector3(), ahead = new THREE.Vector3();
   return {
-    target: picture,
+    target: picture, sunshine: 1, // how much of the sun comes through the weather
     dispose() { picture.depthTexture.dispose(); for (const t of [picture, bright, air]) t.dispose(); },
     draw(scene, camera) {
       renderer.getDrawingBufferSize(now);
@@ -88,7 +88,7 @@ export function makeCinema(renderer, sunDir, sea) {
       renderer.setRenderTarget(picture); renderer.render(scene, camera); renderer.setRenderTarget(null);
       shared.unproject.value.copy(camera.projectionMatrixInverse); shared.project.value.copy(camera.projectionMatrix); shared.world.value.copy(camera.matrixWorld); shared.view.value.copy(camera.matrixWorldInverse);
       p.copy(sunDir).multiplyScalar(1000).add(camera.position).project(camera); const facing = camera.getWorldDirection(ahead).dot(sunDir);
-      shared.sunAt.value.set(p.x * 0.5 + 0.5, p.y * 0.5 + 0.5, THREE.MathUtils.smoothstep(facing, 0.3, 0.75));
+      shared.sunAt.value.set(p.x * 0.5 + 0.5, p.y * 0.5 + 0.5, THREE.MathUtils.smoothstep(facing, 0.3, 0.75) * this.sunshine);
       pickBright.draw(renderer, bright); makeAir.draw(renderer, air); lens.draw(renderer, null);
     },
   };

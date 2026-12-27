@@ -8,7 +8,7 @@ A racing game in your browser, on the real streets around you.
 
 1. Choose a mode and a vehicle.
    - **Race:** pick the start and the finish on a map, then beat three rivals. They drive the same type of vehicle as you. The side streets are closed, so nobody can leave the course.
-   - **Free ride:** no rivals and no finish. Go wherever you like; the map keeps loading ahead of you.
+   - **Free ride:** no rivals and no finish. Go wherever you like; the map keeps loading ahead of you. Break a traffic law and the police come.
 2. Click **Use my location** and allow location access, or click **Drive in Monaco**.
 
 Streets that have a name on the map have signs with it.
@@ -28,6 +28,13 @@ On a phone, use the buttons on the screen.
 |:---:|:---:|:---:|:---:|
 | <img src="assets/vehicles/van.webp" width="150" alt=""><br>**Minivan**<br>145 km/h | <img src="assets/vehicles/rickshaw.webp" width="150" alt=""><br>**Auto-rickshaw**<br>80 km/h | <img src="assets/vehicles/scooter.webp" width="150" alt=""><br>**Scooter**<br>105 km/h | <img src="assets/vehicles/motorcycle.webp" width="150" alt=""><br>**Motorcycle**<br>140 km/h |
 | <img src="assets/vehicles/minitruck.webp" width="150" alt=""><br>**Mini truck**<br>125 km/h | <img src="assets/vehicles/truck.webp" width="150" alt=""><br>**Painted lorry**<br>110 km/h | <img src="assets/vehicles/bus.webp" width="150" alt=""><br>**Coach**<br>125 km/h |  |
+
+## Weather, traffic, driving style and police
+
+- **Weather:** sunny, cloudy, rain, fog or snow. Rain, fog and snow have less grip, for the rivals too, and traffic slows down.
+- **Traffic:** as it is now, empty streets, light, rush hour or traffic jam. Only "as it is now" uses the time of day or live speeds.
+- **Driving style:** calm (gentle; keeps to the speed limit in a free ride), normal, sporty (stronger, sharper) or drift (the tail slides out on the gas).
+- **Police, in a free ride only:** they come after you for speeding by more than 10 km/h, hitting a vehicle, driving on the wrong side, or going the wrong way in a one-way street. Up to three cars follow. Stay 150 m away for 10 seconds and they give up; stand still next to them and you are caught. The game doesn't know red lights. Speed limits come from the map; where it has none, the game uses a usual limit for that kind of street.
 
 ## Traffic
 
@@ -56,6 +63,7 @@ The build puts everything into one file, `index.html`. Change the source files b
 | `nature.js` | clouds, waves, puddles, grass, invented mountains |
 | `cinema.js` | reflections, mist, light rays, glow, lens |
 | `sim.js` | Route, physics, collisions |
+| `conditions.js`, `police.js` | Weather, traffic choices, driving styles; offences and the chase |
 | `world.js`, `land.js` | Streets, buildings, trees, hills |
 | `overture.js`, `stream.js`, `worker.js` | Map download and loading while you drive |
 

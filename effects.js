@@ -58,9 +58,15 @@ export function makeEffects(most) {
   // The glow of head and tail lamps. Light is added to the picture, so it shows by day only as much as real lamps do.
   const glow = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: spot(3), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false }), most * 4), tint = new THREE.Color(), away = new THREE.Vector3();
   glow.setColorAt(0, tint); glow.renderOrder = 3; glow.frustumCulled = false;
+  const lamps = { front: 0.35 }; let blink = 0; // front: brighter in bad weather
   function shine(dt, vehicles, camera, ground) {
-    let n = 0;
+    let n = 0; blink = (blink + dt * 2.6) % 1;
     for (const v of vehicles) {
+      if (v.beacon) for (const side of [-1, 1]) { // the police car's red and blue lamps, one after the other
+        if ((blink * 4 | 0) % 2 || (blink < 0.5) !== (side < 0)) continue;
+        p.set(v.x + cos(v.yaw) * side * 0.42, ground(v.x, v.z)[0] + v.spec.tall + 0.12, v.z - sin(v.yaw) * side * 0.42); away.copy(camera.position).sub(p); const d = away.length(); p.addScaledVector(away, 0.15 / d);
+        glow.setMatrixAt(n, m.compose(p, camera.quaternion, s.setScalar(1.5 * (1 + d / 70)))); glow.setColorAt(n++, side < 0 ? tint.setRGB(7, 0.2, 0.2) : tint.setRGB(0.3, 0.7, 8));
+      }
       const speed = v.v ?? v.vx, slower = dt ? ((v.before ?? speed) - speed) / dt : 0; v.before = speed;
       v.brake = v.braking ?? (slower > 1.2 || abs(speed) < 0.2) ? 0.15 : max(0, (v.brake ?? 0) - dt); // a moment longer, so that it does not flicker
       if (n + 4 > most * 4 || hypot(v.x - camera.position.x, v.z - camera.position.z) > 260) continue;
@@ -70,7 +76,7 @@ export function makeEffects(most) {
           const lx = side * cos(tip) - y * sin(tip), ly = side * sin(tip) + y * cos(tip), dx = fz * lx + fx * z, dz = -fx * lx + fz * z;
           p.set(v.x + dx, h + 0.02 + ly + sx * dx + sz * dz, v.z + dz); away.copy(camera.position).sub(p); const d = away.length();
           const facing = (away.x * fx + away.z * fz) / d * (back ? -1 : 1); if (facing < 0.05) continue; // seen from the side or from behind
-          const on = back ? (v.brake > 0 ? 1 : 0.12) : 0.35;
+          const on = back ? (v.brake > 0 ? 1 : 0.12) : lamps.front;
           p.addScaledVector(away, min(0.12, d * 0.1) / d);
           glow.setMatrixAt(n, m.compose(p, camera.quaternion, s.setScalar((back ? 0.42 : 0.5) * (0.7 + 0.3 * on) * (1 + d / 60)))); // a lamp far away still catches the eye
           glow.setColorAt(n++, back ? tint.setRGB(5 * on * facing, 0.12 * on * facing, 0.06 * on * facing) : tint.setRGB(3 * on * facing, 2.9 * on * facing, 2.5 * on * facing));
@@ -109,7 +115,7 @@ export function makeEffects(most) {
 
   group.add(shade, rubber, cloud, glow, streaks);
   return {
-    group, mark, puff, spray, sparks,
+    group, lamps, mark, puff, spray, sparks,
     clear() { dark.fill(0); marks.attributes.color.clearUpdateRanges(); marks.attributes.color.needsUpdate = true; puffs.length = bits.length = 0; },
     draw(dt, vehicles, camera, ground) {
       shade.count = min(most, vehicles.length);

@@ -5,6 +5,7 @@ import { toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import * as S from './sim.js';
 import { clock, makeWaves, PUDDLE, ridges, WAVE_SLOPE } from './nature.js';
+import { look } from './conditions.js';
 import { SECTION, clipArea } from './stream.js';
 import { CELL, cutToGround, shapeGround, SKIRT, slopeOf } from './land.js';
 import treesGlb from './assets/trees.glb';
@@ -138,6 +139,15 @@ class Flat extends Soup {
   disc(x, z, r) { this.face(Array.from({ length: 28 }, (_, i) => [x + cos(i / 14 * PI) * r, z - sin(i / 14 * PI) * r]).map(([a, b]) => [a, b, a, b])); }
 }
 const normalOf = (height, x, z) => { const [sx, sz] = slopeOf(height, x, z), l = hypot(sx, 1, sz); return [-sx / l, 1 / l, -sz / l]; };
+// Snow on whatever faces up.
+function roofed(mat) {
+  mat.onBeforeCompile = s => {
+    s.uniforms.snow = look.snow; s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying float vUp;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvUp = normal.y;');
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform float snow; varying float vUp;').replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.78, 0.82, 0.88), snow * smoothstep(0.35, 0.6, vUp));');
+  };
+  mat.customProgramCacheKey = () => 'roofed';
+  return mat;
+}
 // Extra points along a line, 5 m apart.
 const fine = pts => pts.flatMap((p, i) => {
   if (!i) return [p];
@@ -178,40 +188,42 @@ const layer = o => { const m = std({ depthWrite: false, side: THREE.DoubleSide, 
 const decal = o => layer({ blending: THREE.CustomBlending, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor, ...o });
 
 // Large soft light and dark patches hide that a texture repeats.
-function patchy(mat, amount) {
+// Snow lies on it too, less where `snowy` is small.
+function patchy(mat, amount, snowy = 1) {
   const before = mat.onBeforeCompile, key = mat.customProgramCacheKey();
   mat.onBeforeCompile = s => {
     before(s);
-    s.fragmentShader = s.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
+    s.uniforms.snow = look.snow; s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform float snow;').replace('#include <map_fragment>', `#include <map_fragment>
       { vec3 a = texture2D(map, vMapUv * 0.043).rgb, b = texture2D(map, vMapUv.yx * 0.0137).rgb;
-        diffuseColor.rgb *= clamp(1.0 + ${amount.toFixed(1)} * (dot(a + b, vec3(0.333)) - dot(textureLod(map, vMapUv, 20.0).rgb, vec3(0.667))), 0.55, 1.5); }`);
+        diffuseColor.rgb *= clamp(1.0 + ${amount.toFixed(1)} * (dot(a + b, vec3(0.333)) - dot(textureLod(map, vMapUv, 20.0).rgb, vec3(0.667))), 0.55, 1.5);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.78, 0.82, 0.88), snow * clamp(${snowy.toFixed(2)} + 2.5 * (dot(a + b, vec3(0.333)) - dot(textureLod(map, vMapUv, 20.0).rgb, vec3(0.667))), 0.0, 1.0)); }`);
   };
-  mat.customProgramCacheKey = () => 'patchy' + amount + key;
+  mat.customProgramCacheKey = () => 'patchy' + amount + '/' + snowy + key;
   return mat;
 }
 // Rain water in the hollows of the street. Alpha tells cinema.js how much a point mirrors.
 function puddled(mat) {
   const before = mat.onBeforeCompile, key = mat.customProgramCacheKey();
   mat.onBeforeCompile = s => {
-    before(s);
+    before(s); s.uniforms.wet = look.wet;
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vOn; varying float vLevel;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvOn = position.xz; vLevel = smoothstep(0.985, 0.998, normal.y);');
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec2 vOn; varying float vLevel; ${PUDDLE}`)
-      .replace('#include <color_fragment>', '#include <color_fragment>\nfloat pool = puddle(vOn) * vLevel; diffuseColor.rgb *= 1.0 - 0.6 * pool;')
-      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.04, pool);')
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec2 vOn; varying float vLevel; uniform float wet; ${PUDDLE}`)
+      .replace('#include <color_fragment>', '#include <color_fragment>\nfloat pool = puddle(vOn, wet) * vLevel * (1.0 - snow); diffuseColor.rgb *= (1.0 - 0.6 * pool) * (1.0 - 0.35 * wet);')
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor * (1.0 - 0.5 * wet), 0.04, pool);')
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = normalize(mix(normal, nonPerturbedNormal, pool));')
-      .replace('#include <opaque_fragment>', '#include <opaque_fragment>\ngl_FragColor.a = 1.0 - 0.5 * pool;');
+      .replace('#include <opaque_fragment>', '#include <opaque_fragment>\ngl_FragColor.a = 1.0 - max(0.5 * pool, 0.16 * wet);');
   };
   mat.customProgramCacheKey = () => 'puddled' + key;
   return mat;
 }
 // Out at sea the usual grey haze would look like a wall, so water fades to the pale blue of the horizon instead.
-const SEA_HAZE = far => `gl_FragColor.rgb = mix(gl_FragColor.rgb, mix(vec3(0.10, 0.20, 0.28), vec3(0.78, 0.92, 1.04), smoothstep(500.0, 5000.0, ${far})), smoothstep(200.0, 800.0, ${far}));`;
+const SEA_HAZE = far => `gl_FragColor.rgb = mix(gl_FragColor.rgb, mix(vec3(0.10, 0.20, 0.28), vec3(0.78, 0.92, 1.04), smoothstep(500.0, 5000.0, ${far})), smoothstep(200.0, 800.0, ${far})); gl_FragColor.rgb = mix(gl_FragColor.rgb, haze, veil * smoothstep(fogNear, fogFar, ${far}));`; // bad weather hides it all
 function wavy(mat) {
   const before = mat.onBeforeCompile;
   mat.onBeforeCompile = s => {
-    before(s); s.uniforms.sea = { value: sea.texture }; s.fragmentShader = s.fragmentShader.replace('#include <fog_fragment>', SEA_HAZE('vFogDepth'));
+    before(s); Object.assign(s.uniforms, { sea: { value: sea.texture }, veil: look.veil, haze: look.haze }); s.fragmentShader = s.fragmentShader.replace('#include <fog_fragment>', SEA_HAZE('vFogDepth'));
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vOn;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvOn = position.xz;');
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec2 vOn; uniform sampler2D sea; ${WAVE_SLOPE}`)
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec2 vOn; uniform float veil; uniform vec3 haze; uniform sampler2D sea; ${WAVE_SLOPE}`)
       .replace('#include <color_fragment>', '#include <color_fragment>\nvec3 wave = waveAt(sea, vOn); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.10, 0.27, 0.27), smoothstep(-0.1, 0.45, wave.x)); float foam = smoothstep(0.5, 0.95, wave.x + 0.3 * length(wave.yz)); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.75), foam * 0.6);')
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.6, foam) + 0.12 * smoothstep(40.0, 400.0, length(vViewPosition));')
       .replace('#include <normal_fragment_maps>', 'normal = normalize((viewMatrix * vec4(-wave.y, 1.0, -wave.z, 0.0)).xyz);')
@@ -226,7 +238,7 @@ function hazy(mat) {
   mat.onBeforeCompile = s => {
     before(s);
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float wet; varying float vWet;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvWet = wet;');
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vWet;').replace('#include <fog_fragment>', `vec3 dry = mix(gl_FragColor.rgb, fogColor, smoothstep(fogNear, fogFar, vFogDepth) * mix(1.0, 0.78, smoothstep(1300.0, 2200.0, vFogDepth)));
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vWet; uniform float veil; uniform vec3 haze;').replace('#include <fog_fragment>', `vec3 dry = mix(gl_FragColor.rgb, fogColor, smoothstep(fogNear, fogFar, vFogDepth) * mix(1.0, mix(0.78, 1.0, veil), smoothstep(1300.0, 2200.0, vFogDepth)));
       ${SEA_HAZE('vFogDepth')} gl_FragColor.rgb = mix(dry, gl_FragColor.rgb, smoothstep(0.4, 0.6, vWet));`);
   };
   mat.customProgramCacheKey = () => 'hazy' + key;
@@ -276,7 +288,7 @@ function stripes() { // red and white, for the barriers
 }
 function prepare() {
   const grassLook = surface(art.grass, art.grassN, 5), paved = surface(art.asphalt, art.asphaltN, 2.6), slabs = surface(art.paving, art.pavingN, 1.6);
-  const tar = () => patchy(layer({ ...paved, color: 0xb4b5ba, roughness: 0.86, normalScale: new THREE.Vector2(0.3, 0.3) }), 3);
+  const tar = () => patchy(layer({ ...paved, color: 0xb4b5ba, roughness: 0.86, normalScale: new THREE.Vector2(0.3, 0.3) }), 3, 0.35);
   const white = { ...paved, color: 0xffffff, emissive: 0x8c8a82, emissiveIntensity: 0.35 };
   const bars = document.createElement('canvas'); bars.width = bars.height = 128;
   const g = bars.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 128, 9); g.fillRect(0, 112, 128, 7);
@@ -294,8 +306,8 @@ function prepare() {
     pave: patchy(layer({ ...slabs, color: 0xf2ebdf }), 1), kerb: layer({ color: 0xa9a59c, roughness: 0.9 }), gutter: layer({ color: 0x24242a }),
     road: puddled(tar()), edge: layer(white), inner: puddled(tar()), paint: layer(white), tracks: decal({ color: 0x0c0c0e, opacity: 0.16, roughness: 0.7 }),
     ...Object.fromEntries(FACADES.map(({ name }) => [name, facade(art[name], art[name + 'N'], art[name + 'M'])])),
-    tiled: std({ map: art.tiles, normalMap: art.tilesN, vertexColors: true, roughness: 0.85, ...both }), slated: std({ map: art.slate, normalMap: art.slateN, color: 0xffffff, roughness: 0.7, ...both }),
-    flat: std({ map: art.concrete, vertexColors: true, ...both }), trim: std({ map: art.concrete, vertexColors: true, roughness: 0.9, ...both }), slabs: std({ map: art.concrete, vertexColors: true, ...both }),
+    tiled: roofed(std({ map: art.tiles, normalMap: art.tilesN, vertexColors: true, roughness: 0.85, ...both })), slated: roofed(std({ map: art.slate, normalMap: art.slateN, color: 0xffffff, roughness: 0.7, ...both })),
+    flat: roofed(std({ map: art.concrete, vertexColors: true, ...both })), trim: std({ map: art.concrete, vertexColors: true, roughness: 0.9, ...both }), slabs: std({ map: art.concrete, vertexColors: true, ...both }),
     guard: std({ color: 0x9aa0a4, roughness: 0.5, metalness: 0.5, ...both }), doors: std({ map: art.door, roughness: 0.55 }), rails: std({ color: 0x26282b, roughness: 0.5, metalness: 0.6, alphaMap: barTexture, alphaTest: 0.4, ...both }),
     barrier: std({ map: stripes(), roughness: 0.6, ...both }), sign: std({ map: stripes(), roughness: 0.5, ...both }),
     line: decal({ vertexColors: true, opacity: 0.5 }), covers: decal({ map: art.manhole, roughness: 0.6, metalness: 0.4, color: 0xb0b0b0 }),
@@ -309,7 +321,7 @@ function prepare() {
       // Leaves glow a little when the sun is behind them.
       Object.assign(p.material, { roughness: 0.75, emissiveMap: p.material.map, side: THREE.DoubleSide }); p.material.emissive.set(0x3d5210); p.material.color.set(0xd6dfb8);
       // Hide leaves right in front of the camera, or a roadside tree blocks the view.
-      p.material.onBeforeCompile = s => { s.uniforms.time = clock; s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nuniform float time;').replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed.xz += 0.014 * sin(time * vec2(1.7, 2.3) + position.zx * 0.13 + instanceMatrix[3].xz);'); s.fragmentShader = s.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\nif (length(vViewPosition) < 6.5) discard;'); };
+      p.material.onBeforeCompile = s => { s.uniforms.time = clock; s.uniforms.snow = look.snow; s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform float snow;').replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.75), 0.55 * snow);'); s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nuniform float time;').replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed.xz += 0.014 * sin(time * vec2(1.7, 2.3) + position.zx * 0.13 + instanceMatrix[3].xz);'); s.fragmentShader = s.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\nif (length(vViewPosition) < 6.5) discard;'); };
     }
     return parts;
   });
@@ -446,7 +458,7 @@ export function* buildSection(section, { world, land, grounds, roadGrid, walls }
 
   const kerb = new Flat(height), pave = new Flat(height), gutter = new Flat(height), road = new Flat(height), edge = new Flat(height), inner = new Flat(height), paint = new Flat(height), tracks = new Flat(height);
   for (const r of section.roads) {
-    r.pts.forEach((p, i) => { path[i ? 'lineTo' : 'moveTo'](...p); if (i) segments.push([roadGrid, roadGrid.add(r.pts[i - 1], p, { w: r.w, name: r.name, type: r.type, oneway: r.oneway, tunnel: r.tunnel })]); });
+    r.pts.forEach((p, i) => { path[i ? 'lineTo' : 'moveTo'](...p); if (i) segments.push([roadGrid, roadGrid.add(r.pts[i - 1], p, { w: r.w, name: r.name, type: r.type, oneway: r.oneway, tunnel: r.tunnel, limit: r.limit })]); });
     const strip = (soup, w) => { soup.ribbon(r.pts, w); soup.disc(...r.pts[0], w / 2); soup.disc(...r.pts.at(-1), w / 2); };
     const big = /motorway|trunk/.test(r.type);
     if (r.town && !big) { strip(pave, r.w + 4); yield; strip(kerb, r.w + 0.36); yield; } // no pavement in open country

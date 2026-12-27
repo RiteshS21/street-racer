@@ -62,7 +62,7 @@ const long = s => hypot(s.bx - s.ax, s.bz - s.az);
 export function createTraffic(grid, { left, count, busy, open = () => true, bothWays = false, rnd = Math.random }) {
   const all = [], types = VEHICLES.filter(v => SHARE[v.id]), total = types.reduce((n, v) => n + SHARE[v.id], 0);
   const pick = () => { let k = rnd() * total; return types.find(v => (k -= SHARE[v.id]) < 0) ?? types[0]; };
-  const traffic = { all, left, flow: null, hoots: [], busy, step, fill, clear };
+  const traffic = { all, left, flow: null, hoots: [], busy, share: null, pace: 1, step, fill, clear }; // share: chosen by the player instead of the time of day; pace: slower in bad weather
 
   const allowed = (s, dir) => bothWays || (!(s.oneway && s.oneway !== dir) && !(s.type.startsWith('motorway') && s.oneway !== dir));
   // How far left of the street's middle to drive.
@@ -100,21 +100,22 @@ export function createTraffic(grid, { left, count, busy, open = () => true, both
     if (!s || long(s) < 0.5) return;
     const spec = pick(), dir = (!bothWays && s.oneway) || (rnd() < 0.5 ? 1 : -1);
     if (s.w < spec.road || !allowed(s, dir) || !open(s)) return;
-    const flow = flowAt(traffic.flow, x, z, heading(s, dir)), crowd = flow ? 1.3 - flow.level : 0.8;
+    const flow = live(x, z, heading(s, dir)), crowd = flow ? 1.3 - flow.level : 0.8;
     if (flow?.closed || rnd() > crowd) return; // slow streets are full streets
     const t = { spec, side: rnd() < 0.5 ? 1 : -1, path: [{ s, dir, long: long(s), yaw: heading(s, dir) }], along: rnd() * long(s), v: 0, kx: 0, kz: 0, kr: 0, spin: 0, stuck: 0, pass: 0, bold: 0.85 + rnd() * 0.3, look: rnd(), at: now };
     Object.assign(t, lanePoint(t, 0));
     if ([me, ...all].some(o => hypot(o.x - t.x, o.z - t.z) < 6 + (o.spec.long + spec.long) / 2)) return;
     t.v = speed(t); all.push(t);
   }
+  const live = (...at) => traffic.share === null ? flowAt(traffic.flow, ...at) : null;
   function speed(t) {
     const { s, yaw } = t.path[0], free = (FREE[kind(s)] ?? 9.5) * t.bold;
-    if (t.checked !== s) { t.checked = s; t.flow = flowAt(traffic.flow, t.x, t.z, yaw); }
-    return min(t.spec.top * 0.8, free * (t.flow ? max(0.12, t.flow.level) : 1.05 - 0.4 * traffic.busy));
+    if (t.checked !== s) { t.checked = s; t.flow = live(t.x, t.z, yaw); }
+    return min(t.spec.top * 0.8, traffic.pace * free * (t.flow ? max(0.12, t.flow.level) : max(0.3, 1.05 - 0.4 * traffic.busy)));
   }
   function fill(me, near = 45) { for (let i = 0; i < count * 30 && all.length < count * wanted(); i++) spawn(me, near, 0); }
   function clear(x, z, r) { all.splice(0, all.length, ...all.filter(t => hypot(t.x - x, t.z - z) > r)); }
-  const wanted = () => 0.3 + 0.7 * traffic.busy;
+  const wanted = () => traffic.share ?? 0.3 + 0.7 * traffic.busy;
 
   // racers: the player and the rivals, { x, z, yaw, v, spec }
   function step(dt, me, racers) {

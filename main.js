@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
 import { loadArt, sea, buildWorld, buildSection, dropSection } from './world.js';
-import { loadVehicles, makeView, makeFleet } from './models.js';
+import { loadVehicles, makeView, makeFleet, makePolice } from './models.js';
 import { makeAudio } from './audio.js';
 import { makeEffects } from './effects.js';
 import { clock, inPuddle, makeClouds, makeGrass } from './nature.js';
@@ -11,6 +11,8 @@ import { busyness, createTraffic, drivesLeft, fetchFlow } from './traffic.js';
 import { createStream, split, REGION, RIM, SECTION } from './stream.js';
 import { fetchTown } from './overture.js';
 import { createLand, REACH, slopeOf } from './land.js';
+import { look as air, makeFall, STYLES, TRAFFIC, tuned, WEATHER } from './conditions.js';
+import { createPolice, limitOf, LOST } from './police.js';
 import * as S from './sim.js';
 import * as PICTURES from './pictures.js';
 
@@ -54,10 +56,9 @@ scene.environmentIntensity = 0.36; // the sky shader outputs far more light than
 const lightFromSky = () => {
   sky.position.set(0, 0, 0); // the light is measured from the centre of the map
   sky.material.uniforms.showSunDisc.value = 0; // the disc would burn hot spots into the reflections
-  scene.environment = new THREE.PMREMGenerator(renderer).fromScene(sky).texture;
+  scene.environment?.dispose(); scene.environment = new THREE.PMREMGenerator(renderer).fromScene(sky).texture;
   sky.material.uniforms.showSunDisc.value = 1;
 };
-lightFromSky();
 sky.renderOrder = -20; // before the ground, which writes no depth
 scene.add(sky);
 
@@ -67,6 +68,18 @@ function resize() {
   camera.updateProjectionMatrix();
 }
 addEventListener('resize', resize);
+
+/* ---------- weather ---------- */
+const fall = makeFall(PHONE ? 1100 : 2800); scene.add(fall.mesh);
+let sky0 = null; // the weather the light was last measured for
+const picked = (id, from) => from[$(id).value];
+function setWeather(w) {
+  air.wet.value = w.wet; air.snow.value = w.snow; air.veil.value = w.veil; air.haze.value.set(w.haze);
+  scene.fog.color.copy(air.haze.value); [scene.fog.near, scene.fog.far] = w.fog; sun.intensity = w.sun; scene.environmentIntensity = w.light;
+  if (cinema) cinema.sunshine = 1 - w.veil; fall.set(w.fall); if (town) { town.effects.lamps.front = w.lamps; town.traffic.pace = w.pace; }
+  if (scene.background) scene.background.copy(air.haze.value); // the simple picture has no sky
+  else if (sky0 !== w) { sky0 = w; lightFromSky(); }
+}
 
 /* ---------- picture quality ---------- */
 // Chosen before the race, because changing it while driving makes the scene visibly rebuild itself.
@@ -206,13 +219,14 @@ function sound(dt, c, gas) {
 }
 // Marks, smoke and dust of one vehicle. wheels: the ones that can slide, `slide` and `loose` how much (0 to 1).
 function leave(view, c, slide, loose, v) {
+  const soaked = air.wet.value === 1;
   const { spec } = c, half = spec.lean ? 0 : spec.wide * 0.4; view.tracks ??= [{}, {}, {}, {}];
   const spots = spec.lean ? [[0, -spec.b], [0, spec.a]] : [[half, -spec.b], [-half, -spec.b], [half, spec.a], [-half, spec.a]];
   spots.forEach(([side, on], i) => {
     const x = c.x + sin(c.yaw) * on + cos(c.yaw) * side, z = c.z + cos(c.yaw) * on - sin(c.yaw) * side, much = slide * (i < spots.length / 2 ? 1 : 0.6);
     town.effects.mark(view.tracks[i], x, z, c.yaw, spec.lean ? 0.1 : 0.2, loose ? 0 : much, ground);
     if (i < spots.length / 2 && Math.random() < (loose ? loose * 0.35 : (much - 0.35) * 0.8)) town.effects.puff(x, town.height(x, z), z, sin(c.yaw) * v, cos(c.yaw) * v, !!loose, loose || much);
-    if (!loose && abs(v) > 3 && inPuddle(x, z)) town.effects.spray(x, town.height(x, z), z, sin(c.yaw) * v, cos(c.yaw) * v, side || (i ? 0.1 : -0.1), c.yaw);
+    if (!loose && abs(v) > 3 && (inPuddle(x, z) || soaked && Math.random() < 0.3)) town.effects.spray(x, town.height(x, z), z, sin(c.yaw) * v, cos(c.yaw) * v, side || (i ? 0.1 : -0.1), c.yaw);
   });
   if (c.hit > 2) town.effects.sparks(c.x + sin(c.yaw) * spec.a, town.height(c.x, c.z) + 0.5, c.z + cos(c.yaw) * spec.a, sin(c.yaw) * v, cos(c.yaw) * v, c.hit);
 }
@@ -244,24 +258,28 @@ const COLORS = [0xb5121b, 0xf2b705, 0x1b4fa8, 0xe9ecef], NAMES = ['You', 'Yellow
 // mode: 'race' on a closed course from start to finish, or 'free'.
 function startRace() {
   const freely = town.mode === 'free';
-  const { route, traffic } = town, side = traffic.left ? 1.7 : -1.7, spec = cars.spec, p = S.routeAt(route, 2, side); // starts on the side people drive on
+  const weather = picked('weather', WEATHER), crowd = picked('crowd', TRAFFIC), style = picked('style', STYLES), { route, traffic, police } = town;
+  if (traffic.chosen !== crowd) { traffic.chosen = crowd; traffic.share = crowd.share ?? null; traffic.busy = crowd.busy ?? busyness(town.here.longitude); traffic.all.length = 0; }
+  setWeather(weather); police.clear(); held.gas = false;
+  const side = traffic.left ? 1.7 : -1.7, spec = tuned(cars.spec, style, weather), theirs = tuned(cars.spec, STYLES.normal, weather), p = S.routeAt(route, 2, side); // starts on the side people drive on
   race = {
     me: S.newCar(p.x, p.z, p.yaw, spec), s: 2, off: false, time: freely ? 0 : -3.5, finish: null,
-    free: freely, rivals: freely ? [] : [0.8, 0.85, 0.9].map((skill, i) => S.newRival(9 + spec.long / 2 + (2 - i) * (spec.long / 2 + 4.7), i % 2 ? side : -side, skill, spec)),
+    free: freely, rivals: freely ? [] : [0.8, 0.85, 0.9].map((skill, i) => S.newRival(9 + spec.long / 2 + (2 - i) * (spec.long / 2 + 4.7), i % 2 ? side : -side, skill, theirs)),
+    limiter: freely && style.limiter, caught: false, bump: 0,
   };
   race.street = S.roadAt(town.roadGrid, p.x, p.z);
   for (const a of race.rivals) Object.assign(a, S.routeAt(route, a.s, a.lat));
   traffic.clear(p.x, p.z, 60); traffic.fill(racer(race.me), 60);
   camPos.set(p.x - sin(p.yaw) * 7, 2.4, p.z - cos(p.yaw) * 7);
   camYaw = p.yaw; town.effects.clear();
-  $('result').hidden = true; $('change').hidden = false; $('choose').append($('garage'));
+  $('result').hidden = true; $('change').hidden = false; $('choose').append($('setup'));
   $('hud').hidden = false; cars.forEach((c, i) => { c.root.visible = !i || !freely; });
 }
 // The player as the traffic sees them: speed over the ground, as one number.
 const racer = c => c.v === undefined ? { x: c.x, z: c.z, yaw: c.yaw, v: c.vx, spec: c.spec } : c;
 function renew(p) { race.me = S.newCar(p.x, p.z, p.yaw, race.me.spec); cars[0].tracks = null; town.traffic.clear(p.x, p.z, 12); }
 function putBack() {
-  if (!race || race.time < 0 || race.finish) return;
+  if (!race || race.time < 0 || race.finish || race.caught) return;
   const p = race.free ? nearestStreet() : S.routeAt(town.route, race.s);
   renew(p);
   race.off = false;
@@ -284,21 +302,28 @@ function tick(DT) {
   race.time += DT;
   race.street = S.roadAt(roadGrid, me.x, me.z);
   if (race.time < 0) return;
-  const done = race.finish !== null;
+  const done = race.finish !== null || race.caught;
   const input = done ? { gas: 0, brake: me.vx > 0.6 ? 0.7 : 0, steer: 0, handbrake: false }
     : { gas: held.gas ? 1 : 0, brake: held.brake ? 1 : 0, steer: (held.left ? 1 : 0) - (held.right ? 1 : 0), handbrake: !!held.hand };
+  if (race.limiter && race.street && me.vx * 3.6 > limitOf(race.street)) input.gas = 0;
   race.gas = input.gas; race.braking = input.brake > 0 || input.handbrake;
   if (!input.steer && !race.free) input.steer = S.followStreet(me, route, race.s);
   S.stepCar(me, input, !!race.street, DT, race.slope, race.side);
   S.collideWalls(me, walls);
+  const { hit } = me, quick = hypot(me.vx, me.vy) > 3; me.hit = 0;
   for (const t of traffic.all) if (abs(t.x - me.x) + abs(t.z - me.z) < 18) S.collideTraffic(me, t);
+  const bump = quick ? me.hit : 0; me.hit = max(hit, me.hit); // an accident is only the player's fault when moving
   const all = [...rivals, { s: race.s, v: me.vx, lat: lateral(route, me), spec: me.spec }, ...race.ahead];
   for (const a of rivals) {
     S.stepRival(a, route, all, DT, a.slope);
     S.collideRival(me, a);
     if (a.time === null && a.s >= route.line) { S.parkRival(a, route, rivals.filter(o => o.time !== null).length, traffic.left ? 1 : -1); a.time = race.time; if (done) showResult(); }
   }
-  if (race.free) return;
+  if (race.free) {
+    if (town.mode === 'free') town.police.step(DT, me, race.street, bump, traffic.all);
+    if (town.police.caught && !race.caught) { race.caught = true; showResult(); }
+    return;
+  }
   S.keepOnCourse(me, route, race.s, input.gas && !input.brake ? 1.5 * DT : 0);
   ({ s: race.s, off: race.off } = S.advance(route, race.s, me.x, me.z));
   if (race.off) putBack(); // thrown clear of the course by a crash
@@ -311,6 +336,12 @@ function lateral(route, c) {
 const place = () => 1 + race.rivals.filter(a => race.finish === null ? a.s > race.s : a.time !== null && a.time < race.finish).length;
 
 function showResult() {
+  $('again').textContent = race.caught ? 'Drive on' : 'Race again'; $('new').textContent = race.caught ? 'Menu' : 'New race';
+  if (race.caught) {
+    $('place').textContent = 'Caught by the police';
+    $('table').replaceChildren(...town.police.offences.map(o => Object.assign(document.createElement('li'), { textContent: o.words + (o.times > 1 ? `, ${o.times} times` : '') })));
+    $('result').hidden = false; $('again').focus(); return;
+  }
   const rows = [[race.finish, 0], ...race.rivals.map((a, i) => [a.time, i + 1])].sort((a, b) => (a[0] ?? Infinity) - (b[0] ?? Infinity));
   $('place').textContent = ['You won', 'Second place', 'Third place', 'Fourth place'][place() - 1];
   $('table').replaceChildren(...rows.map(([t, i]) => {
@@ -362,10 +393,11 @@ function drawMap() {
   if (!race.free) { mg.lineWidth = 11; mg.strokeStyle = '#ffd400'; mg.stroke(town.routePath); }
   const dot = (x, z, r, c) => { mg.beginPath(); mg.arc(x, z, r, 0, 7); mg.fillStyle = c; mg.fill(); mg.lineWidth = 3; mg.strokeStyle = '#111'; mg.stroke(); };
   if (!race.free) dot(...town.route.pts[town.route.line / S.STEP | 0], 14, '#fff');
+  for (const c of town.police.cars) dot(c.x, c.z, 12, '#2f6bff');
   race.rivals.forEach((a, i) => dot(a.x, a.z, 11, '#' + COLORS[i + 1].toString(16).padStart(6, '0')));
   dot(me.x, me.z, 14, '#e0202b');
 }
-let shownRevs = -1;
+let shownRevs = -1, shownNews = '', newsUntil = 0;
 const text = (id, v) => { if ($(id).textContent !== v) $(id).textContent = v; };
 function drawHud() {
   const { me, time } = race, v = abs(me.vx);
@@ -378,7 +410,11 @@ function drawHud() {
   text('left', race.free ? 'Free ride' : `${max(0, Math.round(town.route.line - race.s))} m to go`);
   text('street', race.street?.name || (race.street ? 'Unnamed road' : 'Off road'));
   text('count', time < 0 ? String(min(3, ceil(-time))) : time < 1 ? 'Go' : '');
-  text('flow', town.traffic.flow?.lines ? 'Traffic: live speeds © TomTom, vehicles simulated.' : `Traffic: simulated${town.traffic.note ? ` (${town.traffic.note})` : ''}, not live.`);
+  const { police } = town, limit = race.free && race.street ? limitOf(race.street) : 0;
+  $('limit').hidden = !limit; if (limit) { text('limit', String(limit)); $('limit').classList.toggle('over', v * 3.6 > limit + 10); }
+  $('chase').hidden = !police.level && !(police.news && newsUntil > performance.now()); if (police.news !== shownNews) { shownNews = police.news; newsUntil = performance.now() + 5000; }
+  $('chase').classList.toggle('on', police.level > 0); text('chase', police.level ? `Police! ${police.news}. Get ${LOST} m away, or stop.` : police.news);
+  text('flow', town.traffic.share !== null ? `Traffic: ${town.traffic.chosen.name.toLowerCase()}, simulated.` : town.traffic.flow?.lines ? 'Traffic: live speeds © TomTom, vehicles simulated.' : `Traffic: simulated${town.traffic.note ? ` (${town.traffic.note})` : ''}, not live.`);
   text('warn', problem || (!town.stream.ready(me.x, me.z) ? (mapDown ? 'The map ends here for now: the map server does not answer.' : 'Loading the streets ahead…') : ''));
   drawMap();
 }
@@ -437,7 +473,7 @@ function onRoute() {
 // Live speeds are asked for again every 3 minutes, or after 500 m.
 let flowJob = null, flowNext = 0;
 function followFlow(now) {
-  const { traffic, here } = town, { me } = race; if (!key() || flowJob || document.hidden) return;
+  const { traffic, here } = town, { me } = race; if (!key() || traffic.share !== null || flowJob || document.hidden) return;
   const gone = traffic.flow ? hypot(traffic.flow.x - me.x, traffic.flow.z - me.z) : 0;
   if (now < flowNext && !(gone > 500 && now > flowNext - 165e3)) return;
   const x = me.x, z = me.z, [lat, lon] = S.unproject(x, z, here.latitude, here.longitude); flowNext = now + 180e3;
@@ -454,7 +490,7 @@ function frame(now) {
   // Whole steps per frame: leftover time would make the car judder against the road.
   const [sx, sz] = slopeOf(town.height, race.me.x, race.me.z); race.slope = sx * sin(race.me.yaw) + sz * cos(race.me.yaw); race.side = sx * cos(race.me.yaw) - sz * sin(race.me.yaw);
   for (const a of race.rivals) { const [ax, az] = slopeOf(town.height, a.x, a.z); a.slope = ax * sin(a.yaw) + az * cos(a.yaw); }
-  if (race.time > -3) town.traffic.step(dt, race.me, [racer(race.me), ...race.rivals]);
+  if (race.time > -3) town.traffic.step(dt, race.me, [racer(race.me), ...race.rivals, ...town.police.cars]);
   race.ahead = onRoute();
   const steps = max(1, ceil(dt / DT - 0.01));
   for (let i = 0; i < steps; i++) tick(dt / steps);
@@ -470,14 +506,16 @@ function frame(now) {
     const view = cars[i + 1], turn = dt ? S.wrap(a.yaw - (view.yaw ?? a.yaw)) / dt : 0; view.yaw = a.yaw; placeCar(view, a, a.v, 0, dt);
     if (a.spec.lean) a.tip = view.tilt.rotation.z = S.lerp(view.tilt.rotation.z, -Math.atan(a.v * turn / S.G) * 0.75, min(1, dt * 6));
   });
+  town.patrol.forEach((view, i) => { const c = town.police.cars[i]; view.root.visible = !!c; if (c) { placeCar(view, c, c.vx, c.steer, dt); view.tilt.rotation.z = -c.ay * 0.0035; } });
   town.fleet.draw(town.traffic.all, ground, camPos); followFlow(now); clock.value += dt;
-  town.grass.update(me.x + sin(camYaw) * 12, me.z + cos(camYaw) * 12, town.grows);
+  town.grass.mesh.material.visible = !air.snow.value; town.grass.update(me.x + sin(camYaw) * 12, me.z + cos(camYaw) * 12, town.grows);
   const v = abs(me.vx), launch = race.gas && v > 0.5 && v < 7 && me.spec.power / me.spec.mass > 200 ? 0.8 : 0, loose = race.street ? 0 : min(1, v / 14);
   leave(cars[0], me, max(launch, S.clamp((me.slip - 0.1) * 5, 0, 1)), loose > 0.15 ? loose : 0, me.vx);
   me.tip = cars[0].tilt.rotation.z; me.braking = !!race.braking;
-  town.effects.draw(dt, [me, ...race.rivals, ...town.traffic.all], camera, ground);
+  town.effects.draw(dt, [me, ...town.police.cars, ...race.rivals, ...town.traffic.all], camera, ground);
   streamMap(race.time < 0 ? 12 : 4);
-  moveCamera(dt); drawHud(); sound(dt, me, race.gas ?? 0);
+  moveCamera(dt); fall.update(camera, dt); drawHud(); sound(dt, me, race.gas ?? 0);
+  audio?.rain(air.wet.value === 1 ? 1 : 0); audio?.siren(min(Infinity, ...town.police.cars.map(c => hypot(c.x - me.x, c.z - me.z))));
   draw(); checkPicture(now); globalThis.game?.record(now);
 }
 
@@ -527,6 +565,9 @@ $('garage').append(...VEHICLES.map(v => {
   const name = document.createElement('b'), about = document.createElement('span'); name.textContent = v.name; about.textContent = `${v.about}. ${Math.round(v.top * 3.6)} km/h`;
   label.append(input, pic, name, about); return label;
 }));
+for (const [id, from] of [['weather', WEATHER], ['crowd', TRAFFIC], ['style', STYLES]]) {
+  $(id).append(...Object.entries(from).map(([value, { name }]) => new Option(name, value))); $(id).value = saved(id) in from ? saved(id) : { weather: 'sunny', crowd: 'auto', style: 'normal' }[id]; $(id).addEventListener('change', () => save(id, $(id).value));
+}
 for (const m of $('modes').querySelectorAll('input')) { m.checked = m.value === (saved('mode') || 'race'); m.addEventListener('change', () => save('mode', m.value)); }
 $('garage').addEventListener('change', () => save('vehicle', chosen()));
 $('key').value = saved('tomtom'); $('key').addEventListener('change', () => save('tomtom', key()));
@@ -604,13 +645,15 @@ async function play(getPlace) {
     const routePath = new Path2D();
     route.pts.forEach((p, i) => routePath[i ? 'lineTo' : 'moveTo'](...p));
     town = { mode, route, routePath, here, ...await buildWorld(land) };
-    town.fleet = await makeFleet(PHONE ? 20 : 40); town.effects = makeEffects(PHONE ? 24 : 44); town.grass = makeGrass(PHONE ? 22 : 38);
+    town.fleet = await makeFleet(PHONE ? 20 : 40); town.effects = makeEffects(PHONE ? 32 : 70); town.patrol = await Promise.all([0, 1, 2].map(() => makePolice(vehicle('suv')))); town.grass = makeGrass(PHONE ? 22 : 38);
     const sections = split(map, -KNOWN, -KNOWN, 2 * KNOWN), racing = mode === 'race'; S.widenRoute(route, sections.flatMap(s => s.roads), sections.flatMap(s => s.buildings));
     town.stream = createStream(sections, {
       ask: askRegion(here.latitude, here.longitude), build: s => buildSection(s, town, racing ? route : null), drop: s => dropSection(s, town),
       ready: s => land.ready((s.i + 0.5) * SECTION, (s.j + 0.5) * SECTION, SECTION / 2 + REACH) });
     town.traffic = createTraffic(town.roadGrid, { left: drivesLeft(here.latitude, here.longitude), count: racing ? 14 : PHONE ? 20 : 40, busy: busyness(here.longitude), bothWays: racing,
       open: s => !racing || [0, 0.5, 1].every(k => S.onCourse(route, S.lerp(s.ax, s.bx, k), S.lerp(s.az, s.bz, k), -2)) }); // a race closes the side streets
+    town.police = createPolice(town.walls, () => town.traffic.left);
+    for (const { root } of town.patrol) { root.visible = false; scene.add(root); }
     scene.add(town.world, town.fleet.group, town.effects.group, town.grass.mesh);
     await chooseCars();
     say('Matching the picture to your graphics card…');
@@ -633,7 +676,7 @@ async function play(getPlace) {
 }
 // For finding faults on someone else's computer: add ?debug to the address, then read `game` in the browser console.
 if (flags.has('debug')) {
-  globalThis.game = { draw, clouds, renderer, scene, camera, sky, sun, isBlack, setQuality, plainPicture, lost: 0, log: [], record, view: dt => { placeCar(cars[0], race.me, 0, 0, dt); moveCamera(dt); }, get race() { return race; }, get town() { return town; }, get cars() { return cars; }, startRace, get level() { return level; } };
+  globalThis.game = { draw, clouds, renderer, scene, camera, sky, sun, isBlack, setQuality, setWeather, WEATHER, plainPicture, lost: 0, log: [], record, view: dt => { placeCar(cars[0], race.me, 0, 0, dt); moveCamera(dt); }, get race() { return race; }, get town() { return town; }, get cars() { return cars; }, startRace, get level() { return level; } };
   $('view').addEventListener('webglcontextlost', () => { game.lost++; });
 }
 function record(now) { // average brightness of the drawn picture (0-255) every 5 seconds, for the last ten minutes. Each reading costs a slow frame.
@@ -647,7 +690,7 @@ function record(now) { // average brightness of the drawn picture (0-255) every 
 setTimeout(() => Promise.all([loadArt(), loadVehicles()]).catch(console.warn), 100);
 $('go').addEventListener('click', () => play(locate));
 $('demo').addEventListener('click', () => play(async () => MONACO));
-$('again').addEventListener('click', async () => { $('again').disabled = true; try { await chooseCars(); startRace(); } finally { $('again').disabled = false; } });
-$('change').addEventListener('click', () => { $('change').hidden = true; $('swap').append($('garage')); $('garage').querySelector(':checked').focus(); });
+$('again').addEventListener('click', async () => { $('again').disabled = true; try { const at = race.caught && race.me; await chooseCars(); startRace(); if (at) { renew(at); camYaw = at.yaw; } } finally { $('again').disabled = false; } });
+$('change').addEventListener('click', () => { $('change').hidden = true; $('swap').append($('setup')); $('garage').querySelector(':checked').focus(); });
 // shortcut: loads the page afresh, which also takes down the old course. The browser still has the map in its cache.
 for (const id of ['menu', 'new']) $(id).addEventListener('click', () => location.reload());
