@@ -341,7 +341,7 @@ function tick(DT) {
   race.gas = input.gas; race.braking = input.brake > 0 || input.handbrake;
   if (!input.steer && !race.free) input.steer = S.followStreet(me, route, race.s);
   S.stepCar(me, input, !!race.street, DT, race.slope, race.side);
-  S.collideWalls(me, walls);
+  S.collideWalls(me, walls, input.gas && !input.brake ? input.steer * 1.5 * DT : 0);
   const { hit } = me, quick = hypot(me.vx, me.vy) > 3; me.hit = 0;
   for (const t of traffic.all) if (abs(t.x - me.x) + abs(t.z - me.z) < 18) S.collideTraffic(me, t);
   const bump = quick ? me.hit : 0; me.hit = max(hit, me.hit); // an accident is only the player's fault when moving

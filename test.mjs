@@ -58,6 +58,14 @@ assert.deepEqual([0, 59.94, 59.97, 119.96, 605].map(S.clock), ['0:00.0', '0:59.9
   for (let i = 0; i < 1200; i++) { S.stepCar(c, { ...idle, gas: 1 }, true, DT); S.collideWalls(c, g); }
   assert(c.z < 30 && Number.isFinite(c.yaw));
 }
+for (const car of VEHICLES) { // with its nose square against a wall, gas and a steering key are enough to drive off along it
+  const g = new S.SegmentGrid(); g.add([-90, 20], [90, 20]); const c = S.newCar(0, 0, 0, car); c.vx = 8; let t = 0;
+  for (let i = 0; i < 360; i++) { S.stepCar(c, { ...idle, gas: 1 }, true, DT); S.collideWalls(c, g); }
+  while (c.yaw < 1.2 && t < 5) { S.stepCar(c, { ...idle, gas: 1, steer: 1 }, true, DT); S.collideWalls(c, g, 1.5 * DT); t += DT; } assert(t < 2.5 && c.z < 20, `${car.id} needs ${t} s to turn away from a wall`);
+  const d = S.newCar(0, 0, 0, car); d.vx = -8; t = 0; while (d.vx < 3 && t < 5) { S.stepCar(d, { ...idle, gas: 1 }, true, DT); t += DT; } assert(t < 1.3, `${car.id}: from reverse to forward in ${t} s`);
+  const e = S.newCar(0, 0, 0, car); e.vx = 14; let slow = 99; while (Math.atan2(-e.vy, e.vx) < 0.9 && e.yaw < 1.6) S.stepCar(e, { ...idle, steer: 1, handbrake: true }, true, DT);
+  const before = Math.hypot(e.vx, e.vy); for (let i = 0; i < 60; i++) { S.stepCar(e, { ...idle, gas: 1 }, true, DT); slow = Math.min(slow, Math.hypot(e.vx, e.vy)); } assert(slow > 0.7 * before && slow <= before + 0.2, `${car.id} leaves a handbrake turn at ${slow} of ${before} m/s`);
+}
 { // a building with a courtyard arrives as a relation
   const g = [[0, 0], [0, 1e-4], [1e-4, 1e-4], [0, 0]].map(([lat, lon]) => ({ lat, lon }));
   assert.equal(S.parseMap({ elements: [{ type: 'relation', id: 1, tags: { building: 'yes' }, members: [{ ref: 2, role: 'outer', geometry: g }, { ref: 3, role: 'inner', geometry: g }] }] }, 0, 0).buildings.length, 1);

@@ -373,7 +373,8 @@ export function stepCar(c, input, onRoad, dt, slope = 0, side = 0) {
 
   let fxf = 0, fxr = 0;
   const reversing = input.brake > 0 && c.vx < 0.5;
-  if (input.gas > 0 && !input.handbrake) fxr += input.gas * min(POWER / max(v, 6), 0.65 * M * G, 0.92 * spare(gr, fyr));
+  if (input.gas > 0 && c.vx < -0.5 && !input.handbrake) { fxf += input.gas * spare(gf, fyf); fxr += input.gas * 0.9 * spare(gr, fyr); } // rolling backwards: the brakes first
+  else if (input.gas > 0 && !input.handbrake) fxr += input.gas * min(POWER / max(v, 6), 0.65 * M * G, 0.92 * spare(gr, fyr));
   if (reversing) fxr -= c.vx > -9 ? input.brake * 3.4 * M : 0;
   else if (input.brake > 0) { fxf -= input.brake * spare(gf, fyf); fxr -= input.brake * 0.9 * spare(gr, fyr); }
   if (input.handbrake) { fxr -= sign(c.vx) * min(1, abs(c.vx)) * gr * 0.7; fyr *= 0.4; }
@@ -395,7 +396,11 @@ export function stepCar(c, input, onRoad, dt, slope = 0, side = 0) {
   const hold = 0.95 * mu * G / max(v, 3);
   if (!input.handbrake) c.r += (clamp(c.vx * Math.tan(c.steer) / L, -hold, hold) - c.r) * min(1, (7 - 4.5 * tail) * dt);
   // Keep the car pointing where it goes, so it corners instead of sliding. The handbrake is for sliding.
+  const across = c.vy;
   if (!input.handbrake) c.vy += (c.r * B - c.vy) * min(1, (8 - 7.2 * tail) * dt);
+  // On the gas out of a handbrake turn, most of the slide becomes speed ahead; without this the car nearly stops.
+  c.swing = input.handbrake ? 1 : max(0, (c.swing ?? 0) - 1.5 * dt);
+  if (c.swing && input.gas && c.vx > 0) c.vx = sqrt(c.vx ** 2 + 0.7 * max(0, across ** 2 - c.vy ** 2));
   // Slip angles are meaningless near standstill, so blend to pure rolling geometry there.
   const t = clamp((v - 1) / 4, 0, 1);
   c.r = lerp(c.vx * Math.tan(c.steer) / L, c.r, t);
@@ -428,18 +433,20 @@ function resolve(c, o, nx, nz, depth, wallVx = 0, wallVz = 0, other = Infinity) 
   return j;
 }
 
-export function collideWalls(c, walls) {
-  const { hull, r } = c.spec;
+export function collideWalls(c, walls, turn = 0) { // turn: how far (rad) a car standing with its nose against a wall may swing round
+  const { hull, r } = c.spec, fx = sin(c.yaw), fz = cos(c.yaw); let nose = false, tail = false;
   for (const o of hull) {
     const x = c.x + sin(c.yaw) * o, z = c.z + cos(c.yaw) * o;
-    for (const s of walls.near(x, z, r)) {
+    for (const s of walls.near(x, z, r + 0.1)) {
       const px = c.x + sin(c.yaw) * o, pz = c.z + cos(c.yaw) * o; // may have moved since the last push
       const dx = s.bx - s.ax, dz = s.bz - s.az;
       const t = clamp(((px - s.ax) * dx + (pz - s.az) * dz) / (dx * dx + dz * dz || 1), 0, 1);
       const nx = px - s.ax - dx * t, nz = pz - s.az - dz * t, d = hypot(nx, nz);
       if (d < r && d > 1e-6) resolve(c, o, nx / d, nz / d, r - d);
+      if (d < r + 0.1) { if (o <= 0) tail = true; else if (nx * fx + nz * fz < -0.25 * d) nose = true; } // it trembles against the wall: near counts as touching
     }
   }
+  if (nose && !tail && hypot(c.vx, c.vy) < 3) c.yaw += turn; // never while the tail touches: it would be pressed through the wall behind
 }
 // The deepest contact between two vehicles: normal from b to a, depth, and where along each it is.
 function contact(a, b) {
