@@ -96,7 +96,15 @@ await Promise.all([
     await page.waitForFunction(() => game.race.caught && /Caught/.test(document.querySelector('#place').textContent), null, { timeout: 40000 });
     const at = await page.evaluate(() => [game.race.me.x, game.race.me.z]); await page.click('#again'); await page.waitForFunction(() => !game.race.caught && !game.town.police.level, null, { timeout: 15000 });
     assert(await page.evaluate(([x, z]) => Math.hypot(game.race.me.x - x, game.race.me.z - z) < 25, at), 'drives on where it was caught');
-    console.log('ok  free ride, cones, night, lights, rain and police');
+    // Half a stick turns the wheels part of the way, a pad that is unplugged lets go, and a thumb slides from Left to Right and from Gas to Brake.
+    const steers = (from, to) => page.waitForFunction(([a, b]) => { const { steer } = game.race.me; return steer >= a && steer <= b; }, [from, to], { timeout: 20000 });
+    await page.evaluate(() => { game.race.me.vx = 0; window.pad = { connected: true, mapping: 'standard', index: 0, axes: [0.5, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })) }; navigator.getGamepads = () => [null, window.pad]; });
+    await steers(-0.3, -0.1); const seat = await page.evaluate(() => { window.pad.axes[0] = -1; window.pad.buttons[3].pressed = true; return game.seat; }); await steers(0.55, 0.65);
+    assert.equal(await page.evaluate(() => game.seat), (seat + 1) % 3); assert.equal(await page.evaluate(() => game.cars[0].root.visible), seat !== 1); await page.evaluate(() => { window.pad = null; }); await steers(-0.02, 0.02);
+    await page.setViewportSize({ width: 640, height: 360 }); await page.addStyleTag({ content: '#pads{display:flex!important}' }); const at2 = name => page.getByText(name, { exact: true }).boundingBox().then(b => [b.x + b.width / 2, b.y + b.height / 2]), left = await at2('Left'), right = await at2('Right');
+    await page.mouse.move(...left); await page.mouse.down(); await steers(0.55, 0.65); await page.mouse.move(left[0] * 0.25 + right[0] * 0.75, right[1]); await steers(-0.4, -0.2); await page.mouse.move(...right); await steers(-0.65, -0.55); await page.mouse.up(); await steers(-0.02, 0.02);
+    await page.mouse.move(...await at2('Gas')); await page.mouse.down(); await page.waitForFunction(() => game.race.gas === 1); await page.mouse.move(...await at2('Brake')); await page.waitForFunction(() => game.race.gas === 0 && game.race.braking); await page.mouse.up(); await page.waitForFunction(() => !game.race.braking);
+    console.log('ok  free ride, cones, night, lights, rain, police, gamepad and touch');
   }),
   (async () => {
     let asked = false;
