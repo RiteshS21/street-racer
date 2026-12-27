@@ -491,7 +491,7 @@ function racingLine(route, wide) {
 const along = (list, s) => { const f = clamp(s / STEP, 0, list.length - 1.001), i = f | 0; return lerp(list[i], list[i + 1], f - i); };
 
 // skill: the share of the possible speed it dares to use, 0 to 1
-export const newRival = (s, lane, skill, spec) => ({ spec, s, lat: lane, lane, goal: lane, skill, v: 0, aside: 0, x: 0, z: 0, yaw: 0, time: null, slip: 0, shut: 0, back: 0, tries: 0, next: s + 150 + Math.random() * 400 });
+export const newRival = (s, lane, skill, spec) => ({ spec, s, lat: lane, lane, goal: lane, skill, v: 0, aside: 0, x: 0, z: 0, yaw: 0, time: null, slip: 0, shut: 0, back: 0, tries: 0, jam: 0, next: s + 150 + Math.random() * 400 });
 
 // others: { s, v, lat, spec } along the route; v is negative for something coming the other way, `me` marks the player
 export function stepRival(a, route, others, dt, slope = 0) {
@@ -501,8 +501,10 @@ export function stepRival(a, route, others, dt, slope = 0) {
   // Everyone gets a corner a little wrong now and then: it runs wide and loses some speed.
   if (a.s > a.next && abs(turn) > 0.02) { a.slip = 1; a.next = a.s + 200 + Math.random() * 500; }
   a.slip = max(0, a.slip - dt / 2);
-  // One that is behind the player takes up to 4% more risk, one well ahead up to 12% less; tyres and engine stay the limit.
-  const nerve = a.skill * (1 + (me ? clamp((me.s - a.s) / 60, -1.2, 0.4) * 0.1 : 0)) * (1 - 0.1 * a.slip), swing = clamp(min(0.6, 2.6 / long) * abs(a.v), 0.4, 2.8); // a long vehicle's tail swings out
+  // Behind the player it takes up to 4% more risk. Ahead of the player it eases off, more with every metre and the slowest rival most, so that
+  // somebody stays in sight of a slow player while the fastest still races for the win. Tyres and engine stay the limit.
+  const ahead = me && !a.stop ? a.s - me.s : 0, ease = ahead > 0 ? max(0.1, 2 - 3 * a.skill) * ahead / (ahead + 40) : max(-0.04, ahead / 600);
+  const nerve = a.skill * (1 - ease) * (1 - 0.1 * a.slip), swing = clamp(min(0.6, 2.6 / long) * abs(a.v), 0.4, 2.8); // a long vehicle's tail swings out
   const near = [], clear = o => (wide + o.spec.wide) / 2 + 0.35 + min(1.2, abs(turn) * long * long / 8), brake = 0.6 * hold; let lo = -edge, hi = edge;
   for (const o of others) {
     const gap = abs(o.s - a.s) - (long + o.spec.long) / 2; if (o === a) continue;
@@ -517,7 +519,7 @@ export function stepRival(a, route, others, dt, slope = 0) {
     let v = fast;
     for (const [o, gap, share] of near) {
       const t = max(0, gap) / max(a.v - o.v, 1), there = moved ? goal : a.lat + clamp(goal - a.lat, -swing * t, swing * t);
-      if (abs(o.lat + (o.aside ?? 0) * min(t, 1) - there) < clear(o) - 0.1) { const its = max(0, o.v), left = max(0, gap * share - (a.stop ? 1.5 : o.v > 1 ? 2 : 3 + long * 0.4)); v = min(v, its + (moved ? max(0, fast - its) * left / 60 : sqrt(2 * brake * 0.8 * left))); }
+      if (abs(o.lat + (o.aside ?? 0) * min(t, 1) - there) < clear(o) - 0.1) { const its = max(0, o.v), left = max(0, gap * share - (a.stop ? 1.5 : o.v > 1 ? 2 : 3 + long * 0.4)); v = min(v, its + (moved ? max(0, fast - its) * left / (40 + 5 * long) : sqrt(2 * brake * 0.8 * left))); }
     }
     return v;
   };
@@ -528,15 +530,15 @@ export function stepRival(a, route, others, dt, slope = 0) {
   }
   a.goal = to;
   // Shut in: it backs up until there is room to steer round. After the third try it pushes through, or a jam would end its race.
-  a.shut = abs(a.v) < 0.5 && target < 0.5 && !a.stop ? a.shut + dt : 0; if (a.v > 6) a.tries = 0;
-  if (a.shut > 0.8 && !a.back) { a.back = 2.5; a.tries++; }
+  a.shut = abs(a.v) < 0.5 && target < 0.5 && !a.stop ? a.shut + dt : 0; if (a.s > a.jam + long + 5) a.tries = 0; // only new ground counts, not the way it backed up
+  const boxed = others.some(o => o !== a && o.s < a.s && a.s - o.s - (long + o.spec.long) / 2 < 1.5 && abs(o.lat - a.lat) < clear(o));
+  if (a.shut > 0.4 && !a.back) { a.back = boxed ? 0 : 2.5; a.shut = 0; if (!a.tries++) a.jam = a.s; } // nobody waits for a way back that is blocked too
   a.back = near.some(([, gap]) => gap < 7) ? max(0, a.back - dt) : 0;
-  const behind = o => o !== a && o.s < a.s && a.s - o.s - (long + o.spec.long) / 2 < 1.5 && abs(o.lat - a.lat) < clear(o);
-  if (a.tries > 2) target = max(target, 4); else if (a.back) target = others.some(behind) ? 0 : -2.5;
+  if (a.tries > 2) target = max(target, 4); else if (a.back) target = boxed ? 0 : -2.5;
   if (a.stop) target = min(target, sqrt(2 * a.slowing * max(0, a.stop - a.s)));
   if (a.s >= route.length - 3) target = 0;
   const spare = sqrt(max(0.1, 1 - (a.v * a.v * turn / hold) ** 2)); // what cornering leaves of the grip
-  const push = min(power / max(a.v, 6) / mass, 0.65 * G, 0.5 * hold) * spare - drag * a.v ** 2 / mass - 0.015 * G - G * slope; // the player's engine
+  const push = min(power / max(a.v, 6) / mass, 0.65 * G, 0.5 * hold) * spare * min(1, 1 - ease) - drag * a.v ** 2 / mass - 0.015 * G - G * slope; // the player's engine
   a.v = max(-2.5, a.v + clamp(target - a.v, -(a.stop ? a.slowing * 1.3 : 0.9 * hold) * dt, max(0.5, push) * dt));
   a.aside += clamp(clamp((a.goal - a.lat) * 2, -swing, swing) - a.aside, -min(8, hold / 2) * dt, min(8, hold / 2) * dt);
   a.lat += a.aside * dt; a.lat += (clamp(a.lat, -edge, edge) - a.lat) * min(1, 10 * dt); // the player may have pushed it off the street

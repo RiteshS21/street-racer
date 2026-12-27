@@ -330,5 +330,8 @@ console.log(`ok  route ${Math.round(route.line)} m, driver ${t.toFixed(1)} s, ri
   const a = S.newRival(100, 0, 0.6, car); S.stepRival(a, route, [a], 0); a.v = 10; const c = S.newCar(a.x - Math.sin(a.yaw) * 4, a.z - Math.cos(a.yaw) * 4, a.yaw, car); c.vx = 20; S.collideRival(c, a);
   assert(a.v > 14 && c.vx < 16, `a bump from behind: ${a.v}, ${c.vx}`);
   const seen = S.onRoute(route, [a], [{ x: a.x, z: a.z, yaw: a.yaw + Math.PI, v: 8, spec: car }]); assert(Math.abs(seen[0].s - 100) < 1.5 && seen[0].v < -7.9 && Math.abs(seen[0].lat) < 0.6, JSON.stringify(seen));
+  // Ahead of a slow player each rival eases off, the slowest most; level with the player or alone it does not.
+  const after = (skill, me) => { const b = S.newRival(100, 0, skill, car); for (let i = 0; i < 1200; i++) S.stepRival(b, route, me == null ? [b] : [b, { s: b.s - me, lat: 9, v: b.v, spec: car, me: true }], DT); return b.s - 100; };
+  const [slow, fast] = [0.51, 0.63].map(k => after(k, 100) / after(k)); assert(slow < fast && fast < 1 && slow > 0.5 && after(0.63, 100) > after(0.51, 100), `easing off: ${slow}, ${fast}`);
   console.log(`ok  rivals go round what is in the way, ${t.toFixed(0)} s`);
 }
