@@ -6,17 +6,18 @@ A racing game in your browser, on the real streets around you.
 
 ## How to play
 
-1. Choose a vehicle.
-2. Click **Use my location** and allow location access, or click **Race in Monaco**.
-3. Beat three rivals to the finish. They drive the same type of vehicle as you.
+1. Choose a mode and a vehicle.
+   - **Race:** pick the start and the finish on a map, then beat three rivals. They drive the same type of vehicle as you. The side streets are closed, so nobody can leave the course.
+   - **Free ride:** no rivals and no finish. Go wherever you like; the map keeps loading ahead of you.
+2. Click **Use my location** and allow location access, or click **Drive in Monaco**.
 
-After the race, choose **Keep driving** to explore. The map keeps loading ahead of you.
+Streets that have a name on the map have signs with it.
 
 | Action | Keyboard |
 |---|---|
 | Drive and steer | Arrow keys or WASD |
 | Handbrake | Space |
-| Return to the route | R |
+| Get back on the street | R |
 | Mute | M |
 
 On a phone, use the buttons on the screen.

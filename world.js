@@ -204,10 +204,12 @@ function puddled(mat) {
   mat.customProgramCacheKey = () => 'puddled' + key;
   return mat;
 }
+// Out at sea the usual grey haze would look like a wall, so water fades to the pale blue of the horizon instead.
+const SEA_HAZE = far => `gl_FragColor.rgb = mix(gl_FragColor.rgb, mix(vec3(0.10, 0.20, 0.28), vec3(0.78, 0.92, 1.04), smoothstep(500.0, 5000.0, ${far})), smoothstep(200.0, 800.0, ${far}));`;
 function wavy(mat) {
   const before = mat.onBeforeCompile;
   mat.onBeforeCompile = s => {
-    before(s); s.uniforms.sea = { value: sea.texture };
+    before(s); s.uniforms.sea = { value: sea.texture }; s.fragmentShader = s.fragmentShader.replace('#include <fog_fragment>', SEA_HAZE('vFogDepth'));
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vOn;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvOn = position.xz;');
     s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec2 vOn; uniform sampler2D sea; ${WAVE_SLOPE}`)
       .replace('#include <color_fragment>', '#include <color_fragment>\nvec3 wave = waveAt(sea, vOn); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.10, 0.27, 0.27), smoothstep(-0.1, 0.45, wave.x)); float foam = smoothstep(0.5, 0.95, wave.x + 0.3 * length(wave.yz)); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.75), foam * 0.6);')
@@ -221,7 +223,12 @@ function wavy(mat) {
 // The far land keeps some of its own colour in the haze, or mountains would be flat paper shapes.
 function hazy(mat) {
   const before = mat.onBeforeCompile, key = mat.customProgramCacheKey();
-  mat.onBeforeCompile = s => { before(s); s.fragmentShader = s.fragmentShader.replace('#include <fog_fragment>', 'gl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor, smoothstep(fogNear, fogFar, vFogDepth) * mix(1.0, 0.78, smoothstep(1300.0, 2200.0, vFogDepth)));'); };
+  mat.onBeforeCompile = s => {
+    before(s);
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float wet; varying float vWet;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvWet = wet;');
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vWet;').replace('#include <fog_fragment>', `vec3 dry = mix(gl_FragColor.rgb, fogColor, smoothstep(fogNear, fogFar, vFogDepth) * mix(1.0, 0.78, smoothstep(1300.0, 2200.0, vFogDepth)));
+      ${SEA_HAZE('vFogDepth')} gl_FragColor.rgb = mix(dry, gl_FragColor.rgb, smoothstep(0.4, 0.6, vWet));`);
+  };
   mat.customProgramCacheKey = () => 'hazy' + key;
   return mat;
 }
@@ -262,6 +269,11 @@ let seed; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647; /
 
 // Made once and shared by every section, so new sections need no new shaders.
 let mats, props;
+function stripes() { // red and white, for the barriers
+  const c = document.createElement('canvas'); c.width = 128; c.height = 32; const g = c.getContext('2d'); g.fillStyle = '#f4f4f0'; g.fillRect(0, 0, 128, 32); g.fillStyle = '#c8141c';
+  for (const x of [-64, 0, 64, 128]) { g.beginPath(); g.moveTo(x, 32); g.lineTo(x + 32, 0); g.lineTo(x + 64, 0); g.lineTo(x + 32, 32); g.fill(); }
+  const t = new THREE.CanvasTexture(c); t.wrapS = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t;
+}
 function prepare() {
   const grassLook = surface(art.grass, art.grassN, 5), paved = surface(art.asphalt, art.asphaltN, 2.6), slabs = surface(art.paving, art.pavingN, 1.6);
   const tar = () => patchy(layer({ ...paved, color: 0xb4b5ba, roughness: 0.86, normalScale: new THREE.Vector2(0.3, 0.3) }), 3);
@@ -285,6 +297,7 @@ function prepare() {
     tiled: std({ map: art.tiles, normalMap: art.tilesN, vertexColors: true, roughness: 0.85, ...both }), slated: std({ map: art.slate, normalMap: art.slateN, color: 0xffffff, roughness: 0.7, ...both }),
     flat: std({ map: art.concrete, vertexColors: true, ...both }), trim: std({ map: art.concrete, vertexColors: true, roughness: 0.9, ...both }), slabs: std({ map: art.concrete, vertexColors: true, ...both }),
     guard: std({ color: 0x9aa0a4, roughness: 0.5, metalness: 0.5, ...both }), doors: std({ map: art.door, roughness: 0.55 }), rails: std({ color: 0x26282b, roughness: 0.5, metalness: 0.6, alphaMap: barTexture, alphaTest: 0.4, ...both }),
+    barrier: std({ map: stripes(), roughness: 0.6, ...both }), sign: std({ map: stripes(), roughness: 0.5, ...both }),
     line: decal({ vertexColors: true, opacity: 0.5 }), covers: decal({ map: art.manhole, roughness: 0.6, metalness: 0.4, color: 0xb0b0b0 }),
   };
   mats.covers.customProgramCacheKey = () => 'cover';
@@ -296,7 +309,7 @@ function prepare() {
       // Leaves glow a little when the sun is behind them.
       Object.assign(p.material, { roughness: 0.75, emissiveMap: p.material.map, side: THREE.DoubleSide }); p.material.emissive.set(0x3d5210); p.material.color.set(0xd6dfb8);
       // Hide leaves right in front of the camera, or a roadside tree blocks the view.
-      p.material.onBeforeCompile = s => { s.uniforms.time = clock; s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nuniform float time;').replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed.xz += 0.35 * sin(time * vec2(1.7, 2.3) + position.zx * 0.13 + instanceMatrix[3].xz);'); s.fragmentShader = s.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\nif (length(vViewPosition) < 6.5) discard;'); };
+      p.material.onBeforeCompile = s => { s.uniforms.time = clock; s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nuniform float time;').replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed.xz += 0.014 * sin(time * vec2(1.7, 2.3) + position.zx * 0.13 + instanceMatrix[3].xz);'); s.fragmentShader = s.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\nif (length(vViewPosition) < 6.5) discard;'); };
     }
     return parts;
   });
@@ -345,21 +358,22 @@ export async function buildWorld(land) {
   // One wide sheet, fine in the middle and coarse far out. It dips under the detailed sections and shows as hills in the haze beyond.
   const N = 161, shape = new THREE.PlaneGeometry(1, 1, N - 1, N - 1).rotateX(-PI / 2), far = new THREE.Mesh(shape, mats.far);
   far.renderOrder = -11; far.frustumCulled = false; far.matrixAutoUpdate = false; world.add(far);
+  shape.setAttribute('wet', new THREE.BufferAttribute(new Float32Array(N * N), 1));
   const step = i => { const t = i / (N - 1) * 2 - 1; return Math.sign(t) * abs(t) ** 2.5 * 9000; };
   let cx, cz, version = -1, job = null;
   function* reshape(x, z) {
-    const p = new Float32Array(N * N * 3), uv = new Float32Array(N * N * 2);
+    const p = new Float32Array(N * N * 3), uv = new Float32Array(N * N * 2), wet = new Float32Array(N * N);
     for (let j = 0, k = 0; j < N; j++) {
       for (let i = 0; i < N; i++, k++) {
         const px = x + step(i), pz = z + step(j), d = max(abs(step(i)), abs(step(j)));
         // Real heights near by; far out, invented mountains stand on real land, never on the sea.
         const real = land.raw(px, pz), wild = S.clamp((hypot(step(i), step(j)) - 1500) / 1300, 0, 1);
-        p.set([px, real + (real > 1 && wild ? 420 * wild * ridges(px, pz) : 0) - 0.5 - 20 * S.clamp((800 - d) / 250, 0, 1), pz], k * 3); uv.set([px, -pz], k * 2);
+        p.set([px, real + (real > 1 && wild ? 420 * wild * ridges(px, pz) : 0) - 0.5 - 20 * S.clamp((800 - d) / 250, 0, 1), pz], k * 3); uv.set([px, -pz], k * 2); wet[k] = land.sea(px, pz, real) ? 1 : 0;
       }
       yield;
     }
-    shape.attributes.position.array.set(p); shape.attributes.uv.array.set(uv);
-    shape.attributes.position.needsUpdate = shape.attributes.uv.needsUpdate = true;
+    shape.attributes.position.array.set(p); shape.attributes.uv.array.set(uv); shape.attributes.wet.array.set(wet);
+    shape.attributes.position.needsUpdate = shape.attributes.uv.needsUpdate = shape.attributes.wet.needsUpdate = true;
     shape.computeVertexNormals();
   }
   const follow = (x, z, rows = 6) => {
@@ -388,7 +402,7 @@ export async function buildWorld(land) {
   return { world, land, grounds, height, grows, follow, roadGrid, walls, warmUp };
 }
 function dispose(group) { // materials, and the shapes that instances copy, are shared and stay
-  group.traverse(o => { if (o.isInstancedMesh) o.dispose(); else if (o.isMesh) o.geometry.dispose(); });
+  group.traverse(o => { if (o.userData.own) { o.material.map.dispose(); o.material.dispose(); } if (o.isInstancedMesh) o.dispose(); else if (o.isMesh) o.geometry.dispose(); });
 }
 
 const GO = new THREE.Color(0x1fd07a), STOP = new THREE.Color(0xff3b1f);
@@ -398,8 +412,9 @@ function* squares(pts, x, z, size) {
   const n = size === SECTION ? 5 : 2, part = size / n;
   for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) { const some = clipArea(pts, x + i * part, z + j * part, part); if (some) yield* squares(some, x + i * part, z + j * part, part); }
 }
-const SMALL = new Set(['guard', 'doors', 'slabs', 'rails', 'covers', 'paint']); // these, lamps and parked cars are only drawn nearby
+const SMALL = new Set(['barrier', 'guard', 'doors', 'slabs', 'rails', 'covers', 'paint']); // these, lamps and parked cars are only drawn nearby
 // Builds one section of the map a little at a time: every `yield` is a chance to go and draw a frame.
+// route: the race course, null in a free ride.
 export function* buildSection(section, { world, land, grounds, roadGrid, walls }, route) {
   seed = 1 + abs(section.i * 7919 + section.j * 104729) % 2147483646;
   const group = new THREE.Group(), detail = new THREE.Group(), trees = new THREE.Group(), lightTrees = new THREE.Group(), segments = [], path = new Path2D();
@@ -462,25 +477,84 @@ export function* buildSection(section, { world, land, grounds, roadGrid, walls }
   put(pave, 'pave', -7); put(kerb, 'kerb', -6); put(gutter, 'gutter', -5.9); put(road, 'road', -5.8); yield;
   put(edge, 'edge', -5.7); put(inner, 'inner', -5.6); put(paint, 'paint', -5.5); put(tracks, 'tracks', -5.4); yield;
 
-  // Racing line: green to accelerate, red where you should already be braking.
-  const line = new Flat(height), inHere = ([x, z]) => x >= x0 && x < x0 + SECTION && z >= z0 && z < z0 + SECTION;
-  for (let i = 1, from = null; i < route.pts.length; i++) {
-    if (inHere(route.pts[i])) from ??= i - 1;
-    if (from !== null && (!inHere(route.pts[i]) || i === route.pts.length - 1)) {
-      const start = from; from = null;
-      line.ribbon(route.pts.slice(start, i + 1), 0.35, { colorAt: k => GO.clone().lerp(STOP, S.clamp((route.speed[start + k] - route.speed[min(start + k + 6, route.speed.length - 1)]) / 4, 0, 1)) });
-    }
-  }
-  put(line, 'line', -5.2);
-  const end = S.routeAt(route, route.length - 4);
-  if (inHere([end.x, end.z])) add(group, [finishArch(end, height(end.x, end.z))]);
-
-  const here = route.pts.filter(([x, z]) => x > x0 - 10 && x < x0 + SECTION + 10 && z > z0 - 10 && z < z0 + SECTION + 10);
+  yield* addNameSigns(section, put, m => add(detail, [m]), near, wall, height);
+  if (route) yield* addCourse(section, route, put, m => add(group, [m]), near, height);
+  const here = route?.pts.filter(([x, z]) => x > x0 - 10 && x < x0 + SECTION + 10 && z > z0 - 10 && z < z0 + SECTION + 10) ?? [];
   yield* addBuildings(section, put, near, wall, height);
   yield* addTrees({ ...section, roads: streets }, m => add(trees, m), m => add(lightTrees, m), m => add(detail, m), near, local, wall, urban, height);
   yield* addStreetFurniture({ ...section, roads: streets }, m => add(detail, m), put, here, near, local, wall, urban, height);
   yield* addGuardRails(section, put, near, wall, urban, height);
   return { key: section.key, group, detail, trees, lightTrees, segments, path, x: x0 + SECTION / 2, z: z0 + SECTION / 2 };
+}
+// What a race adds to the streets: the racing line, the finish, and barriers across the side streets.
+function* addCourse({ i, j }, route, put, add, near, height) {
+  // Racing line: green to accelerate, red where you should already be braking.
+  const x0 = i * SECTION, z0 = j * SECTION, line = new Flat(height), inHere = ([x, z]) => x >= x0 && x < x0 + SECTION && z >= z0 && z < z0 + SECTION;
+  for (let k = 1, from = null; k < route.pts.length; k++) {
+    if (inHere(route.pts[k])) from ??= k - 1;
+    if (from !== null && (!inHere(route.pts[k]) || k === route.pts.length - 1)) {
+      const start = from; from = null;
+      line.ribbon(route.pts.slice(start, k + 1), 0.35, { colorAt: n => GO.clone().lerp(STOP, S.clamp((route.speed[start + n] - route.speed[min(start + n + 6, route.speed.length - 1)]) / 4, 0, 1)) });
+    }
+  }
+  put(line, 'line', -5.2);
+  const end = S.routeAt(route, route.length - 4);
+  if (inHere([end.x, end.z])) add(finishArch(end, height(end.x, end.z)));
+
+  yield;
+  const boards = new Soup(), post = ([x, z], y, u, v) => { boards.lift = height(x, z); return boards.vert(x, y, z, u, v); };
+  const board = (a, b, u) => { const long = hypot(b[0] - a[0], b[1] - a[1]) / 2; boards.quad(post(a, 0.25, u, 0), post(b, 0.25, u + long, 0), post(b, 1, u + long, 1), post(a, 1, u, 1)); };
+  const edge = (k, side) => { const [x, z] = route.pts[k], o = (route.half[k] + 0.1) * side; return [x + cos(route.yaw[k]) * o, z - sin(route.yaw[k]) * o]; };
+  const last = route.pts.length - 1;
+  for (const side of [-1, 1]) for (let k = 1; k <= last; k++) {
+    const a = edge(k - 1, side), b = edge(k, side), m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; if (!inHere(m)) continue;
+    let street = false; for (const s of near.near(...m, 14)) if (!s.tunnel && S.distToSegment(...m, s) < s.w / 2 + 1) { street = true; break; }
+    if (street && !S.onCourse(route, ...m, -0.3)) board(a, b, k);
+  }
+  // Across the street behind the finish.
+  const [ex, ez] = route.pts[last], h = route.half[last], yaw = route.yaw[last], over = o => [ex + sin(yaw) * h + cos(yaw) * o, ez + cos(yaw) * h - sin(yaw) * o];
+  if (inHere([ex, ez])) for (let o = -h; o < h; o += 2) board(over(o), over(min(h, o + 2)), o / 2);
+  put(boards, 'barrier');
+}
+
+// A sign with the street's name on every street that has one on the map: near both of its ends and every 130 m between.
+function* addNameSigns({ roads }, put, add, near, wall, height) {
+  const spots = [], names = [], poles = new Soup();
+  for (const r of roads) {
+    if (!r.name || /motorway/.test(r.type)) continue;
+    let along = 0, next = 14;
+    for (let i = 1; i < r.pts.length; i++) {
+      const a = r.pts[i - 1], b = r.pts[i], d = dir(a, b), len = hypot(b[0] - a[0], b[1] - a[1]);
+      if (d) for (; next < along + len; next += 5) for (const side of [1, -1]) {
+        const t = next - along, o = (r.w / 2 + 1.5) * side, p = [a[0] + d[0] * t - d[1] * o, a[1] + d[1] * t + d[0] * o];
+        if (!clearOfOthers(near, r.id, p, 1.2, 0.8) || spots.some(s => hypot(s.p[0] - p[0], s.p[1] - p[1]) < (s.name === r.name ? 90 : 9))) continue;
+        spots.push({ p, d, name: r.name }); if (!names.includes(r.name)) names.push(r.name);
+        wall(p, p); next += 125; break;
+      }
+      along += len;
+    }
+  }
+  if (!spots.length) return;
+  yield;
+  const ROW = 64, c = document.createElement('canvas'); c.width = 512; c.height = ROW * names.length;
+  const g = c.getContext('2d'), wide = new Map(); g.font = '700 40px Overpass, "Arial Narrow", Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  names.forEach((name, k) => {
+    const w = min(512, max(150, g.measureText(name).width + 44)); wide.set(name, w);
+    g.fillStyle = '#fff'; g.fillRect(0, k * ROW, w, ROW); g.fillStyle = '#00539f'; g.fillRect(4, k * ROW + 4, w - 8, ROW - 8); g.fillStyle = '#fff'; g.fillText(name, w / 2, k * ROW + ROW / 2 + 2, w - 30);
+  });
+  const map = new THREE.CanvasTexture(c), board = new Soup(); map.colorSpace = THREE.SRGBColorSpace; map.anisotropy = 4;
+  for (const { p, d, name } of spots) {
+    const k = names.indexOf(name), w = wide.get(name), half = w / ROW * 0.36; board.lift = poles.lift = height(...p);
+    const [v0, v1] = [1 - (k + 1) / names.length, 1 - k / names.length], along = (o, back) => [p[0] - d[1] * o + d[0] * back, p[1] + d[0] * o + d[1] * back];
+    for (const face of [1, -1]) { // readable from both directions
+      const [l, r] = [along(-half * face, -0.07 * face), along(half * face, -0.07 * face)];
+      board.quad(board.vert(l[0], 3.1, l[1], 0, v0), board.vert(r[0], 3.1, r[1], w / 512, v0), board.vert(r[0], 3.82, r[1], w / 512, v1), board.vert(l[0], 3.82, l[1], 0, v1));
+    }
+    for (const [x, z] of [[0.05, 0], [0, 0.05]]) poles.quad(poles.vert(p[0] - x, 0, p[1] - z, 0, 0), poles.vert(p[0] + x, 0, p[1] + z, 0, 0), poles.vert(p[0] + x, 3.85, p[1] + z, 0, 0), poles.vert(p[0] - x, 3.85, p[1] - z, 0, 0));
+  }
+  const mat = mats.sign.clone(); mat.map = map; const m = board.mesh(mat); m.userData.own = true; add(m);
+  put(poles, 'guard');
+  yield;
 }
 export function dropSection({ key, group, segments }, { grounds }) {
   grounds.delete(key);

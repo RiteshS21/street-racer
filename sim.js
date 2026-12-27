@@ -94,20 +94,23 @@ export function roadAt(grid, x, z) {
   return null;
 }
 
-// The race is the longest shortest-path from the street nearest to you, capped at maxLength.
-export function findRoute(roads, radius, maxLength = 2600) {
+// The streets a race can use: points at most 20 m apart, joined where the streets join. Only the biggest connected network,
+// not an isolated scrap next door.
+export function network(roads, radius) {
   const pos = new Map(), adj = new Map();
   const link = (a, b, d) => { if (!adj.has(a)) adj.set(a, []); adj.get(a).push([b, d]); };
   for (const { pts, ids, type, tunnel } of roads) {
     if (type === 'service' || tunnel) continue; // fine to explore, but not to race on
-    for (let i = 0; i < pts.length; i++) {
-      pos.set(ids[i], pts[i]);
-      if (!i || max(hypot(...pts[i]), hypot(...pts[i - 1])) > radius) continue;
-      const d = hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
-      link(ids[i], ids[i - 1], d); link(ids[i - 1], ids[i], d);
+    for (let i = 1; i < pts.length; i++) {
+      const [ax, az] = pts[i - 1], [bx, bz] = pts[i], d = hypot(bx - ax, bz - az), n = Math.ceil(d / 20) || 1;
+      if (max(hypot(ax, az), hypot(bx, bz)) > radius) continue;
+      pos.set(ids[i - 1], pts[i - 1]);
+      for (let k = 1, last = ids[i - 1]; k <= n; k++) {
+        const id = k === n ? ids[i] : `${ids[i - 1]},${ids[i]},${k}`;
+        pos.set(id, [lerp(ax, bx, k / n), lerp(az, bz, k / n)]); link(last, id, d / n); link(id, last, d / n); last = id;
+      }
     }
   }
-  // Start in the biggest connected street network, not on an isolated scrap next door.
   const seen = new Set(); let biggest = [];
   for (const id of adj.keys()) {
     if (seen.has(id)) continue;
@@ -115,20 +118,34 @@ export function findRoute(roads, radius, maxLength = 2600) {
     for (const a of group) for (const [b] of adj.get(a)) if (!seen.has(b)) { seen.add(b); group.push(b); }
     if (group.length > biggest.length) biggest = group;
   }
-  if (!biggest.length) return null;
-  const away = id => hypot(...pos.get(id));
-  const start = biggest.reduce((a, b) => away(b) < away(a) ? b : a);
+  return biggest.length ? { pos, adj, ids: biggest } : null;
+}
+export function nearestPoint({ pos, ids }, x, z) {
+  const away = id => hypot(pos.get(id)[0] - x, pos.get(id)[1] - z);
+  return ids.reduce((a, b) => away(b) < away(a) ? b : a);
+}
+function shortest({ adj }, start) {
   const dist = new Map([[start, 0]]), prev = new Map(), queue = [start];
   for (const a of queue) for (const [b, d] of adj.get(a)) {
     const nd = dist.get(a) + d;
     if (nd < (dist.get(b) ?? Infinity) - 1e-6) { dist.set(b, nd); prev.set(b, a); queue.push(b); }
   }
-  let end = start;
-  for (const [id, d] of dist) if (d <= maxLength && d > dist.get(end)) end = id;
-  if (dist.get(end) < 250) return null;
+  return { dist, prev };
+}
+export const SHORTEST = 250; // metres; a shorter race has no room for four vehicles to get going
+function routeTo({ pos }, { dist, prev }, end) {
+  if (!(dist.get(end) >= SHORTEST)) return null;
   const line = [];
   for (let id = end; id !== undefined; id = prev.get(id)) line.unshift(pos.get(id));
   return buildRoute(line);
+}
+// The shortest way along the streets between two points of the network, or null if that is too short for a race.
+export const routeBetween = (net, start, end) => routeTo(net, shortest(net, start), end);
+// Without a choice: the longest of all shortest ways from the street nearest to you, capped at maxLength.
+export function findRoute(net, maxLength = 2600) {
+  const start = nearestPoint(net, 0, 0), found = shortest(net, start); let end = start;
+  for (const [id, d] of found.dist) if (d <= maxLength && d > found.dist.get(end)) end = id;
+  return routeTo(net, found, end);
 }
 
 export const STEP = 2; // metres between route samples
@@ -177,6 +194,36 @@ export function advance(route, s, x, z) {
     if (d < best) { best = d; at = i * STEP; }
   }
   return { s: at, off: best >= 25 };
+}
+
+// How far from the middle of the route the race course reaches at each sample: the street and its pavement. roads: { pts, w }
+export function widenRoute(route, roads) {
+  const grid = new SegmentGrid();
+  for (const { pts, w } of roads) for (let i = 1; i < pts.length; i++) grid.add(pts[i - 1], pts[i], { w });
+  const own = route.pts.map(([x, z], i) => {
+    let best = 6, w = 7;
+    for (const s of grid.near(x, z, 6)) {
+      const d = distToSegment(x, z, s) + 5 * abs(sin(atan2(s.bx - s.ax, s.bz - s.az) - route.yaw[i])); // the street along the route, not one that crosses it
+      if (d < best) { best = d; w = s.w; }
+    }
+    return w / 2 + 2;
+  });
+  route.half = own.map((_, i) => max(...own.slice(max(0, i - 4), i + 5)));
+}
+// Is this point on the race course, give or take `margin`?
+export const onCourse = (route, x, z, margin = 0) => route.pts.some((p, i) => abs(p[0] - x) < 25 && hypot(p[0] - x, p[1] - z) < route.half[i] + margin);
+// A race stays on its course: the edges are as solid as walls.
+export function keepOnCourse(c, route, s) {
+  const { hull, r } = c.spec, i0 = s / STEP | 0;
+  for (const o of hull) {
+    const x = c.x + sin(c.yaw) * o, z = c.z + cos(c.yaw) * o; let over = Infinity, nx = 0, nz = 0;
+    for (let i = max(1, i0 - 15); i <= min(route.pts.length - 1, i0 + 25); i++) {
+      const [ax, az] = route.pts[i - 1], [bx, bz] = route.pts[i], t = clamp(((x - ax) * (bx - ax) + (z - az) * (bz - az)) / (STEP * STEP), 0, 1);
+      const dx = lerp(ax, bx, t) - x, dz = lerp(az, bz, t) - z, d = hypot(dx, dz), out = d + r - route.half[i];
+      if (out < over) { over = out; nx = dx / d; nz = dz / d; }
+    }
+    if (over > 0 && over < Infinity) resolve(c, o, nx, nz, over);
+  }
 }
 
 // Buildings mapped on top of the route (arches, passages) would block the race.

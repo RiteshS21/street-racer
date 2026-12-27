@@ -58,7 +58,8 @@ const heading = (s, dir) => atan2((s.bx - s.ax) * dir, (s.bz - s.az) * dir);
 const long = s => hypot(s.bx - s.ax, s.bz - s.az);
 const allowed = (s, dir) => !(s.oneway && s.oneway !== dir) && !(s.type.startsWith('motorway') && s.oneway !== dir);
 
-export function createTraffic(grid, { left, count, busy, rnd = Math.random }) {
+// open(street): may the traffic use it? During a race the side streets are closed.
+export function createTraffic(grid, { left, count, busy, open = () => true, rnd = Math.random }) {
   const all = [], types = VEHICLES.filter(v => SHARE[v.id]), total = types.reduce((n, v) => n + SHARE[v.id], 0);
   const pick = () => { let k = rnd() * total; return types.find(v => (k -= SHARE[v.id]) < 0) ?? types[0]; };
   const traffic = { all, left, flow: null, hoots: [], busy, step, fill, clear };
@@ -70,7 +71,7 @@ export function createTraffic(grid, { left, count, busy, rnd = Math.random }) {
     for (const o of grid.near(x, z, 0.5)) {
       if (o === s || seen.has(o)) continue; seen.add(o);
       const d = hypot(o.ax - x, o.az - z) < 0.5 ? 1 : hypot(o.bx - x, o.bz - z) < 0.5 ? -1 : 0;
-      if (!d || !allowed(o, d) || o.w < t.spec.road) continue;
+      if (!d || !allowed(o, d) || o.w < t.spec.road || !open(o)) continue;
       const turn = abs(S.wrap(heading(o, d) - yaw)); if (turn > 2.6) continue;
       const weight = (turn < 0.5 ? 4 : 1) * o.w * (kind(o) === 'service' ? 0.05 : 1);
       ways.push([o, d, weight]); sum += weight;
@@ -97,7 +98,7 @@ export function createTraffic(grid, { left, count, busy, rnd = Math.random }) {
     for (const o of grid.near(x, z, 25)) { const d = S.distToSegment(x, z, o) - (kind(o) === 'service' ? -20 : o.w); if (d < best) { best = d; s = o; } } // big roads carry more
     if (!s || long(s) < 0.5) return;
     const spec = pick(), dir = s.oneway || (rnd() < 0.5 ? 1 : -1);
-    if (s.w < spec.road || !allowed(s, dir)) return;
+    if (s.w < spec.road || !allowed(s, dir) || !open(s)) return;
     const flow = flowAt(traffic.flow, x, z, heading(s, dir)), crowd = flow ? 1.3 - flow.level : 0.8;
     if (flow?.closed || rnd() > crowd) return; // slow streets are full streets
     const t = { spec, side: rnd() < 0.5 ? 1 : -1, path: [{ s, dir, long: long(s), yaw: heading(s, dir) }], along: rnd() * long(s), v: 0, kx: 0, kz: 0, kr: 0, spin: 0, stuck: 0, pass: 0, bold: 0.85 + rnd() * 0.3, look: rnd(), at: now };

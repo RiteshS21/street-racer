@@ -93,8 +93,10 @@ function chooseQuality() {
     timed(); // the first frame also prepares the shaders
     if (level === LEVELS.length - 1) return;
     const took = min(timed(), timed(), timed());
-    if (took < 13) return;
-    setQuality(level + (took > 40 ? 2 : 1));
+    if (took < 20) return; // waiting for the card makes this up to twice as long as a frame in the race
+    const look = n => { const { ratio, ...rest } = LEVELS[n]; return JSON.stringify([min(devicePixelRatio, ratio), rest]); };
+    let next = min(level + (took > 40 ? 2 : 1), LEVELS.length - 1); while (next < LEVELS.length - 1 && look(next) === look(level)) next++; // on an ordinary screen the first levels are the same
+    setQuality(next);
   }
 }
 // A card that is overloaded or reset by the system loses everything, which shows as a black screen. Rebuild and carry on.
@@ -105,7 +107,7 @@ $('view').addEventListener('webglcontextlost', () => {
   lost = setTimeout(() => text('warn', 'The picture could not be restarted. Reload the page to race again.'), 8000);
 });
 $('view').addEventListener('webglcontextrestored', () => {
-  clearTimeout(lost);
+  clearTimeout(lost); rows.job = null;
   if (scene.environment) lightFromSky();
   setQuality(level + 1); best = level;
   if (race) { last = performance.now(); renderer.setAnimationLoop(frame); }
@@ -113,11 +115,28 @@ $('view').addEventListener('webglcontextrestored', () => {
 
 // Whatever the cause, never leave the player with a black picture: look at two rows of pixels now and then.
 let nextLook = 0, black = 0, problem = '';
+// Reads rows of the picture without waiting for the graphics card: `done` gets them a few frames later.
+const rows = { job: null,
+  ask(heights, done) {
+    if (this.job) return;
+    const gl = renderer.getContext(), w = gl.drawingBufferWidth, buffer = gl.createBuffer();
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer); gl.bufferData(gl.PIXEL_PACK_BUFFER, w * 4 * heights.length, gl.STREAM_READ);
+    heights.forEach((y, i) => gl.readPixels(0, floor(gl.drawingBufferHeight * y), w, 1, gl.RGBA, gl.UNSIGNED_BYTE, i * w * 4)); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    this.job = { buffer, done, size: w * 4 * heights.length, sync: gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0) }; gl.flush();
+  },
+  check() {
+    if (!this.job) return;
+    const gl = renderer.getContext(), { buffer, sync, size, done } = this.job, state = gl.clientWaitSync(sync, 0, 0); if (state === gl.TIMEOUT_EXPIRED) return;
+    const px = new Uint8Array(size); this.job = null;
+    if (state !== gl.WAIT_FAILED) { gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer); gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, px); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null); }
+    gl.deleteSync(sync); gl.deleteBuffer(buffer); if (state !== gl.WAIT_FAILED) done(px);
+  } };
+const isDark = px => px.every((c, i) => i % 4 === 3 || c < 3);
 function isBlack() {
   const gl = renderer.getContext(), w = gl.drawingBufferWidth, row = new Uint8Array(w * 4);
   return [0.35, 0.7].every(y => {
     gl.readPixels(0, floor(gl.drawingBufferHeight * y), w, 1, gl.RGBA, gl.UNSIGNED_BYTE, row);
-    return row.every((c, i) => i % 4 === 3 || c < 3);
+    return isDark(row);
   });
 }
 function plainPicture() { // no sky shader, reflections or shadows
@@ -133,11 +152,14 @@ function saferPicture() {
   if (film()) { console.warn('The picture went black: camera effects off.'); setQuality(PLAIN); best = level; black = 0; } else if (scene.environment) plainPicture();
 }
 function checkPicture(now) {
-  if (now < nextLook) return;
-  const dark = isBlack();
-  nextLook = now + (dark ? 200 : 2000);
-  black = dark ? black + 1 : 0;
-  if (black === 2) saferPicture();
+  rows.check();
+  if (now < nextLook || rows.job) return;
+  rows.ask([0.35, 0.7], px => {
+    const dark = isDark(px);
+    nextLook = now + (dark ? 200 : 2000);
+    black = dark ? black + 1 : 0;
+    if (black === 2) saferPicture();
+  });
 }
 
 /* ---------- cars ---------- */
@@ -207,25 +229,27 @@ document.addEventListener('visibilitychange', () => { if (audio) document.hidden
 let race, town, cars;
 const COLORS = [0xb5121b, 0xf2b705, 0x1b4fa8, 0xe9ecef], NAMES = ['You', 'Yellow', 'Blue', 'White'];
 
+// mode: 'race' on a closed course from start to finish, or 'free'.
 function startRace() {
+  const freely = town.mode === 'free';
   const { route, traffic } = town, side = traffic.left ? 1.7 : -1.7, spec = cars.spec, p = S.routeAt(route, 2, side); // starts on the side people drive on
   race = {
-    me: S.newCar(p.x, p.z, p.yaw, spec), s: 2, off: false, time: -3.5, finish: null,
-    free: false, lostFor: 0, rivals: [0.8, 0.85, 0.9].map((skill, i) => S.newRival(9 + spec.long / 2 + (2 - i) * (spec.long / 2 + 4.7), i % 2 ? side : -side, skill, spec)),
+    me: S.newCar(p.x, p.z, p.yaw, spec), s: 2, off: false, time: freely ? 0 : -3.5, finish: null,
+    free: freely, rivals: freely ? [] : [0.8, 0.85, 0.9].map((skill, i) => S.newRival(9 + spec.long / 2 + (2 - i) * (spec.long / 2 + 4.7), i % 2 ? side : -side, skill, spec)),
   };
   race.street = S.roadAt(town.roadGrid, p.x, p.z);
   for (const a of race.rivals) Object.assign(a, S.routeAt(route, a.s, a.lat));
   traffic.clear(p.x, p.z, 60); traffic.fill(racer(race.me), 60);
   camPos.set(p.x - sin(p.yaw) * 7, 2.4, p.z - cos(p.yaw) * 7);
   camYaw = p.yaw; town.effects.clear();
-  $('result').hidden = $('restart').hidden = true; $('change').hidden = false; $('choose').append($('garage'));
-  $('hud').hidden = false;
+  $('result').hidden = true; $('change').hidden = false; $('choose').append($('garage'));
+  $('hud').hidden = false; cars.forEach((c, i) => { c.root.visible = !i || !freely; });
 }
 // The player as the traffic sees them: speed over the ground, as one number.
 const racer = c => c.v === undefined ? { x: c.x, z: c.z, yaw: c.yaw, v: c.vx, spec: c.spec } : c;
 function renew(p) { race.me = S.newCar(p.x, p.z, p.yaw, race.me.spec); cars[0].tracks = null; town.traffic.clear(p.x, p.z, 12); }
 function putBack() {
-  if (!race || race.time < 0 || (race.finish && !race.free)) return;
+  if (!race || race.time < 0 || race.finish) return;
   const p = race.free ? nearestStreet() : S.routeAt(town.route, race.s);
   renew(p);
   race.off = false;
@@ -248,11 +272,11 @@ function tick(DT) {
   race.time += DT;
   race.street = S.roadAt(roadGrid, me.x, me.z);
   if (race.time < 0) return;
-  const done = race.finish !== null && !race.free;
+  const done = race.finish !== null;
   const input = done ? { gas: 0, brake: me.vx > 0.6 ? 0.7 : 0, steer: 0, handbrake: false }
     : { gas: held.gas ? 1 : 0, brake: held.brake ? 1 : 0, steer: (held.left ? 1 : 0) - (held.right ? 1 : 0), handbrake: !!held.hand };
   race.gas = input.gas; race.braking = input.brake > 0 || input.handbrake;
-  if (!input.steer && !done && !race.off && !race.free) input.steer = S.followStreet(me, route, race.s);
+  if (!input.steer && !done && !race.free) input.steer = S.followStreet(me, route, race.s);
   S.stepCar(me, input, !!race.street, DT, race.slope, race.side);
   S.collideWalls(me, walls);
   for (const t of traffic.all) if (abs(t.x - me.x) + abs(t.z - me.z) < 18) S.collideTraffic(me, t);
@@ -262,8 +286,10 @@ function tick(DT) {
     S.collideRival(me, a);
     if (a.time === null && a.s >= route.length - 4) { a.time = race.time; if (done) showResult(); }
   }
+  if (race.free) return;
+  S.keepOnCourse(me, route, race.s);
   ({ s: race.s, off: race.off } = S.advance(route, race.s, me.x, me.z));
-  race.lostFor = race.off ? race.lostFor + DT : 0;
+  if (race.off) putBack(); // thrown clear of the course by a crash
   if (race.finish === null && race.s >= route.length - 4) { race.finish = race.time; audio?.finish(place() === 1); showResult(); }
 }
 function lateral(route, c) {
@@ -321,9 +347,9 @@ function drawMap() {
   mg.translate(n / 2, n * 0.62); mg.scale(k, k); mg.rotate(me.yaw + PI); mg.translate(-me.x, -me.z);
   mg.lineCap = mg.lineJoin = 'round';
   mg.lineWidth = 9; mg.strokeStyle = 'rgba(255,255,255,.38)'; for (const s of town.stream.built.values()) if (hypot(s.x - me.x, s.z - me.z) < 520) mg.stroke(s.path);
-  mg.lineWidth = 11; mg.strokeStyle = '#ffd400'; mg.stroke(town.routePath);
+  if (!race.free) { mg.lineWidth = 11; mg.strokeStyle = '#ffd400'; mg.stroke(town.routePath); }
   const dot = (x, z, r, c) => { mg.beginPath(); mg.arc(x, z, r, 0, 7); mg.fillStyle = c; mg.fill(); mg.lineWidth = 3; mg.strokeStyle = '#111'; mg.stroke(); };
-  dot(...town.route.pts.at(-1), 14, '#fff');
+  if (!race.free) dot(...town.route.pts.at(-1), 14, '#fff');
   race.rivals.forEach((a, i) => dot(a.x, a.z, 11, '#' + COLORS[i + 1].toString(16).padStart(6, '0')));
   dot(me.x, me.z, 14, '#e0202b');
 }
@@ -337,11 +363,11 @@ function drawHud() {
   if (revs !== shownRevs) { shownRevs = revs; $('revs').style.setProperty('--revs', revs + '%'); }
   text('pos', race.free ? '' : `${place()}/4`);
   text('time', race.free ? '' : S.clock(max(0, race.finish ?? time)));
-  text('left', race.free ? 'Free drive' : `${max(0, Math.round(town.route.length - race.s))} m to go`);
+  text('left', race.free ? 'Free ride' : `${max(0, Math.round(town.route.length - race.s))} m to go`);
   text('street', race.street?.name || (race.street ? 'Unnamed road' : 'Off road'));
   text('count', time < 0 ? String(min(3, ceil(-time))) : time < 1 ? 'Go' : '');
   text('flow', town.traffic.flow?.lines ? 'Traffic: live speeds © TomTom, vehicles simulated.' : `Traffic: simulated${town.traffic.note ? ` (${town.traffic.note})` : ''}, not live.`);
-  text('warn', problem || (!town.stream.ready(me.x, me.z) ? (mapDown ? 'The map ends here for now: the map server does not answer.' : 'Loading the streets ahead…') : race.off && !race.free && race.lostFor < 8 ? 'Off the route. Press R, or tap Reset, to return.' : ''));
+  text('warn', problem || (!town.stream.ready(me.x, me.z) ? (mapDown ? 'The map ends here for now: the map server does not answer.' : 'Loading the streets ahead…') : ''));
   drawMap();
 }
 
@@ -411,7 +437,7 @@ const ground = (x, z) => [town.height(x, z), ...slopeOf(town.height, x, z)];
 
 let last = 0;
 function frame(now) {
-  const dt = min(0.1, (now - last) / 1000); last = now;
+  const dt = S.clamp((now - last) / 1000, 0, 0.1); last = now; // the first frame can carry a time from before the start
   race.me.hit = 0;
   // Whole steps per frame: leftover time would make the car judder against the road.
   const [sx, sz] = slopeOf(town.height, race.me.x, race.me.z); race.slope = sx * sin(race.me.yaw) + sz * cos(race.me.yaw); race.side = sx * cos(race.me.yaw) - sz * sin(race.me.yaw);
@@ -432,7 +458,7 @@ function frame(now) {
     const view = cars[i + 1], turn = dt ? S.wrap(a.yaw - (view.yaw ?? a.yaw)) / dt : 0; view.yaw = a.yaw; placeCar(view, a, a.v, 0, dt);
     if (a.spec.lean) a.tip = view.tilt.rotation.z = S.lerp(view.tilt.rotation.z, -Math.atan(a.v * turn / S.G) * 0.75, min(1, dt * 6));
   });
-  town.fleet.draw(town.traffic.all, ground); followFlow(now); clock.value += dt;
+  town.fleet.draw(town.traffic.all, ground, camPos); followFlow(now); clock.value += dt;
   town.grass.update(me.x + sin(camYaw) * 12, me.z + cos(camYaw) * 12, town.grows);
   const v = abs(me.vx), launch = race.gas && v > 0.5 && v < 7 && me.spec.power / me.spec.mass > 200 ? 0.8 : 0, loose = race.street ? 0 : min(1, v / 14);
   leave(cars[0], me, max(launch, S.clamp((me.slip - 0.1) * 5, 0, 1)), loose > 0.15 ? loose : 0, me.vx);
@@ -489,8 +515,53 @@ $('garage').append(...VEHICLES.map(v => {
   const name = document.createElement('b'), about = document.createElement('span'); name.textContent = v.name; about.textContent = `${v.about}. ${Math.round(v.top * 3.6)} km/h`;
   label.append(input, pic, name, about); return label;
 }));
+for (const m of $('modes').querySelectorAll('input')) { m.checked = m.value === (saved('mode') || 'race'); m.addEventListener('change', () => save('mode', m.value)); }
 $('garage').addEventListener('change', () => save('vehicle', chosen()));
 $('key').value = saved('tomtom'); $('key').addEventListener('change', () => save('tomtom', key()));
+
+// The player taps the start and the finish on a plan of the streets; both jump to the nearest street that can be raced on.
+function pickRoute(map, net, suggested) {
+  const plan = $('plan'), g = plan.getContext('2d'); $('pick').hidden = false; let ends = [], route = null;
+  const trace = pts => { g.beginPath(); pts.forEach((p, i) => g[i ? 'lineTo' : 'moveTo'](...p)); };
+  function paint() {
+    const size = plan.clientWidth, n = plan.width = plan.height = Math.round(size * min(devicePixelRatio, 2)), px = 2 * RADIUS / size; // metres in one pixel of the page
+    g.setTransform(n / 2 / RADIUS, 0, 0, n / 2 / RADIUS, n / 2, n / 2); g.lineCap = g.lineJoin = 'round';
+    for (const a of map.areas) { trace(a.pts); g.fillStyle = a.water ? '#9cc3dc' : '#c3d6ae'; g.fill(); }
+    g.fillStyle = '#cbc6bd'; for (const b of map.buildings) { trace(b.pts); g.fill(); }
+    const open = r => r.type !== 'service' && !r.tunnel;
+    for (const r of map.roads) if (open(r)) { trace(r.pts); g.lineWidth = max(r.w, 3.5 * px) + 1.5 * px; g.strokeStyle = '#8b8f94'; g.stroke(); }
+    for (const r of map.roads) { trace(r.pts); g.lineWidth = open(r) ? max(r.w, 3.5 * px) : px; g.strokeStyle = '#fff'; g.stroke(); }
+    if (route) { trace(route.pts); g.lineWidth = 6 * px; g.strokeStyle = '#d4000f'; g.stroke(); }
+    // Street names, each once, on its longest straight in view; bigger streets first, and none across another.
+    const best = new Map(), placed = [];
+    for (const r of map.roads) if (r.name && open(r)) for (let i = 1; i < r.pts.length; i++) {
+      const [ax, az] = r.pts[i - 1], [bx, bz] = r.pts[i], x = (ax + bx) / 2, z = (az + bz) / 2, l = hypot(bx - ax, bz - az);
+      if (max(abs(x), abs(z)) < RADIUS * 0.9 && !(best.get(r.name)?.l >= l)) best.set(r.name, { x, z, l, w: r.w, turn: Math.atan((bz - az) / (bx - ax || 1e-9)) });
+    }
+    g.font = `600 ${11 * px}px Arial, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineWidth = 3 * px; g.strokeStyle = '#fff'; g.fillStyle = '#23272b';
+    for (const [name, { x, z, turn }] of [...best].sort((a, b) => b[1].w - a[1].w || b[1].l - a[1].l)) {
+      const half = g.measureText(name).width / 2, spots = []; for (let o = -half; o <= half; o += 8 * px) spots.push([x + cos(turn) * o, z + sin(turn) * o]);
+      if (spots.some(([a, b]) => max(abs(a), abs(b)) > RADIUS || placed.some(p => hypot(p[0] - a, p[1] - b) < 13 * px))) continue;
+      placed.push(...spots); g.save(); g.translate(x, z); g.rotate(turn); g.strokeText(name, 0, 0); g.fillText(name, 0, 0); g.restore();
+    }
+    const dot = ([x, z], r, color, label) => { g.beginPath(); g.arc(x, z, r * px, 0, 7); g.fillStyle = color; g.fill(); g.lineWidth = 2.5 * px; g.strokeStyle = '#fff'; g.stroke(); g.fillStyle = '#fff'; g.font = `700 ${13 * px}px Arial, sans-serif`; g.fillText(label, x, z + px); };
+    dot([0, 0], 6, '#1a73e8', ''); if (ends[0]) dot(ends[0], 13, '#0a7d3c', 'S'); if (ends[1]) dot(ends[1], 13, '#d4000f', 'F');
+  }
+  function show(note = '') {
+    $('ask').textContent = route ? 'Ready to race' : ends[0] ? 'Now tap the finish' : 'Tap the start of your race'; $('begin').disabled = !route;
+    $('about').textContent = note || (route ? `${(route.length / 1000).toFixed(1)} km. Tap again to choose a new start.` : 'The blue dot is you. Races run on the wide streets, not on the thin ones.'); paint();
+  }
+  plan.onclick = e => {
+    const at = v => (v / plan.clientWidth * 2 - 1) * RADIUS, id = S.nearestPoint(net, at(e.offsetX), at(e.offsetY)), spot = net.pos.get(id);
+    if (!ends[0] || route) { ends = [spot]; ends.id = id; route = null; show(); return; }
+    const found = S.routeBetween(net, ends.id, id);
+    if (!found) { show(`That is too close. Pick a finish at least ${S.SHORTEST} m away along the streets.`); return; }
+    route = found; ends[1] = spot; show(); $('begin').focus();
+  };
+  $('any').onclick = () => { route = suggested; ends = [route.pts[0], route.pts.at(-1)]; show(); $('begin').focus(); };
+  addEventListener('resize', paint); show();
+  return new Promise(ok => { $('begin').onclick = () => { removeEventListener('resize', paint); $('pick').hidden = true; ok(route); }; });
+}
 
 async function play(getPlace) {
   const buttons = document.querySelectorAll('#start button');
@@ -507,8 +578,10 @@ async function play(getPlace) {
     catch (e) { console.warn(e); backup = true; osm = await fetchMap(S.overpassQuery(...spot)); }
     say('Building your neighbourhood…');
     await new Promise(r => setTimeout(r, 50)); // let the message paint before the heavy work
-    const map = S.parseMap(osm, here.latitude, here.longitude), route = S.findRoute(map.roads, RADIUS);
+    const map = S.parseMap(osm, here.latitude, here.longitude), net = S.network(map.roads, RADIUS);
+    let route = net && S.findRoute(net); const mode = $('modes').querySelector(':checked').value;
     if (!route) throw new Error('There are not enough connected streets here for a race. Try somewhere else, or race in Monaco.');
+    if (mode === 'race') { route = await pickRoute(map, net, route); say('Building your race…'); await new Promise(r => setTimeout(r, 50)); }
     map.buildings = S.clearRoute(map.buildings, route);
     if (backup || S.inView(map.buildings, route).length < 100) map.buildings.push(...S.inventBuildings(map, route));
     const routePath = new Path2D();
@@ -516,12 +589,14 @@ async function play(getPlace) {
     const land = createLand(here.latitude, here.longitude);
     await land.fetch(0, 0, KNOWN);
     if (!land.ready(0, 0, KNOWN)) land.goFlat(); // no heights, so no hills this time
-    town = { route, routePath, here, ...await buildWorld(land) };
+    town = { mode, route, routePath, here, ...await buildWorld(land) };
     town.fleet = await makeFleet(PHONE ? 20 : 40); town.effects = makeEffects(PHONE ? 24 : 44); town.grass = makeGrass(PHONE ? 22 : 38);
-    town.stream = createStream(split(map, -KNOWN, -KNOWN, 2 * KNOWN), {
-      ask: askRegion(here.latitude, here.longitude), build: s => buildSection(s, town, route), drop: s => dropSection(s, town),
+    const sections = split(map, -KNOWN, -KNOWN, 2 * KNOWN), racing = mode === 'race'; S.widenRoute(route, sections.flatMap(s => s.roads));
+    town.stream = createStream(sections, {
+      ask: askRegion(here.latitude, here.longitude), build: s => buildSection(s, town, racing ? route : null), drop: s => dropSection(s, town),
       ready: s => land.ready((s.i + 0.5) * SECTION, (s.j + 0.5) * SECTION, SECTION / 2 + REACH) });
-    town.traffic = createTraffic(town.roadGrid, { left: drivesLeft(here.latitude, here.longitude), count: PHONE ? 20 : 40, busy: busyness(here.longitude) });
+    town.traffic = createTraffic(town.roadGrid, { left: drivesLeft(here.latitude, here.longitude), count: racing ? 14 : PHONE ? 20 : 40, busy: busyness(here.longitude),
+      open: s => !racing || [0, 0.5, 1].every(k => S.onCourse(route, S.lerp(s.ax, s.bx, k), S.lerp(s.az, s.bz, k), -2)) }); // a race closes the side streets
     scene.add(town.world, town.fleet.group, town.effects.group, town.grass.mesh);
     await chooseCars();
     say('Matching the picture to your graphics card…');
@@ -550,9 +625,10 @@ if (flags.has('debug')) {
 function record(now) { // average brightness of the drawn picture (0-255), twice a second, for the last ten minutes
   if (now < (game.next ?? 0)) return;
   game.next = now + 500;
-  const gl = renderer.getContext(), w = gl.drawingBufferWidth, row = new Uint8Array(w * 4); let sum = 0;
-  for (const y of [0.2, 0.4, 0.6, 0.8]) { gl.readPixels(0, floor(gl.drawingBufferHeight * y), w, 1, gl.RGBA, gl.UNSIGNED_BYTE, row); for (let i = 0; i < row.length; i += 4) sum += max(row[i], row[i + 1], row[i + 2]); }
-  game.log.push(Math.round(sum / w / 4)); if (game.log.length > 1200) game.log.shift();
+  rows.ask([0.2, 0.4, 0.6, 0.8], px => {
+    let sum = 0; for (let i = 0; i < px.length; i += 4) sum += max(px[i], px[i + 1], px[i + 2]);
+    game.log.push(Math.round(sum * 4 / px.length)); if (game.log.length > 1200) game.log.shift();
+  });
 }
 // Unpacked while the player is still choosing. If it fails, play() meets the same error and shows it.
 setTimeout(() => Promise.all([loadArt(), loadVehicles()]).catch(console.warn), 100);
@@ -560,5 +636,5 @@ $('go').addEventListener('click', () => play(locate));
 $('demo').addEventListener('click', () => play(async () => MONACO));
 $('again').addEventListener('click', async () => { $('again').disabled = true; try { await chooseCars(); startRace(); } finally { $('again').disabled = false; } });
 $('change').addEventListener('click', () => { $('change').hidden = true; $('swap').append($('garage')); $('garage').querySelector(':checked').focus(); });
-$('free').addEventListener('click', () => { race.free = true; $('result').hidden = true; $('restart').hidden = false; $('free').blur(); });
-$('restart').addEventListener('click', () => { $('restart').blur(); startRace(); });
+// shortcut: loads the page afresh, which also takes down the old course. The browser still has the map in its cache.
+for (const id of ['menu', 'new']) $(id).addEventListener('click', () => location.reload());

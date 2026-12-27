@@ -19,7 +19,15 @@ await Promise.all([
     await page.context().route(/api\.tomtom\.com/, r => r.fulfill({ status: 403, headers: { 'access-control-allow-origin': '*' } }));
     assert.equal(await page.locator('#garage input').count(), 11); await page.check('#garage input[value=scooter]', { force: true });
     await page.evaluate(() => { document.querySelector('details').open = true; }); await page.fill('#key', 'wrong'); await page.keyboard.press('Tab');
-    await page.click('#demo'); await page.waitForSelector('#hud:not([hidden])', { timeout: 70000 });
+    await page.click('#demo'); await page.waitForSelector('#pick:not([hidden])', { timeout: 40000 });
+    // Two taps on the plan make a race; a finish next to the start is refused.
+    const tap = (x, y) => page.evaluate(([x, y]) => { const c = document.querySelector('#plan'), r = c.getBoundingClientRect(); c.dispatchEvent(new MouseEvent('click', { clientX: r.x + r.width * x, clientY: r.y + r.height * y, bubbles: true })); }, [x, y]);
+    await tap(0.5, 0.5); await tap(0.5, 0.5); assert(await page.isDisabled('#begin')); await tap(0.4, 0.35); await page.click('#begin');
+    await page.waitForSelector('#hud:not([hidden])', { timeout: 70000 });
+    // The car cannot leave the course, the traffic stays on it too, and streets have name signs.
+    assert(await page.evaluate(() => { let signs = 0; for (const s of game.town.stream.built.values()) s.group.traverse(o => { signs += !!o.userData.own; }); return signs > 3 && game.town.route.half.every(h => h > 4) && !document.querySelector('#free, #restart'); }), 'signs and course');
+    await page.evaluate(() => { game.race.time = 0; game.race.me.yaw += 1.4; game.race.me.vx = 25; }); await page.waitForTimeout(4000);
+    assert(await page.evaluate(() => { const { me } = game.race, near = c => Math.min(...game.town.route.pts.map(p => Math.hypot(p[0] - c.x, p[1] - c.z))), most = Math.max(...game.town.route.half); return near(me) < most && game.town.traffic.all.every(t => near(t) < most + 3); }), 'everyone on the course');
     const { pieces, covers, broken } = await page.evaluate(() => {
       const out = { pieces: 0, covers: 0, broken: [] };
       for (const s of game.town.stream.built.values()) s.group.traverse(o => {
@@ -36,6 +44,9 @@ await Promise.all([
     // The full picture with every camera effect: not black, no complaint from the graphics card, grass on the ground.
     const full = await page.evaluate(() => { const gl = game.renderer.getContext(); while (gl.getError()); game.setQuality(2); for (let i = 0; i < 3; i++) game.draw(); return { black: game.isBlack(), error: gl.getError(), programs: game.renderer.info.programs.filter(p => p.diagnostics).map(p => p.name), grass: game.town.grass.mesh.geometry.instanceCount }; });
     assert.deepEqual({ ...full, grass: full.grass > 50 }, { black: false, error: 0, programs: [], grass: true });
+    // The watch for black pictures: an even black one must switch to simpler graphics by itself.
+    await page.evaluate(() => { const { renderer } = game, real = renderer.render; renderer.render = () => { renderer.setClearColor(0, 1); renderer.clear(); }; window.back = () => { renderer.render = real; }; });
+    await page.waitForFunction(() => game.level === 4 && !game.scene.environment, null, { timeout: 30000 }); await page.evaluate(() => window.back());
     // Another vehicle for the next race.
     await page.evaluate(() => { document.querySelector('#result').hidden = false; document.querySelector('#change').click(); document.querySelector('#garage input[value=bus]').click(); document.querySelector('#again').click(); });
     await page.waitForFunction(() => game.race.me.spec.id === 'bus' && game.cars.spec.id === 'bus' && document.querySelector('#result').hidden, null, { timeout: 20000 });
@@ -45,6 +56,12 @@ await Promise.all([
     await page.evaluate(() => { game.race.free = true; game.race.me.x = 9000; });
     await page.waitForFunction(() => document.querySelector('#warn').textContent.includes('map ends here'), null, { timeout: 30000 });
     assert.deepEqual(errors, []); console.log(`ok  Monaco: ${pieces} pieces, ${covers} with manhole covers`);
+  }),
+  open(soft, null, async page => { // a free ride: no plan, no rivals, no course
+    await page.check('#modes input[value=free]', { force: true }); await page.click('#demo'); await page.waitForSelector('#hud:not([hidden])', { timeout: 70000 });
+    assert(await page.evaluate(() => { let boards = 0; for (const s of game.town.stream.built.values()) s.group.traverse(o => { boards += o.renderOrder === -5.2; }); return !boards && game.race.free && !game.race.rivals.length && !game.cars[1].root.visible && document.querySelector('#left').textContent === 'Free ride'; }));
+    await page.evaluate(() => { Object.assign(game.race.me, game.town.route.pts[90] && { x: game.town.route.pts[90][0] + 60 }); }); await page.waitForTimeout(1500);
+    assert(await page.evaluate(() => game.race.finish === null && document.querySelector('#result').hidden)); console.log('ok  free ride');
   }),
   (async () => {
     let asked = false;

@@ -63,10 +63,10 @@ export function makeClouds(sky, sunDir, small) {
     void main() {
       float y = vUv.y * vUv.y, a = (vUv.x - 0.5) * 6.2831853; vec3 dir = vec3(cos(a) * sqrt(1.0 - y * y), y, sin(a) * sqrt(1.0 - y * y));
       gl_FragColor = vec4(0.0); if (y < 0.03) return;
-      float from = 900.0 / y, to = min(2200.0 / y, from + 9000.0), len = (to - from) / 44.0;
+      float from = 900.0 / y, to = min(2200.0 / y, from + 9000.0), len = (to - from) / 64.0;
       float t = from + len * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))), light = 1.0; vec3 sum = vec3(0.0);
       float c = dot(dir, sun), phase = 0.55 + 0.45 * min(3.5, 0.51 / pow(1.49 - 1.4 * c, 1.5)); // brighter towards the sun: the silver lining
-      for (int i = 0; i < 44; i++, t += len) {
+      for (int i = 0; i < 64; i++, t += len) {
         vec3 p = dir * t; float d = density(p, true); if (d <= 0.0) continue;
         float shade = 0.0; for (int k = 1; k <= 4; k++) shade += density(p + sun * float(k * k) * 45.0, false) * float(2 * k - 1) * 45.0;
         float direct = exp(-shade * 0.012) + 0.22 * exp(-shade * 0.0025), take = exp(-d * min(len, 160.0) * 0.022);
@@ -78,7 +78,9 @@ export function makeClouds(sky, sunDir, small) {
   const u = sky.material.uniforms; Object.assign(u, { cloudA: { value: targets[0].texture }, cloudB: { value: targets[0].texture }, cloudMix: { value: 0 } });
   u.cloudCoverage.value = 0; // these replace the sky's own flat clouds
   sky.material.fragmentShader = sky.material.fragmentShader.replace('varying vec3 vWorldPosition;', 'varying vec3 vWorldPosition; uniform sampler2D cloudA, cloudB; uniform float cloudMix;')
-    .replace('gl_FragColor = vec4( min(', `if (direction.y > 0.0) { vec2 at = vec2(atan(direction.z, direction.x) / 6.2831853 + 0.5, sqrt(direction.y)); vec4 c = mix(texture2D(cloudA, at), texture2D(cloudB, at), cloudMix); texColor = texColor * (1.0 - c.a) + c.rgb; }
+    .replace('gl_FragColor = vec4( min(', `if (direction.y > 0.0) { vec2 at = vec2(atan(direction.z, direction.x) / 6.2831853 + 0.5, sqrt(direction.y)); vec4 c = vec4(0.0); // the average of a few points next to each other hides the grain
+        for (int i = 0; i < 5; i++) { vec2 o = at + (i == 0 ? vec2(0.0) : i == 1 ? vec2(1.5, 0.5) : i == 2 ? vec2(-0.5, 1.5) : i == 3 ? vec2(-1.5, -0.5) : vec2(0.5, -1.5)) / vec2(${W}.0, ${H}.0); c += 0.2 * mix(texture2D(cloudA, o), texture2D(cloudB, o), cloudMix); }
+        texColor = texColor * (1.0 - c.a) + c.rgb; }
       gl_FragColor = vec4( min(`);
   let back = 1, shown = 0, before = 0, piece = 0, wait = 0, first = true;
   return {

@@ -57,9 +57,10 @@ export function makeCinema(renderer, sunDir, sea) {
       }
       if (!hit) return own;
       for (int i = 0; i < 5; i++) { float m = (last + t) * 0.5; vec3 q = p + ray * m; vec4 c = project * vec4(q, 1.0); at = c.xy / c.w * 0.5 + 0.5; if (place(at).z > q.z + 0.02) t = m; else last = m; }
+      float sure = 1.0 - smoothstep(0.1 + 0.03 * t, 0.4 + 0.12 * t, abs(place(at).z - (p + ray * t).z)); // a ray that slipped behind something mirrors nothing
       vec2 rim = smoothstep(0.0, 0.08, at) * smoothstep(1.0, 0.92, at);
       float shine = 0.06 + 0.94 * pow(1.0 - clamp(dot(-to, n), 0.0, 1.0), 4.0);
-      return mix(own, scene(at), shine * rim.x * rim.y * smoothstep(0.0, 0.5, amount));
+      return mix(own, scene(at), shine * rim.x * rim.y * sure * smoothstep(0.0, 0.5, amount));
     }
     void main() {
       // An anamorphic lens bends the picture a little, splits colours at the rim and draws bright spots out into blue lines.

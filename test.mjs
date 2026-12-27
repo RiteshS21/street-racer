@@ -58,7 +58,7 @@ assert.deepEqual([0, 59.94, 59.97, 119.96, 605].map(S.clock), ['0:00.0', '0:59.9
   const g = [[0, 0], [0, 1e-4], [1e-4, 1e-4], [0, 0]].map(([lat, lon]) => ({ lat, lon }));
   assert.equal(S.parseMap({ elements: [{ type: 'relation', id: 1, tags: { building: 'yes' }, members: [{ ref: 2, role: 'outer', geometry: g }, { ref: 3, role: 'inner', geometry: g }] }] }, 0, 0).buildings.length, 1);
 }
-{ assert.equal(S.findRoute([], 900), null); assert.deepEqual(S.parseMap({}, 0, 0).roads, []); }
+{ assert.equal(S.network([], 900), null); assert.deepEqual(S.parseMap({}, 0, 0).roads, []); }
 
 { // A quick tap only nudges the car, holding the key turns it properly, and with no key it lines up with the street.
   const turned = secs => { const c = S.newCar(0, 0, 0, car); c.vx = 25; run(c, { steer: 1 }, secs); run(c, {}, 0.5); return c.yaw; };
@@ -113,7 +113,7 @@ assert.deepEqual([0, 59.94, 59.97, 119.96, 605].map(S.clock), ['0:00.0', '0:59.9
   const [s] = split({ roads: [road], areas: [], trees: [], buildings: [at(20, 20), at(100, 5), { h: 15, pts: [[150, 80], [160, 80], [160, 90]] }] }, 0, 0, REGION);
   assert.deepEqual(s.buildings.map(b => b.passage?.length), [1, undefined]);
   const long = { pts: [[0, 0], [400, 0]], ids: [1, 2], w: 7, type: 'residential' };
-  assert(S.findRoute([long], 900) && !S.findRoute([{ ...long, type: 'service' }], 900) && !S.findRoute([{ ...long, tunnel: true }], 900));
+  assert(S.findRoute(S.network([long], 900)) && !S.network([{ ...long, type: 'service' }], 900) && !S.network([{ ...long, tunnel: true }], 900));
 }
 { // The land: a plane rising to the east. Streets across the slope are level from side to side, neighbouring sections meet, missing data waits.
   const land = createLand(45, 7, async x => Float32Array.from({ length: 256 * 256 }, (_, i) => 4 * (x * 256 + (i & 255)) - 4 * 2127 * 256));
@@ -185,7 +185,7 @@ for (const car of VEHICLES) { // every vehicle gets close to its top speed and n
   assert(flow.lines === 1 && flow.left === true && found?.level === 0.25 && !found.closed && asked[0].endsWith('key=a%26b'), JSON.stringify([flow.lines, found]));
 }
 if (process.argv[2] === 'live') {
-  const town = S.parseMap(await fetchTown(43.735, 7.421, 900, AbortSignal.timeout(30000)), 43.735, 7.421), route = S.findRoute(town.roads, 900);
+  const town = S.parseMap(await fetchTown(43.735, 7.421, 900, AbortSignal.timeout(30000)), 43.735, 7.421), route = S.findRoute(S.network(town.roads, 900));
   assert(town.buildings.length > 1500 && town.areas.some(a => a.water) && town.trees.length > 50 && route?.length > 1500);
   console.log(`ok  live map: ${town.buildings.length} buildings, ${town.roads.length} streets, route ${route.length} m in Monaco`); process.exit();
 }
@@ -201,10 +201,22 @@ else {
   }
   osm = { elements };
 }
-const map = S.parseMap(osm, lat, lon), route = S.findRoute(map.roads, 900);
+const map = S.parseMap(osm, lat, lon), net = S.network(map.roads, 900), route = S.findRoute(net);
 assert(route && route.length > 250 && route.length <= 2602);
 const roads = new S.SegmentGrid(), walls = new S.SegmentGrid();
 for (const r of map.roads) for (let i = 1; i < r.pts.length; i++) roads.add(r.pts[i - 1], r.pts[i], { w: r.w });
+{ // a race between two chosen points: it starts and ends there, and nobody gets off the course
+  const [a, b] = [route.pts[0], route.pts.at(-1)].map(p => S.nearestPoint(net, ...p)), chosen = S.routeBetween(net, b, a), away = (p, id) => Math.hypot(p[0] - net.pos.get(id)[0], p[1] - net.pos.get(id)[1]);
+  assert(away(chosen.pts[0], b) < 3 && away(chosen.pts.at(-1), a) < 3 && Math.abs(chosen.length - route.length) < 60 && S.routeBetween(net, a, a) === null);
+  S.widenRoute(chosen, map.roads); assert(chosen.half.every(h => h > 4 && h < 14));
+  for (const car of VEHICLES) for (const turn of [-1, 1]) {
+    const p = S.routeAt(chosen, 60), c = S.newCar(p.x, p.z, p.yaw + turn * 1.2, car); let at = 60; c.vx = 25;
+    for (let i = 0; i < 900; i++) {
+      S.stepCar(c, { gas: 1, brake: 0, steer: 0, handbrake: false }, true, DT); S.keepOnCourse(c, chosen, at); const now = S.advance(chosen, at, c.x, c.z); at = now.s;
+      assert(!now.off && S.onCourse(chosen, c.x, c.z, 0.5), `${car.id} left the course at ${at} m`);
+    }
+  }
+}
 const kept = S.clearRoute(map.buildings, route), invented = S.inventBuildings({ ...map, buildings: kept }, route);
 if (!process.argv[2]) assert(invented.length > 100, 'fills an unmapped town');
 for (const b of invented) assert(b.pts.reduce((a, p, i) => a + p[0] * b.pts[(i + 1) % 4][1] - b.pts[(i + 1) % 4][0] * p[1], 0) > 0, 'walls face out');

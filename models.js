@@ -49,31 +49,36 @@ export async function makeView(spec, color) {
 }
 
 const COLORS = [0xe9ecef, 0xe9ecef, 0xc3c8cd, 0xc3c8cd, 0x7d848b, 0x23262a, 0x8f1218, 0x1c3f7a, 0x5b4636, 0x2f5d4a].map(c => new THREE.Color(c)), ONLY = { rickshaw: [0xf0b400, 0x1c7a3e, 0xf0b400].map(c => new THREE.Color(c)), bus: [0x9c1b1b, 0x1f4c8f, 0xe4e6e8, 0x2f6b4c].map(c => new THREE.Color(c)) };
+const NEAR = 4; // so many of each type, close to the camera, are drawn in full detail
 // The whole traffic: one draw per part of each vehicle type, however many there are.
 export async function makeFleet(most) {
   const group = new THREE.Group(), types = new Map(), m = new THREE.Matrix4(), base = new THREE.Matrix4(), q = new THREE.Quaternion(), r = new THREE.Quaternion(), p = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1), up = new THREE.Vector3(0, 1, 0), right = new THREE.Vector3(1, 0, 0), front = new THREE.Vector3(0, 0, 1), normal = new THREE.Vector3();
   await Promise.all(VEHICLES.filter(v => v.id !== 'sports').map(async spec => {
-    const source = await load(spec.id, FILES[spec.id]), rider = RIDERS[spec.id] && await load('rider ' + spec.id, RIDERS[spec.id]), places = source.userData.wheels, turned = flipped(places), parts = [];
-    const add = (o, wheel) => {
-      if (!o) return;
-      const tinted = o.name.startsWith('paint'), mesh = new THREE.InstancedMesh(o.geometry, tinted ? paint(0xffffff, o.material) : o.material, most);
-      mesh.frustumCulled = false; mesh.castShadow = !o.name.startsWith('glass'); mesh.count = 0; if (tinted) mesh.setColorAt(0, COLORS[0]);
-      if (!wheel) o.updateMatrix(); parts.push({ mesh, matrix: wheel ? null : o.matrix.clone(), wheel, tinted }); group.add(mesh);
+    const source = await load(spec.id, FILES[spec.id]), rider = RIDERS[spec.id] && await load('rider ' + spec.id, RIDERS[spec.id]), places = source.userData.wheels, turned = flipped(places);
+    const make = (kind, room) => {
+      const parts = [], add = (o, wheel) => {
+        if (!o) return;
+        const tinted = o.name.startsWith('paint'), mesh = new THREE.InstancedMesh(o.geometry, tinted ? paint(0xffffff, o.material) : o.material, room);
+        mesh.frustumCulled = false; mesh.castShadow = !o.name.startsWith('glass'); mesh.count = 0; if (tinted) mesh.setColorAt(0, COLORS[0]);
+        if (!wheel) o.updateMatrix(); parts.push({ mesh, matrix: wheel ? null : o.matrix.clone(), wheel, tinted }); group.add(mesh);
+      };
+      // Same for every wheel: a wheel's own model stores where its points are scaled from, so keep that and drop only the position.
+      for (const n of ['main', 'glass', 'paint']) add(source.getObjectByName(n + kind));
+      add(rider?.getObjectByName('rider' + kind));
+      for (const [x, y, z, radius, i] of places) {
+        const o = source.getObjectByName(`wheel_${i}${kind}`), own = new THREE.Matrix4().compose(new THREE.Vector3(), turned && x < 0 ? new THREE.Quaternion().setFromAxisAngle(up, Math.PI) : new THREE.Quaternion(), o.scale);
+        add(o, { x, y, z, radius, own });
+      }
+      return parts;
     };
-    // Same for every wheel: a wheel's own model stores where its points are scaled from, so keep that and drop only the position.
-    for (const n of ['main', 'glass', 'paint']) add(source.getObjectByName(n + '_lod'));
-    add(rider?.getObjectByName('rider_lod'));
-    for (const [x, y, z, radius, i] of places) {
-      const o = source.getObjectByName(`wheel_${i}_lod`), own = new THREE.Matrix4().compose(new THREE.Vector3(), turned && x < 0 ? new THREE.Quaternion().setFromAxisAngle(up, Math.PI) : new THREE.Quaternion(), o.scale);
-      add(o, { x, y, z, radius, own });
-    }
-    types.set(spec, parts);
+    types.set(spec, { light: make('_lod', most), full: make('', NEAR) });
   }));
   // Puts the vehicles where they are now. ground(x, z) gives [height, slopeX, slopeZ].
-  function draw(all, ground) {
-    for (const parts of types.values()) for (const { mesh } of parts) mesh.count = 0;
+  function draw(all, ground, eye) {
+    const every = [...types.values()].flatMap(t => [t.light, t.full]);
+    for (const parts of every) for (const { mesh } of parts) mesh.count = 0;
     for (const t of all) {
-      const parts = types.get(t.spec), [h, sx, sz] = ground(t.x, t.z), n = parts[0].mesh.count; if (n === most) continue;
+      const { light, full } = types.get(t.spec), [h, sx, sz] = ground(t.x, t.z), parts = eye && Math.hypot(t.x - eye.x, t.z - eye.z) < 28 && full[0].mesh.count < NEAR ? full : light, n = parts[0].mesh.count; if (parts === light && n === most) continue;
       q.setFromUnitVectors(up, normal.set(-sx, 1, -sz).normalize()).multiply(r.setFromAxisAngle(up, t.yaw));
       if (t.spec.lean) { t.tip = -Math.atan((t.turn ?? 0) * t.v / 9.81); q.multiply(r.setFromAxisAngle(front, t.tip)); }
       base.compose(p.set(t.x, h + 0.02, t.z), q, one);
@@ -84,7 +89,7 @@ export async function makeFleet(most) {
         mesh.count = n + 1; mesh.instanceMatrix.needsUpdate = true;
       }
     }
-    for (const parts of types.values()) for (const { mesh } of parts) mesh.visible = mesh.count > 0;
+    for (const parts of every) for (const { mesh } of parts) mesh.visible = mesh.count > 0;
   }
   return { group, draw };
 }

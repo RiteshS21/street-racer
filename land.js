@@ -49,6 +49,7 @@ export function createLand(lat, lon, load = download) {
     version: 0, raw,
     fetch: (x, z, reach) => { if (!flat) return Promise.all(around(x, z, reach).map(get)); },
     ready: (x, z, reach) => flat || around(x, z, reach).every(([i, j]) => tiles.get(i + ',' + j)?.heights),
+    sea: (x, z, h) => !flat && h < 0.01 && land.ready(x, z, 1), // land lower than the sea counts too, see download()
     goFlat() { flat = true; },
   };
   return land;
