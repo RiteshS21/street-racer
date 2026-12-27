@@ -71,7 +71,11 @@ await Promise.all([
     await page.check('#modes input[value=free]', { force: true }); await page.click('#demo'); await page.waitForSelector('#hud:not([hidden])', { timeout: 70000 });
     assert(await page.evaluate(() => { let boards = 0; for (const s of game.town.stream.built.values()) s.group.traverse(o => { boards += o.renderOrder === -5.2; }); return !boards && game.race.free && !game.race.rivals.length && !game.cars[1].root.visible && document.querySelector('#left').textContent === 'Free ride'; }));
     await page.evaluate(() => { Object.assign(game.race.me, game.town.route.pts[90] && { x: game.town.route.pts[90][0] + 60 }); }); await page.waitForTimeout(1500);
-    assert(await page.evaluate(() => game.race.finish === null && document.querySelector('#result').hidden)); // Bad weather, an offence, police cars, caught, and driving on from the same place.
+    assert(await page.evaluate(() => game.race.finish === null && document.querySelector('#result').hidden)); // The physics engine arrives by itself, and a car throws the cones it runs into.
+    await page.evaluate(() => { game.setQuality(4); document.querySelector('#crowd').value = 'none'; game.startRace(); }); await page.waitForFunction(() => [...game.town.loose.known.values()].some(e => e.fixed && e.items.some(o => o.kind === 'cone')), null, { timeout: 30000 });
+    await page.evaluate(() => { const { me } = game.race, o = window.cone = [...game.town.loose.known.values()].filter(e => e.fixed).flatMap(e => e.items).find(o => o.kind === 'cone'); Object.assign(me, { x: o.p.x, z: o.p.z - 6, yaw: 0, vx: 15, vy: 0, r: 0 }); });
+    await page.waitForFunction(() => window.cone.p.distanceTo(window.cone.home.p) > 1, null, { timeout: 20000 });
+    // Bad weather, an offence, police cars, caught, and driving on from the same place.
     await page.evaluate(() => { document.querySelector('#weather').value = 'rain'; document.querySelector('#crowd').value = 'none'; game.setQuality(4); game.startRace(); game.race.time = 0; game.town.police.report('fast', 'Speeding'); });
     assert(await page.evaluate(() => game.scene.fog.far === 430 && game.race.me.spec.grip < game.cars.spec.grip * 0.8 && !game.town.traffic.all.length));
     await page.keyboard.down('ArrowUp'); await page.waitForFunction(() => game.town.police.cars.length > 0, null, { timeout: 30000 }); await page.keyboard.up('ArrowUp');
@@ -80,7 +84,7 @@ await Promise.all([
     await page.waitForFunction(() => game.race.caught && /Caught/.test(document.querySelector('#place').textContent), null, { timeout: 40000 });
     const at = await page.evaluate(() => [game.race.me.x, game.race.me.z]); await page.click('#again'); await page.waitForFunction(() => !game.race.caught && !game.town.police.level, null, { timeout: 15000 });
     assert(await page.evaluate(([x, z]) => Math.hypot(game.race.me.x - x, game.race.me.z - z) < 25, at), 'drives on where it was caught');
-    console.log('ok  free ride, rain and police');
+    console.log('ok  free ride, cones, rain and police');
   }),
   (async () => {
     let asked = false;

@@ -7,6 +7,8 @@ import { VEHICLES } from './vehicles.js';
 import { PbfWriter } from 'pbf';
 import { STYLES, tuned, WEATHER } from './conditions.js';
 import { createPolice, limitOf } from './police.js';
+import * as RAPIER from '@dimforge/rapier3d-compat';
+import { createLoose, KINDS } from './knock.js';
 import { createTraffic, drivesLeft, fetchFlow, flowAt } from './traffic.js';
 import { createLand, cutToGround, shapeGround, slopeOf } from './land.js';
 import { inPuddle, ridges, seaWaves } from './nature.js';
@@ -253,6 +255,19 @@ for (const r of map.roads) for (let i = 1; i < r.pts.length; i++) roads.add(r.pt
   };
   const slow = chase(14, 15); assert(slow.p.caught && slow.most > 0 && slow.t < 40, `not caught: ${slow.t} s, ${slow.most} cars`);
   const quick = chase(50, 90); assert(quick.p.caught || !quick.p.level, 'the chase must end'); console.log(`ok  police: caught ${(slow.t - 15).toFixed(1)} s after stopping; at 180 km/h: ${quick.p.news} after ${quick.t.toFixed(0)} s`);
+}
+// Loose things on a slope: a car throws what it hits, a wall stops it, everything comes to rest on the ground, and a new race puts it back.
+{
+  await RAPIER.init();
+  const height = (x, z) => 0.06 * x + 0.02 * z, grid = new S.SegmentGrid(), wall = [grid, grid.add([-20, 60], [20, 60], {})], cones = [10, 13, 16, 19].map(z => ({ kind: 'cone', x: 0.6, z, yaw: 0 }));
+  const section = { x: 0, z: 0, segments: [wall], loose: [...cones, { kind: 'bin', x: -0.5, z: 25, yaw: 0 }, { kind: 'sign', x: 0.3, z: 30, yaw: 0 }, { kind: 'bin', x: 8, z: 20, yaw: 1 }] };
+  const loose = createLoose(height, grid), me = S.newCar(0, 0, 0, car); loose.step(DT * 2, [section], [me], me); loose.start(RAPIER);
+  let hit = 0; const run = secs => { for (let t = 0; t < secs; t += DT * 2) { me.z += me.vx * DT * 2; hit += loose.step(DT * 2, [section], [me], me); } }, { items } = loose.known.get(section), moved = o => o.p.distanceTo(o.home.p);
+  run(1); assert(items.every(o => moved(o) < 0.05), 'nothing moves by itself'); me.vx = 18; run(2.8); me.vx = 0; run(12);
+  assert(items.slice(0, 6).every(o => moved(o) > 1), `not thrown: ${items.map(o => moved(o).toFixed(1))}`); assert(moved(items[6]) < 0.05, 'the bin at the side stays'); assert(hit >= 9 && hit <= 4 * 3 + 16 + 9, `hit ${hit} kg`);
+  for (const o of items) { const up = o.p.y - height(o.p.x, o.p.z); assert(o.p.z < 60.5 || Math.abs(o.p.x) > 20, `${o.kind} went through the wall`); assert(up > 0.05 && up < 0.8 && !o.awake, `${o.kind} is ${up} m above the ground, awake ${o.awake}`); }
+  loose.reset(); assert(items.every(o => moved(o) < 1e-6)); loose.step(DT, [], [me], me); assert.equal(loose.known.size, 0); assert(KINDS.bin.mass > KINDS.cone.mass);
+  console.log('ok  cones, bins and signs');
 }
 const kept = S.clearRoute(map.buildings, route), invented = S.inventBuildings({ ...map, buildings: kept }, route);
 if (!process.argv[2]) assert(invented.length > 100, 'fills an unmapped town');

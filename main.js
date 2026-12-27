@@ -13,6 +13,7 @@ import { fetchTown } from './overture.js';
 import { createLand, REACH, slopeOf } from './land.js';
 import { look as air, makeFall, STYLES, TRAFFIC, tuned, WEATHER } from './conditions.js';
 import { createPolice, limitOf, LOST } from './police.js';
+import { createLoose, makeLooseView } from './knock.js';
 import * as S from './sim.js';
 import * as PICTURES from './pictures.js';
 
@@ -256,6 +257,9 @@ let race, town, cars;
 const COLORS = [0xb5121b, 0xf2b705, 0x1b4fa8, 0xe9ecef], NAMES = ['You', 'Yellow', 'Blue', 'White'];
 
 // mode: 'race' on a closed course from start to finish, or 'free'.
+// The physics engine is big, so it comes in its own file and nobody waits for it.
+let engineJob = null;
+const loadRapier = () => engineJob ??= new Promise((ok, no) => document.head.append(Object.assign(document.createElement('script'), { src: 'rapier.js', onload: () => globalThis.RAPIER.init().then(() => ok(globalThis.RAPIER), no), onerror: () => no(new Error('rapier.js did not load')) })));
 function startRace() {
   const freely = town.mode === 'free';
   const weather = picked('weather', WEATHER), crowd = picked('crowd', TRAFFIC), style = picked('style', STYLES), { route, traffic, police } = town;
@@ -271,7 +275,7 @@ function startRace() {
   for (const a of race.rivals) Object.assign(a, S.routeAt(route, a.s, a.lat));
   traffic.clear(p.x, p.z, 60); traffic.fill(racer(race.me), 60);
   camPos.set(p.x - sin(p.yaw) * 7, 2.4, p.z - cos(p.yaw) * 7);
-  camYaw = p.yaw; town.effects.clear();
+  camYaw = p.yaw; town.effects.clear(); town.loose.reset();
   $('result').hidden = true; $('change').hidden = false; $('choose').append($('setup'));
   $('hud').hidden = false; cars.forEach((c, i) => { c.root.visible = !i || !freely; });
 }
@@ -507,6 +511,9 @@ function frame(now) {
     if (a.spec.lean) a.tip = view.tilt.rotation.z = S.lerp(view.tilt.rotation.z, -Math.atan(a.v * turn / S.G) * 0.75, min(1, dt * 6));
   });
   town.patrol.forEach((view, i) => { const c = town.police.cars[i]; view.root.visible = !!c; if (c) { placeCar(view, c, c.vx, c.steer, dt); view.tilt.rotation.z = -c.ay * 0.0035; } });
+  const kg = town.loose.step(dt, town.stream.built.values(), [me, ...town.police.cars, ...race.rivals, ...town.traffic.all], me);
+  if (kg) { audio?.knock(kg, abs(me.vx)); me.vx *= me.spec.mass / (me.spec.mass + kg); }
+  town.looseView.draw(town.loose.known);
   town.fleet.draw(town.traffic.all, ground, camPos); followFlow(now); clock.value += dt;
   town.grass.mesh.material.visible = !air.snow.value; town.grass.update(me.x + sin(camYaw) * 12, me.z + cos(camYaw) * 12, town.grows);
   const v = abs(me.vx), launch = race.gas && v > 0.5 && v < 7 && me.spec.power / me.spec.mass > 200 ? 0.8 : 0, loose = race.street ? 0 : min(1, v / 14);
@@ -652,9 +659,10 @@ async function play(getPlace) {
       ready: s => land.ready((s.i + 0.5) * SECTION, (s.j + 0.5) * SECTION, SECTION / 2 + REACH) });
     town.traffic = createTraffic(town.roadGrid, { left: drivesLeft(here.latitude, here.longitude), count: racing ? 14 : PHONE ? 20 : 40, busy: busyness(here.longitude), bothWays: racing,
       open: s => !racing || [0, 0.5, 1].every(k => S.onCourse(route, S.lerp(s.ax, s.bx, k), S.lerp(s.az, s.bz, k), -2)) }); // a race closes the side streets
+    town.loose = createLoose(town.height, town.walls); town.looseView = makeLooseView();
     town.police = createPolice(town.walls, () => town.traffic.left);
     for (const { root } of town.patrol) { root.visible = false; scene.add(root); }
-    scene.add(town.world, town.fleet.group, town.effects.group, town.grass.mesh);
+    scene.add(town.world, town.fleet.group, town.effects.group, town.grass.mesh, town.looseView.group);
     await chooseCars();
     say('Matching the picture to your graphics card…');
     await new Promise(r => setTimeout(r, 50));
@@ -666,6 +674,7 @@ async function play(getPlace) {
     for (let i = 0; i < 2 && isBlack(); i++) { saferPicture(); draw(); }
     renderer.setRenderTarget(film() ? cinema.target : null); town.warmUp(renderer, camera, scene); renderer.setRenderTarget(null);
     $('start').hidden = true; $('hud').hidden = false;
+    loadRapier().then(r => town.loose.start(r)).catch(e => console.warn('Cones, bins and signs stay where they are:', e));
     last = performance.now();
     renderer.setAnimationLoop(frame);
   } catch (e) {

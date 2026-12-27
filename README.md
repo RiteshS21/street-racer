@@ -51,7 +51,7 @@ npm install
 npm run build
 ```
 
-The build puts everything into one file, `index.html`. Change the source files below, not `index.html` itself.
+The build writes two files: `index.html`, the whole game, and `rapier.js`, the physics engine for cones, bins and signs, which loads after the start. Without `rapier.js` the game still runs, but those things don't move. Change the source files below, not these two.
 
 | File | What it does |
 |---|---|
@@ -62,7 +62,8 @@ The build puts everything into one file, `index.html`. Change the source files b
 | `audio.js`, `effects.js` | Sound; lamps, tyre marks, smoke, dust, shadows |
 | `nature.js` | clouds, waves, puddles, grass, invented mountains |
 | `cinema.js` | reflections, mist, light rays, glow, lens |
-| `sim.js` | Route, physics, collisions |
+| `sim.js` | Route, driving physics, collisions |
+| `knock.js` | Cones, bins and signs you can knock over (Rapier) |
 | `conditions.js`, `police.js` | Weather, traffic choices, driving styles; offences and the chase |
 | `world.js`, `land.js` | Streets, buildings, trees, hills |
 | `overture.js`, `stream.js`, `worker.js` | Map download and loading while you drive |
@@ -77,7 +78,7 @@ The build puts everything into one file, `index.html`. Change the source files b
 
 ### Publish
 
-GitHub Pages serves `index.html` from the `main` branch, so pushing a new build updates the live game. Any other host works too, but it must use https, or browsers refuse to share the location.
+GitHub Pages serves `index.html` and `rapier.js` from the `main` branch, so pushing a new build updates the live game. Any other host works too, but it must use https, or browsers refuse to share the location.
 
 Before a big public launch, tell support@private.coffee. They run the backup map server and ask to hear about large projects.
 

@@ -1,7 +1,11 @@
-// All sound is made here, without recordings: engines, tyres, wind, bumps, other vehicles and their horns.
+// Recordings (engine, tyres, crash) on top of sound that is made here: engines, tyres, wind, bumps, other vehicles and their horns.
 import { clamp } from './sim.js';
+import car from './assets/sounds/engine.mp3';
+import bike from './assets/sounds/engine-motorcycle.mp3';
+import tyres from './assets/sounds/skid.mp3';
+import crash from './assets/sounds/impact.mp3';
 
-const { abs, min, max, hypot, sin, cos, tanh } = Math;
+const { abs, min, max, floor, hypot, sin, cos, tanh } = Math;
 const VOICES = 4; // the nearest vehicles in traffic that can be heard
 const HORNS = { scooter: [620], motorcycle: [560], rickshaw: [470, 480], truck: [185, 233, 277], bus: [208, 262] };
 
@@ -31,10 +35,22 @@ export function makeAudio(ctx) {
   const siren = gain(out), wail = ctx.createOscillator(), sweep = ctx.createOscillator(), swing = gain(wail.frequency, 330); wail.type = 'triangle'; wail.frequency.value = 1000; sweep.frequency.value = 0.42; sweep.connect(swing); wail.connect(siren); wail.start(); sweep.start();
   const others = Array.from({ length: VOICES }, () => { const pan = ctx.createStereoPanner(), g = gain(pan), low = filter(g, 'lowpass', 500), o = ctx.createOscillator(), hum = filter(gain(g, 0.5), 'bandpass', 600, 0.5); pan.connect(out); o.connect(low); o.start(); noise(hum); return { who: null, g: g.gain, pan: pan.pan, low: low.frequency, o }; });
 
-  let kind = 0, pitch = 900, gear = 1, dip = 0, load = 0;
+  // The recordings. Until they are decoded, or where a browser cannot, the sound made above does the whole job.
+  const tapes = {};
+  const decode = bytes => ctx.decodeAudioData(bytes.slice().buffer);
+  async function tape(name, bytes) { // goes round without a click: its end fades into its start
+    const b = await decode(bytes), d = b.getChannelData(0), n = d.length, skip = floor(ctx.sampleRate * 0.06), f = floor(ctx.sampleRate * 0.3), g = gain(out), low = filter(g, 'lowpass', 6000), s = ctx.createBufferSource();
+    for (let i = 0; i < f; i++) { const k = i / f; d[skip + i] = d[skip + i] * Math.sqrt(k) + d[n - skip - f + i] * Math.sqrt(1 - k); }
+    Object.assign(s, { buffer: b, loop: true, loopStart: skip / b.sampleRate, loopEnd: (n - skip - f) / b.sampleRate }); s.connect(low); s.start(0, s.loopStart); tapes[name] = { g: g.gain, f: low.frequency, rate: s.playbackRate };
+  }
+  const ready = Promise.all([tape('car', car), tape('bike', bike), tape('tyres', tyres), decode(crash).then(b => { tapes.crash = b; })]).catch(e => console.warn('No recorded sounds:', e));
+  const hitSound = (loud, rate) => { const s = ctx.createBufferSource(); s.buffer = tapes.crash; s.playbackRate.value = rate; s.connect(gain(out, loud)); s.start(); };
+
+  let hitAt = -1, kind = 0, pitch = 900, gear = 1, dip = 0, load = 0;
   const beep = (f, secs, loud, at = 0, type = 'sine') => { const g = gain(out), o = ctx.createOscillator(), t = ctx.currentTime + at; o.type = type; o.frequency.value = f; o.connect(g); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(loud, t + 0.01); g.gain.setValueAtTime(loud, t + secs * 0.7); g.gain.exponentialRampToValueAtTime(0.0001, t + secs); o.start(t); o.stop(t + secs + 0.02); };
   return {
-    ctx, master,
+    ctx, master, ready,
+    knock(kg, v) { if (tapes.crash) hitSound(min(0.8, 0.1 + v * 0.02 + kg * 0.006), kg < 5 ? 2.1 : 1.5); }, // a cone sounds lighter than a bin
     rain(loud) { set(drops.g, loud * 0.07, 0.5); },
     siren(d) { set(siren.gain, d < 400 ? 0.16 / (1 + (d / 22) ** 1.5) : 0, 0.15); }, // d: metres to the nearest police car
     count: go => beep(go ? 1046 : 523, go ? 0.7 : 0.22, 0.22),
@@ -55,9 +71,13 @@ export function makeAudio(ctx) {
       const slipping = gas && v < 3 ? idle + (most - idle) * 0.35 : drive.rpm; pitch += (slipping - pitch) * min(1, dt * 11);
       const high = (pitch - idle) / (most - idle);
       set(osc.frequency, pitch / 120, 0.02); set(tone.frequency, (300 + 1700 * high) * (0.55 + 0.9 * load) * (spec.cylinders < 3 ? 1.5 : 1)); // one turn of the cycle is two turns of the engine
-      set(engine.gain, (0.13 + 0.1 * load + 0.07 * high) * (spec.cylinders < 3 ? 1.25 : 1)); set(air.frequency, 500 + 1500 * high); set(intake.gain, 0.25 * load * high);
-      const slide = clamp((c.slip - 0.13) * 2.5, 0, 0.5); set(skid.g, onRoad ? slide * 0.9 : 0); set(squeal.g, onRoad ? slide * 0.5 * (spec.lean ? 0.5 : 1) : 0); set(squeal.f, 1300 + v * 12 + slide * 300);
+      const real = tapes.car && tapes.bike, two = spec.lean || spec.id === 'rickshaw', slow = spec.mass > 5000 ? 0.6 : 1;
+      if (real) for (const [t, on] of [[tapes.car, !two], [tapes.bike, two]]) { set(t.g, on ? 0.26 + 0.27 * load + 0.11 * high : 0); set(t.rate, (0.75 + 1.75 * high) * slow, 0.03); set(t.f, 900 + 5200 * (0.35 + 0.65 * load) * (0.3 + high)); }
+      set(engine.gain, (0.13 + 0.1 * load + 0.07 * high) * (real ? 0.4 : 1) * (spec.cylinders < 3 ? 1.25 : 1)); set(air.frequency, 500 + 1500 * high); set(intake.gain, 0.25 * load * high);
+      const slide = clamp((c.slip - 0.13) * 2.5, 0, 0.5); const synth = tapes.tyres ? 0.15 : 1; if (tapes.tyres) { set(tapes.tyres.g, onRoad ? slide * 1.4 : 0); set(tapes.tyres.rate, 0.8 + min(0.45, v * 0.01)); }
+      set(skid.g, onRoad ? slide * 0.9 * synth : 0); set(squeal.g, onRoad ? slide * synth * 0.5 * (spec.lean ? 0.5 : 1) : 0); set(squeal.f, 1300 + v * 12 + slide * 300);
       set(wind.g, min(0.3, v * v / 7000) * (spec.lean ? 1.5 : 1)); set(wind.f, 350 + v * 14); set(road.g, onRoad ? min(0.3, v * 0.011) : 0); set(gravel.g, onRoad ? 0 : min(0.45, v * 0.035)); set(town.g, 0.05);
+      if (c.hit > 1.5 && tapes.crash && ctx.currentTime > hitAt + 0.15) { hitAt = ctx.currentTime; hitSound(min(1.1, c.hit * 0.12), 0.85 + Math.random() * 0.3); }
       if (c.hit > 1.5) for (const [n, loud, fade] of [[thud, 0.25, 0.09], [crunch, 0.06, 0.12]]) { const t = ctx.currentTime; n.g.cancelScheduledValues(t); n.g.setValueAtTime(min(1.2, c.hit * loud), t); n.g.setTargetAtTime(0, t, fade); }
 
       const heard = near.map(t => ({ t, d: hypot(t.x - c.x, t.z - c.z) })).filter(o => o.d < 70).sort((a, b) => a.d - b.d).slice(0, VOICES);

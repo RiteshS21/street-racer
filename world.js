@@ -498,7 +498,8 @@ export function* buildSection(section, { world, land, grounds, roadGrid, walls }
   yield* addStreetFurniture({ ...section, roads: streets }, m => add(detail, m), put, course, near, local, wall, urban, height);
   yield* addNameSigns(section, put, m => add(detail, [m]), near, walls, wall, height, course);
   yield* addGuardRails(section, put, near, wall, urban, height);
-  return { key: section.key, group, detail, trees, lightTrees, segments, path, x: x0 + SECTION / 2, z: z0 + SECTION / 2 };
+  const loose = findLoose(streets, near, local, course, urban);
+  return { key: section.key, loose, group, detail, trees, lightTrees, segments, path, x: x0 + SECTION / 2, z: z0 + SECTION / 2 };
 }
 // What a race adds to the streets: the racing line, the finish, and barriers across the side streets.
 function* addCourse({ i, j }, route, put, add, near, height) {
@@ -845,6 +846,26 @@ function* addStreetFurniture({ roads }, add, put, course, near, local, wall, urb
 }
 
 // Steel rails beside motorways, open wherever another road joins or crosses.
+// Where cones, bins and signs stand; knock.js draws and moves them. Road works: a sign and a row of cones along the edge of the street.
+function findLoose(roads, near, local, course, urban) {
+  const loose = [];
+  for (const r of roads) if (!r.tunnel) {
+    const total = r.pts.reduce((sum, p, i) => sum + (i ? hypot(p[0] - r.pts[i - 1][0], p[1] - r.pts[i - 1][1]) : 0), 0), plan = [];
+    for (let t = 15 + rnd() * 60; t + 26 < total; t += 90 + rnd() * 120) { const side = rnd() < 0.5 ? -1 : 1; plan.push([t, 'sign', side * (r.w / 2 + 0.35)], ...[6, 9, 12, 15, 18, 21].map(d => [t + d, 'cone', side * (r.w / 2 - 0.35)])); }
+    for (let t = 8 + rnd() * 20; t < total; t += 14 + rnd() * 30) if (rnd() < urban) { const side = rnd() < 0.5 ? -1 : 1; for (let k = 0; k < 1 + floor(rnd() * 3); k++) plan.push([t + k * 0.75, 'bin', side * (r.w / 2 + 1.2)]); }
+    plan.sort((a, b) => a[0] - b[0]); let along = 0;
+    for (let i = 1; i < r.pts.length; i++) {
+      const a = r.pts[i - 1], b = r.pts[i], d = dir(a, b), len = hypot(b[0] - a[0], b[1] - a[1]);
+      while (d && plan.length && plan[0][0] <= along + len) {
+        const [t, kind, o] = plan.shift(), p = [a[0] + d[0] * (t - along) - d[1] * o, a[1] + d[1] * (t - along) + d[0] * o];
+        if (!clearOfOthers(near, r.id, p, 0.6) || !local.near(...p, 0.7).next().done || kind !== 'cone' && course(...p, 0.5)) continue;
+        loose.push({ kind, x: p[0], z: p[1], yaw: Math.atan2(d[0], d[1]) + (kind === 'bin' ? Math.sign(o) * -PI / 2 : 0) + (rnd() - 0.5) * 0.3 });
+      }
+      along += len;
+    }
+  }
+  return loose;
+}
 function* addGuardRails({ roads }, put, near, wall, urban, height) {
   const guard = new Soup(), post = (x, y, z, u, v) => { guard.lift = height(x, z); return guard.vert(x, y, z, u, v); };
   for (const r of roads) {

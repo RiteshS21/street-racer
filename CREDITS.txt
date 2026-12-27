@@ -18,6 +18,8 @@ Third-party work in this game
 - Riders and rickshaw driver: "Male_Adult_12" from the Microsoft Rocketbox avatar library (https://github.com/microsoft/Microsoft-Rocketbox), MIT, licence below. Modified: posed, simplified, helmet added
 - Live traffic speeds, only when the player enters a key: (c) TomTom
 - Ground, slate, door and manhole photos, parked cars: OSM2World default style (ambientCG and OpenStreetMap contributors), CC0
+- Engine, tyre and crash recordings: Starter Kit Racing by Kenney, CC0, https://github.com/KenneyNL/Starter-Kit-Racing
+- Physics of cones, bins and signs: Rapier by Dimforge, Apache License 2.0 (in rapier.js), https://rapier.rs
 - Graphics library: three.js, MIT, Copyright 2010-2026 three.js authors
 - Wall, clay tile and concrete textures: Streets GL, licence below
 - Trees: generated with EZ-Tree, licence below

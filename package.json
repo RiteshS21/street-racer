@@ -8,6 +8,7 @@
     "test:browser": "node test-browser.mjs"
   },
   "devDependencies": {
+    "@dimforge/rapier3d-compat": "^0.21.0",
     "@mapbox/vector-tile": "^3.0.0",
     "esbuild": "^0.28.0",
     "pbf": "^5.2.1",
