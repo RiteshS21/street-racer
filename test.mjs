@@ -183,7 +183,16 @@ for (const car of VEHICLES) { // every vehicle gets close to its top speed and n
   assert(off / n < 0.03 && wrong === 0 && side > 100, `off the street ${off / n}, wrong way ${wrong}, side ${side}`);
   const jam = new S.SegmentGrid(); for (let i = -5; i <= 5; i++) { jam.add([i * 100, -500], [i * 100, 500], { level: 0.2 }); jam.add([-500, i * 100], [500, i * 100], { level: 0.2 }); }
   traffic.flow = { grid: jam, x: 0, z: 0, lines: 22 }; for (const t of traffic.all) t.checked = null; const slow = mean(20); assert(slow < free * 0.5, `in a jam ${slow}, free ${free}`);
-  traffic.flow = null; const t = traffic.all.find(t => Math.hypot(t.x, t.z) < 300), block = { x: t.x + Math.sin(t.yaw) * 14, z: t.z + Math.cos(t.yaw) * 14, yaw: t.yaw, v: 0, spec: car }; traffic.all.splice(0, 99, t); for (let i = 0; i < 300; i++) { traffic.step(1 / 30, block, [block]); } assert(traffic.hoots.length, 'nobody hoots'); assert(t.v < 0.3 && Math.hypot(t.x - block.x, t.z - block.z) > (t.spec.long + car.long) / 2 - 0.2, `ran into the player: ${t.v} m/s, ${Math.hypot(t.x - block.x, t.z - block.z)} m`);
+  traffic.flow = null; const t = traffic.all.find(t => Math.hypot(t.x, t.z) < 300), block = { x: t.x + Math.sin(t.yaw) * 14, z: t.z + Math.cos(t.yaw) * 14, yaw: t.yaw, v: 0, spec: car }; traffic.all.splice(0, 99, t); traffic.share = 0; t.checked = null; block.spec = { ...car, wide: 12 }; for (let i = 0; i < 300; i++) { traffic.step(1 / 30, block, [block]); } assert(traffic.hoots.length, 'nobody hoots'); assert(t.v < 0.3 && Math.hypot(t.x - block.x, t.z - block.z) > (t.spec.long + car.long) / 2 - 0.2, `ran into the player: ${t.v} m/s, ${Math.hypot(t.x - block.x, t.z - block.z)} m`);
+  // Goes round a player who leaves room, makes way for the horn and for someone who comes at it, and two that meet at a crossing do not touch.
+  const road = new S.SegmentGrid(); for (let k = -30; k < 30; k++) for (const x of [0, 1]) road.add(x ? [k * 20, 0] : [0, k * 20], x ? [k * 20 + 20, 0] : [0, k * 20 + 20], { w: 9, type: 'residential', oneway: 0 });
+  const meet = (racer, secs, others = []) => { const T = createTraffic(road, { left: true, count: 0, busy: 1, rnd: () => 0.5 }), put = (axis, z, id) => { const s = [...road.near(axis ? z + 5 : 0, axis ? 0 : z + 5, 1)][0], spec = VEHICLES.find(v => v.id === id); return { spec, side: 1, path: [{ s, dir: 1, long: 20, yaw: axis ? Math.PI / 2 : 0 }], along: 5, x: axis ? z + 5 : 2.2, z: axis ? -2.2 : z + 5, yaw: axis ? Math.PI / 2 : 0, v: 8, off: 0, lead: 0, kx: 0, kz: 0, kr: 0, spin: 0, stuck: 0, pass: 0, bold: 1, look: 0.5 }; };
+    const a = put(0, -200, 'sedan'), least = { d: 99, x: 0, a }; T.all.push(a, ...others.map(o => put(...o)));
+    for (let i = 0; i < secs * 30; i++) { T.step(1 / 30, racer ?? me, racer ? [racer] : []); if (racer) { racer.z += racer.v * Math.cos(racer.yaw) / 30; if (racer.horn) racer.z = a.z - 12; } for (const o of racer ? [racer] : T.all.slice(1)) least.d = Math.min(least.d, Math.max(Math.abs(o.x - a.x) - (o.spec.wide + a.spec.wide) / 2, Math.abs(o.z - a.z) - (o.spec.long + a.spec.long) / 2)); least.x = Math.max(least.x, a.x); least.all = T.all; } return least; };
+  const past = meet({ x: 2.2, z: -160, yaw: 0, v: 0, spec: car }, 15); assert(past.d > 0 && past.a.z > -150, `round the player: ${past.d} m, at ${past.a.z}`);
+  const horn = meet({ x: 2.2, z: -210, yaw: 0, v: 8, spec: car, horn: true }, 4); assert(horn.x > 3.2, `makes way to ${horn.x} m`); const quiet = meet({ x: 2.2, z: -210, yaw: 0, v: 8, spec: car }, 4); assert(quiet.x < 2.6, `keeps its lane at ${quiet.x} m`);
+  const met = meet({ x: 1.2, z: -145, yaw: Math.PI, v: 12, spec: car }, 4); assert(met.d > 0, `touches one who comes at it: ${met.d} m`);
+  const crossing = meet(null, 40, [[1, -200, 'suv']]), [p, q] = crossing.all; assert(Math.hypot(p.x, p.z) > 20 && Math.hypot(q.x, q.z) > 20 && crossing.d > -0.1, `at the crossing: ${crossing.d} m`);
   assert(drivesLeft(28.6, 77.2) && drivesLeft(12.9, 77.6) && drivesLeft(51.5, -0.1) && !drivesLeft(43.7, 7.4) && !drivesLeft(48.9, 2.3) && !drivesLeft(40.7, -74));
 }
 { // a TomTom tile, written here byte by byte as their format describes: one slow street through the middle of the tile, driven on the left
@@ -230,6 +239,14 @@ for (const r of map.roads) for (let i = 1; i < r.pts.length; i++) roads.add(r.pt
       assert(i - still < 6 / DT, `${car.id} is stuck at ${at} m`);
     }
   }
+  // With its nose square against the edge, gas and either steering key get a car moving again.
+  let slowest = 0, stuck = 0, tries = 0;
+  for (const car of VEHICLES) for (const at of [40, 150, 300]) for (const side of [-1, 1]) for (const steer of [-1, 0, 1]) {
+    const p = S.routeAt(chosen, at), c = S.newCar(p.x, p.z, p.yaw + side * Math.PI / 2, car), step = (steer, turn) => { S.stepCar(c, { gas: 1, brake: 0, steer, handbrake: false }, true, DT); S.keepOnCourse(c, chosen, S.advance(chosen, at, c.x, c.z).s, turn, steer); };
+    for (let i = 0; i < 360; i++) step(0, 0); let t = 0; while (Math.hypot(c.vx, c.vy) < 4 && t < 5) { step(steer, 1.5 * DT); t += DT; }
+    slowest = Math.max(slowest, t); stuck += t > 3.5; tries++;
+  }
+  assert(!stuck, `${stuck} of ${tries} cars do not get away from the edge of the course within 3.5 s, slowest ${slowest} s`);
   for (const car of VEHICLES) for (const turn of [-1, 1]) {
     const p = S.routeAt(chosen, 60), c = S.newCar(p.x, p.z, p.yaw + turn * 1.2, car); let at = 60; c.vx = 25;
     for (let i = 0; i < 900; i++) {
@@ -345,5 +362,8 @@ console.log(`ok  route ${Math.round(route.line)} m, driver ${t.toFixed(1)} s, ri
   const a = S.newRival(100, 0, 0.6, car); S.stepRival(a, route, [a], 0); a.v = 10; const c = S.newCar(a.x - Math.sin(a.yaw) * 4, a.z - Math.cos(a.yaw) * 4, a.yaw, car); c.vx = 20; S.collideRival(c, a);
   assert(a.v > 14 && c.vx < 16, `a bump from behind: ${a.v}, ${c.vx}`);
   const seen = S.onRoute(route, [a], [{ x: a.x, z: a.z, yaw: a.yaw + Math.PI, v: 8, spec: car }]); assert(Math.abs(seen[0].s - 100) < 1.5 && seen[0].v < -7.9 && Math.abs(seen[0].lat) < 0.6, JSON.stringify(seen));
+  // Ahead of a slow player each rival eases off, the slowest most; level with the player or alone it does not.
+  const after = (skill, me) => { const b = S.newRival(100, 0, skill, car); for (let i = 0; i < 1200; i++) S.stepRival(b, route, me == null ? [b] : [b, { s: b.s - me, lat: 9, v: b.v, spec: car, me: true }], DT); return b.s - 100; };
+  const [slow, fast] = [0.51, 0.63].map(k => after(k, 100) / after(k)); assert(slow < fast && fast < 1 && slow > 0.5 && after(0.63, 100) > after(0.51, 100), `easing off: ${slow}, ${fast}`);
   console.log(`ok  rivals go round what is in the way, ${t.toFixed(0)} s`);
 }
