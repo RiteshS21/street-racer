@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { nearer } from './world.js';
 
 const { abs, min, max, floor, sin, cos, hypot } = Math;
-const MARKS = 1200, PUFFS = 90;
+const MARKS = 1200, PUFFS = 90, BITS = 260;
 
 // A soft round spot, drawn once and used for everything here.
 function spot(power) {
@@ -80,10 +80,37 @@ export function makeEffects(most) {
     glow.count = n; glow.visible = n > 0; glow.instanceMatrix.needsUpdate = glow.instanceColor.needsUpdate = true;
   }
 
-  group.add(shade, rubber, cloud, glow);
+  // Sparks and water drops: small streaks along the way they fly, that fall and bounce.
+  const bits = [], streaks = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: spot(0.9), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false, side: THREE.DoubleSide }), BITS), way = new THREE.Vector3(), side = new THREE.Vector3(), out = new THREE.Vector3();
+  streaks.setColorAt(0, tint); streaks.renderOrder = 3; streaks.frustumCulled = false; streaks.count = 0;
+  const any = n => (Math.random() * 2 - 1) * n, bit = b => { if (bits.length === BITS) bits.shift(); bits.push({ age: 0, ...b }); };
+  function spray(x, y, z, vx, vz, away, yaw) { // `away`: to which side of the car the water goes
+    const v = hypot(vx, vz), s = Math.sign(away) * min(5, v * 0.22);
+    for (let i = 0; i < 3; i++) bit({ x: x + any(0.15), y: y + 0.05, z: z + any(0.15), vx: vx * 0.35 + cos(yaw) * s * Math.random() * 1.4 + any(0.6), vy: 1 + Math.random() * min(3.4, v * 0.16), vz: vz * 0.35 - sin(yaw) * s * Math.random() * 1.4 + any(0.6), life: 0.75 });
+    if (Math.random() < 0.3) puff(x, y, z, vx, vz, false, 0.25);
+  }
+  function sparks(x, y, z, vx, vz, hard) {
+    for (let i = 0; i < min(40, hard * 5); i++) bit({ x, y: y + any(0.25), z, vx: vx * 0.4 + any(4), vy: Math.random() * 4, vz: vz * 0.4 + any(4), life: 0.4 + Math.random() * 0.6, spark: true });
+  }
+  function fly(dt, camera, ground) {
+    for (let i = bits.length - 1; i >= 0; i--) {
+      const b = bits[i]; b.age += dt; if (b.age > b.life) { bits.splice(i, 1); continue; }
+      b.vy -= 9.81 * dt; b.x += b.vx * dt; b.y += b.vy * dt; b.z += b.vz * dt;
+      if (b.vy < 0) { const h = ground(b.x, b.z)[0]; if (b.y < h) { if (!b.spark) { bits.splice(i, 1); continue; } b.y = h; b.vy *= -0.4; b.vx *= 0.6; b.vz *= 0.6; } }
+    }
+    bits.forEach((b, i) => {
+      way.set(b.vx, b.vy, b.vz); const v = way.length() || 1, k = 1 - b.age / b.life; way.divideScalar(v); out.copy(camera.position).sub(p.set(b.x, b.y, b.z)).normalize(); side.crossVectors(out, way).normalize(); out.crossVectors(side, way);
+      const wide = b.spark ? 0.02 : 0.03, long = min(0.45, 0.03 + v * (b.spark ? 0.03 : 0.018));
+      streaks.setMatrixAt(i, m.makeBasis(side.multiplyScalar(wide), way.multiplyScalar(long), out).setPosition(p));
+      streaks.setColorAt(i, b.spark ? tint.setRGB(14 * k, 5 * k * k, 1.2 * k * k) : tint.setRGB(0.3 * k, 0.33 * k, 0.36 * k));
+    });
+    streaks.count = bits.length; streaks.visible = bits.length > 0; streaks.instanceMatrix.needsUpdate = streaks.instanceColor.needsUpdate = true;
+  }
+
+  group.add(shade, rubber, cloud, glow, streaks);
   return {
-    group, mark, puff,
-    clear() { dark.fill(0); marks.attributes.color.clearUpdateRanges(); marks.attributes.color.needsUpdate = true; puffs.length = 0; },
+    group, mark, puff, spray, sparks,
+    clear() { dark.fill(0); marks.attributes.color.clearUpdateRanges(); marks.attributes.color.needsUpdate = true; puffs.length = bits.length = 0; },
     draw(dt, vehicles, camera, ground) {
       shade.count = min(most, vehicles.length);
       for (let i = 0; i < shade.count; i++) {
@@ -91,7 +118,7 @@ export function makeEffects(most) {
         q.setFromUnitVectors(up, normal.set(-sx, 1, -sz).normalize()).multiply(r.setFromAxisAngle(up, v.yaw));
         shade.setMatrixAt(i, m.compose(p.set(v.x, h + 0.02, v.z), q, s.set(v.spec.wide * 1.45, 1, v.spec.long * 1.22)));
       }
-      shade.instanceMatrix.needsUpdate = true; shine(dt, vehicles, camera, ground);
+      shade.instanceMatrix.needsUpdate = true; shine(dt, vehicles, camera, ground); fly(dt, camera, ground);
       for (let i = puffs.length - 1; i >= 0; i--) { const o = puffs[i]; o.age += dt; if (o.age > o.life) puffs.splice(i, 1); }
       puffs.forEach((o, i) => {
         const k = o.age / o.life, slow = Math.exp(-1.5 * dt); o.vx *= slow; o.vz *= slow; o.x += o.vx * dt; o.z += o.vz * dt; o.y += (o.dust ? 0.5 : 0.9) * dt;

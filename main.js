@@ -1,9 +1,11 @@
 import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
-import { loadArt, buildWorld, buildSection, dropSection } from './world.js';
+import { loadArt, sea, buildWorld, buildSection, dropSection } from './world.js';
 import { loadVehicles, makeView, makeFleet } from './models.js';
 import { makeAudio } from './audio.js';
 import { makeEffects } from './effects.js';
+import { clock, inPuddle, makeClouds, makeGrass } from './nature.js';
+import { makeCinema } from './cinema.js';
 import { VEHICLES, vehicle } from './vehicles.js';
 import { busyness, createTraffic, drivesLeft, fetchFlow } from './traffic.js';
 import { createStream, split, REGION, RIM, SECTION } from './stream.js';
@@ -30,11 +32,11 @@ try { renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: true })
 }
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 0.6;
-renderer.shadowMap.enabled = true;
+renderer.shadowMap.enabled = true; renderer.info.autoReset = false; // one frame is drawn in several steps
 const scene = new THREE.Scene();
 scene.fog = new THREE.Fog(0xc3ccd6, 130, 720);
 const camera = new THREE.PerspectiveCamera(60, 1, 0.3, 6000);
-const sunDir = new THREE.Vector3().setFromSphericalCoords(1, THREE.MathUtils.degToRad(56), THREE.MathUtils.degToRad(130));
+const sunDir = new THREE.Vector3().setFromSphericalCoords(1, THREE.MathUtils.degToRad(62), THREE.MathUtils.degToRad(130));
 const sun = new THREE.DirectionalLight(0xffdcb0, 5.5);
 sun.castShadow = true;
 sun.shadow.mapSize.setScalar(2048);
@@ -45,9 +47,10 @@ const sky = new Sky();
 // Rounding can push these out of range on some graphics cards, and one bad pixel here would turn all lighting black.
 sky.material.fragmentShader = sky.material.fragmentShader.replace('acos( zenithAngleCos )', 'acos( clamp( zenithAngleCos, -1.0, 1.0 ) )')
   .replace('vec4( texColor, 1.0 )', 'vec4( min( max( texColor, vec3( 0.0 ) ), vec3( 60000.0 ) ), 1.0 )');
+const clouds = makeClouds(sky, sunDir, PHONE);
 sky.scale.setScalar(5000);
 sky.material.uniforms.sunPosition.value.copy(sunDir);
-scene.environmentIntensity = 0.22; // the sky shader outputs far more light than the sun lamp below expects
+scene.environmentIntensity = 0.36; // the sky shader outputs far more light than the sun lamp below expects
 const lightFromSky = () => {
   sky.position.set(0, 0, 0); // the light is measured from the centre of the map
   sky.material.uniforms.showSunDisc.value = 0; // the disc would burn hot spots into the reflections
@@ -67,8 +70,9 @@ addEventListener('resize', resize);
 
 /* ---------- picture quality ---------- */
 // Chosen before the race, because changing it while driving makes the scene visibly rebuild itself.
-const LEVELS = [{ ratio: 2 }, { ratio: 1.5 }, { ratio: 1 }, { ratio: 0.75, flat: true }];
-let softened = 0, level = 0, best = PHONE ? 1 : 0; // the best level this device may use
+const LEVELS = [{ ratio: 2, film: true }, { ratio: 1.5, film: true }, { ratio: 1, film: true }, { ratio: 1 }, { ratio: 0.75, flat: true }], PLAIN = 3; // film: with everything in cinema.js
+const cinema = makeCinema(renderer, sunDir, sea.texture);
+let softened = 0, level = 0, best = !cinema ? PLAIN : PHONE ? 1 : 0; // the best level this device may use
 function setQuality(n) {
   level = min(n, LEVELS.length - 1);
   const { ratio, flat } = LEVELS[level];
@@ -77,7 +81,11 @@ function setQuality(n) {
   resize();
 }
 setQuality(best);
-const draw = () => renderer.render(scene, camera);
+const film = () => cinema && LEVELS[level].film;
+function draw() {
+  renderer.info.reset(); sea.step(renderer); if (level < LEVELS.length - 1) clouds.step(renderer);
+  if (film()) cinema.draw(scene, camera); else renderer.render(scene, camera);
+}
 function chooseQuality() {
   setQuality(best); softened = 0;
   const gl = renderer.getContext(), timed = () => { const t = performance.now(); draw(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)); return performance.now() - t; }; // reading a pixel waits for the graphics card
@@ -120,12 +128,16 @@ function plainPicture() { // no sky shader, reflections or shadows
   scene.add(new THREE.HemisphereLight(0xcfe0f5, 0x6b6458, 2.5));
   setQuality(LEVELS.length - 1); best = level;
 }
+// First without the camera effects, then without the sky, reflections and shadows too.
+function saferPicture() {
+  if (film()) { console.warn('The picture went black: camera effects off.'); setQuality(PLAIN); best = level; black = 0; } else if (scene.environment) plainPicture();
+}
 function checkPicture(now) {
   if (now < nextLook) return;
   const dark = isBlack();
   nextLook = now + (dark ? 200 : 2000);
   black = dark ? black + 1 : 0;
-  if (black === 2 && scene.environment) plainPicture();
+  if (black === 2) saferPicture();
 }
 
 /* ---------- cars ---------- */
@@ -166,7 +178,9 @@ function leave(view, c, slide, loose, v) {
     const x = c.x + sin(c.yaw) * on + cos(c.yaw) * side, z = c.z + cos(c.yaw) * on - sin(c.yaw) * side, much = slide * (i < spots.length / 2 ? 1 : 0.6);
     town.effects.mark(view.tracks[i], x, z, c.yaw, spec.lean ? 0.1 : 0.2, loose ? 0 : much, ground);
     if (i < spots.length / 2 && Math.random() < (loose ? loose * 0.35 : (much - 0.35) * 0.8)) town.effects.puff(x, town.height(x, z), z, sin(c.yaw) * v, cos(c.yaw) * v, !!loose, loose || much);
+    if (!loose && abs(v) > 3 && inPuddle(x, z)) town.effects.spray(x, town.height(x, z), z, sin(c.yaw) * v, cos(c.yaw) * v, side || (i ? 0.1 : -0.1), c.yaw);
   });
+  if (c.hit > 2) town.effects.sparks(c.x + sin(c.yaw) * spec.a, town.height(c.x, c.z) + 0.5, c.z + cos(c.yaw) * spec.a, sin(c.yaw) * v, cos(c.yaw) * v, c.hit);
 }
 
 /* ---------- input ---------- */
@@ -354,7 +368,7 @@ function streamMap(budget) {
   town.stream.update(me.x, me.z, me.x + vx * ahead, me.z + vz * ahead, budget);
   // Fast graphics cards show small things until the haze hides them, except in dense cities, where there is too much to draw.
   const { calls } = renderer.info.render;
-  sight = level > 1 ? 300 : S.clamp(sight + (calls > 850 ? -3 : calls < 650 ? 1 : 0), 300, 600);
+  sight = level > 2 ? 300 : S.clamp(sight + (calls > 850 ? -3 : calls < 650 ? 1 : 0), 300, 600);
   for (const s of town.stream.built.values()) {
     const d = max(abs(s.x - me.x), abs(s.z - me.z));
     s.detail.visible = d < sight;
@@ -418,7 +432,8 @@ function frame(now) {
     const view = cars[i + 1], turn = dt ? S.wrap(a.yaw - (view.yaw ?? a.yaw)) / dt : 0; view.yaw = a.yaw; placeCar(view, a, a.v, 0, dt);
     if (a.spec.lean) a.tip = view.tilt.rotation.z = S.lerp(view.tilt.rotation.z, -Math.atan(a.v * turn / S.G) * 0.75, min(1, dt * 6));
   });
-  town.fleet.draw(town.traffic.all, ground); followFlow(now);
+  town.fleet.draw(town.traffic.all, ground); followFlow(now); clock.value += dt;
+  town.grass.update(me.x + sin(camYaw) * 12, me.z + cos(camYaw) * 12, town.grows);
   const v = abs(me.vx), launch = race.gas && v > 0.5 && v < 7 && me.spec.power / me.spec.mass > 200 ? 0.8 : 0, loose = race.street ? 0 : min(1, v / 14);
   leave(cars[0], me, max(launch, S.clamp((me.slip - 0.1) * 5, 0, 1)), loose > 0.15 ? loose : 0, me.vx);
   me.tip = cars[0].tilt.rotation.z; me.braking = !!race.braking;
@@ -502,12 +517,12 @@ async function play(getPlace) {
     await land.fetch(0, 0, KNOWN);
     if (!land.ready(0, 0, KNOWN)) land.goFlat(); // no heights, so no hills this time
     town = { route, routePath, here, ...await buildWorld(land) };
-    town.fleet = await makeFleet(PHONE ? 20 : 40); town.effects = makeEffects(PHONE ? 24 : 44);
+    town.fleet = await makeFleet(PHONE ? 20 : 40); town.effects = makeEffects(PHONE ? 24 : 44); town.grass = makeGrass(PHONE ? 22 : 38);
     town.stream = createStream(split(map, -KNOWN, -KNOWN, 2 * KNOWN), {
       ask: askRegion(here.latitude, here.longitude), build: s => buildSection(s, town, route), drop: s => dropSection(s, town),
       ready: s => land.ready((s.i + 0.5) * SECTION, (s.j + 0.5) * SECTION, SECTION / 2 + REACH) });
     town.traffic = createTraffic(town.roadGrid, { left: drivesLeft(here.latitude, here.longitude), count: PHONE ? 20 : 40, busy: busyness(here.longitude) });
-    scene.add(town.world, town.fleet.group, town.effects.group);
+    scene.add(town.world, town.fleet.group, town.effects.group, town.grass.mesh);
     await chooseCars();
     say('Matching the picture to your graphics card…');
     await new Promise(r => setTimeout(r, 50));
@@ -516,8 +531,8 @@ async function play(getPlace) {
     town.traffic.fill(racer(race.me), 60); town.fleet.draw(town.traffic.all, ground); // the streets exist only now
     race.rivals.forEach((a, i) => placeCar(cars[i + 1], a, 0, 0, 0)); placeCar(cars[0], race.me, 0, 0, 0); moveCamera(0);
     chooseQuality();
-    if (isBlack()) { plainPicture(); draw(); }
-    town.warmUp(renderer, camera, scene);
+    for (let i = 0; i < 2 && isBlack(); i++) { saferPicture(); draw(); }
+    renderer.setRenderTarget(film() ? cinema.target : null); town.warmUp(renderer, camera, scene); renderer.setRenderTarget(null);
     $('start').hidden = true; $('hud').hidden = false;
     last = performance.now();
     renderer.setAnimationLoop(frame);
@@ -529,7 +544,7 @@ async function play(getPlace) {
 }
 // For finding faults on someone else's computer: add ?debug to the address, then read `game` in the browser console.
 if (flags.has('debug')) {
-  globalThis.game = { renderer, scene, camera, sky, sun, isBlack, setQuality, plainPicture, lost: 0, log: [], record, view: dt => { placeCar(cars[0], race.me, 0, 0, dt); moveCamera(dt); }, get race() { return race; }, get town() { return town; }, get cars() { return cars; }, startRace, get level() { return level; } };
+  globalThis.game = { draw, clouds, renderer, scene, camera, sky, sun, isBlack, setQuality, plainPicture, lost: 0, log: [], record, view: dt => { placeCar(cars[0], race.me, 0, 0, dt); moveCamera(dt); }, get race() { return race; }, get town() { return town; }, get cars() { return cars; }, startRace, get level() { return level; } };
   $('view').addEventListener('webglcontextlost', () => { game.lost++; });
 }
 function record(now) { // average brightness of the drawn picture (0-255), twice a second, for the last ten minutes

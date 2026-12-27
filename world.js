@@ -4,6 +4,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import * as S from './sim.js';
+import { clock, makeWaves, PUDDLE, ridges, WAVE_SLOPE } from './nature.js';
 import { SECTION, clipArea } from './stream.js';
 import { CELL, cutToGround, shapeGround, SKIRT, slopeOf } from './land.js';
 import treesGlb from './assets/trees.glb';
@@ -34,6 +35,7 @@ import manhole from './assets/manhole.webp';
 
 const { hypot, sin, cos, min, max, abs, PI, floor } = Math;
 
+export const sea = makeWaves();
 export const loadModel = async bytes => (await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)
   .parseAsync(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), '')).scene;
 
@@ -187,6 +189,42 @@ function patchy(mat, amount) {
   mat.customProgramCacheKey = () => 'patchy' + amount + key;
   return mat;
 }
+// Rain water in the hollows of the street. Alpha tells cinema.js how much a point mirrors.
+function puddled(mat) {
+  const before = mat.onBeforeCompile, key = mat.customProgramCacheKey();
+  mat.onBeforeCompile = s => {
+    before(s);
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vOn; varying float vLevel;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvOn = position.xz; vLevel = smoothstep(0.985, 0.998, normal.y);');
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec2 vOn; varying float vLevel; ${PUDDLE}`)
+      .replace('#include <color_fragment>', '#include <color_fragment>\nfloat pool = puddle(vOn) * vLevel; diffuseColor.rgb *= 1.0 - 0.6 * pool;')
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.04, pool);')
+      .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = normalize(mix(normal, nonPerturbedNormal, pool));')
+      .replace('#include <opaque_fragment>', '#include <opaque_fragment>\ngl_FragColor.a = 1.0 - 0.5 * pool;');
+  };
+  mat.customProgramCacheKey = () => 'puddled' + key;
+  return mat;
+}
+function wavy(mat) {
+  const before = mat.onBeforeCompile;
+  mat.onBeforeCompile = s => {
+    before(s); s.uniforms.sea = { value: sea.texture };
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vOn;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvOn = position.xz;');
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec2 vOn; uniform sampler2D sea; ${WAVE_SLOPE}`)
+      .replace('#include <color_fragment>', '#include <color_fragment>\nvec3 wave = waveAt(sea, vOn); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.10, 0.27, 0.27), smoothstep(-0.1, 0.45, wave.x)); float foam = smoothstep(0.5, 0.95, wave.x + 0.3 * length(wave.yz)); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.75), foam * 0.6);')
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.6, foam) + 0.12 * smoothstep(40.0, 400.0, length(vViewPosition));')
+      .replace('#include <normal_fragment_maps>', 'normal = normalize((viewMatrix * vec4(-wave.y, 1.0, -wave.z, 0.0)).xyz);')
+      .replace('#include <opaque_fragment>', '#include <opaque_fragment>\ngl_FragColor.a = foam * 0.5;');
+  };
+  mat.customProgramCacheKey = () => 'wavy'; mat.onBeforeRender = () => { sea.needed = true; };
+  return mat;
+}
+// The far land keeps some of its own colour in the haze, or mountains would be flat paper shapes.
+function hazy(mat) {
+  const before = mat.onBeforeCompile, key = mat.customProgramCacheKey();
+  mat.onBeforeCompile = s => { before(s); s.fragmentShader = s.fragmentShader.replace('#include <fog_fragment>', 'gl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor, smoothstep(fogNear, fogFar, vFogDepth) * mix(1.0, 0.78, smoothstep(1300.0, 2200.0, vFogDepth)));'); };
+  mat.customProgramCacheKey = () => 'hazy' + key;
+  return mat;
+}
 function surface(map, normalMap, metres, o) {
   for (const t of [map, normalMap]) t.repeat.set(1 / metres, 1 / metres);
   return { map, normalMap, ...o };
@@ -238,10 +276,11 @@ function prepare() {
   const both = { side: THREE.DoubleSide };
   mats = {
     base: patchy(std({ ...grassLook, color: 0xb9c296 }), 1.6),
+    far: hazy(patchy(std({ ...grassLook, color: 0x98a088 }), 1.6)),
     town: patchy(std({ ...paved, color: 0xd8d0c4, normalScale: new THREE.Vector2(0.4, 0.4) }), 2),
-    green: patchy(layer({ ...grassLook, color: 0xb4c48a }), 1.6), water: layer({ color: 0x1d3a48, roughness: 0.06 }),
+    green: patchy(layer({ ...grassLook, color: 0xb4c48a }), 1.6), water: wavy(layer({ color: 0x12303c, roughness: 0.08 })),
     pave: patchy(layer({ ...slabs, color: 0xf2ebdf }), 1), kerb: layer({ color: 0xa9a59c, roughness: 0.9 }), gutter: layer({ color: 0x24242a }),
-    road: tar(), edge: layer(white), inner: tar(), paint: layer(white), tracks: decal({ color: 0x0c0c0e, opacity: 0.16, roughness: 0.7 }),
+    road: puddled(tar()), edge: layer(white), inner: puddled(tar()), paint: layer(white), tracks: decal({ color: 0x0c0c0e, opacity: 0.16, roughness: 0.7 }),
     ...Object.fromEntries(FACADES.map(({ name }) => [name, facade(art[name], art[name + 'N'], art[name + 'M'])])),
     tiled: std({ map: art.tiles, normalMap: art.tilesN, vertexColors: true, roughness: 0.85, ...both }), slated: std({ map: art.slate, normalMap: art.slateN, color: 0xffffff, roughness: 0.7, ...both }),
     flat: std({ map: art.concrete, vertexColors: true, ...both }), trim: std({ map: art.concrete, vertexColors: true, roughness: 0.9, ...both }), slabs: std({ map: art.concrete, vertexColors: true, ...both }),
@@ -257,7 +296,7 @@ function prepare() {
       // Leaves glow a little when the sun is behind them.
       Object.assign(p.material, { roughness: 0.75, emissiveMap: p.material.map, side: THREE.DoubleSide }); p.material.emissive.set(0x3d5210); p.material.color.set(0xd6dfb8);
       // Hide leaves right in front of the camera, or a roadside tree blocks the view.
-      p.material.onBeforeCompile = s => { s.fragmentShader = s.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\nif (length(vViewPosition) < 6.5) discard;'); };
+      p.material.onBeforeCompile = s => { s.uniforms.time = clock; s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nuniform float time;').replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed.xz += 0.35 * sin(time * vec2(1.7, 2.3) + position.zx * 0.13 + instanceMatrix[3].xz);'); s.fragmentShader = s.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\nif (length(vViewPosition) < 6.5) discard;'); };
     }
     return parts;
   });
@@ -304,7 +343,7 @@ export async function buildWorld(land) {
   if (!mats) prepare();
   const world = new THREE.Group(), roadGrid = new S.SegmentGrid(), walls = new S.SegmentGrid(), grounds = new Map();
   // One wide sheet, fine in the middle and coarse far out. It dips under the detailed sections and shows as hills in the haze beyond.
-  const N = 97, shape = new THREE.PlaneGeometry(1, 1, N - 1, N - 1).rotateX(-PI / 2), far = new THREE.Mesh(shape, mats.base);
+  const N = 161, shape = new THREE.PlaneGeometry(1, 1, N - 1, N - 1).rotateX(-PI / 2), far = new THREE.Mesh(shape, mats.far);
   far.renderOrder = -11; far.frustumCulled = false; far.matrixAutoUpdate = false; world.add(far);
   const step = i => { const t = i / (N - 1) * 2 - 1; return Math.sign(t) * abs(t) ** 2.5 * 9000; };
   let cx, cz, version = -1, job = null;
@@ -313,7 +352,9 @@ export async function buildWorld(land) {
     for (let j = 0, k = 0; j < N; j++) {
       for (let i = 0; i < N; i++, k++) {
         const px = x + step(i), pz = z + step(j), d = max(abs(step(i)), abs(step(j)));
-        p.set([px, land.raw(px, pz) - 0.5 - 20 * S.clamp((800 - d) / 250, 0, 1), pz], k * 3); uv.set([px, -pz], k * 2);
+        // Real heights near by; far out, invented mountains stand on real land, never on the sea.
+        const real = land.raw(px, pz), wild = S.clamp((hypot(step(i), step(j)) - 1500) / 1300, 0, 1);
+        p.set([px, real + (real > 1 && wild ? 420 * wild * ridges(px, pz) : 0) - 0.5 - 20 * S.clamp((800 - d) / 250, 0, 1), pz], k * 3); uv.set([px, -pz], k * 2);
       }
       yield;
     }
@@ -337,7 +378,14 @@ export async function buildWorld(land) {
     for (const t of Object.values(art)) if (t.isTexture) renderer.initTexture(t);
     dispose(all);
   };
-  return { world, land, grounds, height, follow, roadGrid, walls, warmUp };
+  // For makeGrass: the height where grass can grow, null where it cannot, undefined while that section is not built.
+  const grows = (x, z) => {
+    const ground = grounds.get(floor(x / SECTION) + ',' + floor(z / SECTION)); if (!ground) return undefined;
+    for (const s of roadGrid.near(x, z, 9)) if (S.distToSegment(x, z, s) < s.w / 2 + 2.3) return null;
+    for (const s of walls.near(x, z, 1)) if (S.distToSegment(x, z, s) < 0.5) return null;
+    return ground.grassy(x, z) ? ground.height(x, z) : null;
+  };
+  return { world, land, grounds, height, grows, follow, roadGrid, walls, warmUp };
 }
 function dispose(group) { // materials, and the shapes that instances copy, are shared and stay
   group.traverse(o => { if (o.isInstancedMesh) o.dispose(); else if (o.isMesh) o.geometry.dispose(); });
@@ -369,6 +417,8 @@ export function* buildSection(section, { world, land, grounds, roadGrid, walls }
   for (let j = 0; j < n - 1; j++) for (let i = 0; i < n - 1; i++) { const k = j * n + i; earth.tri(k, k + n, k + 1); earth.tri(k + 1, k + n, k + n + 1); }
   yield;
   put(earth, urban > 0.8 ? 'town' : 'base', -10);
+  const lawns = section.areas.filter(a => !a.water), lakes = section.areas.filter(a => a.water), within = (list, x, z) => list.some(a => S.inside(a.pts, x, z));
+  ground.grassy = (x, z) => (urban <= 0.8 || within(lawns, x, z)) && !within(lakes, x, z);
   grounds.set(section.key, ground);
   trees.visible = false; // the game shows one of the two, depending on the distance
   group.add(detail, trees, lightTrees); world.add(group);
@@ -500,6 +550,12 @@ function* addBuildings({ buildings }, put, near, wall, height) {
       const mid = step * max(1, floor(bays / 2)); // between two windows
       doors.lift = height(p[0] + d[0] * mid, p[1] + d[1] * mid);
       doors.quad(at(doors, mid - 0.5, 0.05, 0, 0, 0), at(doors, mid - 0.5, 0.05, 2.25, 0, 1), at(doors, mid + 0.5, 0.05, 2.25, 1, 1), at(doors, mid + 0.5, 0.05, 0, 1, 0));
+      if (b.h > 6 && pick(7) % 5 < 2) { // a shop: a sign board and a striped awning over the pavement
+        const from = step * 0.15, to = min(len - from, from + step * 2.7), base = doors.lift - low + 2.35, colour = SHOPS[pick(8 + i) % SHOPS.length], n = Math.ceil((to - from) / 0.45);
+        const sign = [[0, 0.95], [0.12, 0.95], [0.12, 1.5], [0, 1.5]].map(([o, y]) => [at(slabs, from, o, base + y, 0, y, colour), at(slabs, to, o, base + y, to - from, y, colour)]);
+        for (let k = 0; k < 3; k++) slabs.quad(sign[k][0], sign[k + 1][0], sign[k + 1][1], sign[k][1]);
+        for (let k = 0; k < n; k++) { const [a, e] = [k, k + 1].map(t => from + (to - from) * t / n), c = k % 2 ? colour : CREAM; for (const [o1, y1, o2, y2] of [[0.05, 0.9, 1.15, 0.4], [1.15, 0.4, 1.15, 0.2]]) slabs.quad(at(slabs, a, o1, base + y1, 0, 0, c), at(slabs, a, o2, base + y2, 0, 1, c), at(slabs, e, o2, base + y2, 1, 1, c), at(slabs, e, o1, base + y1, 1, 0, c)); }
+      }
       if (balconies) for (let fl = 1; fl < floors; fl++) for (let k = 0; k < bays; k++) {
         if ((k + pick(4)) % 2) continue;
         const a = step * (k + 0.5) - 1.05, e = a + 2.1, y = fl * fh + 0.12, r = 0.85;
@@ -532,11 +588,31 @@ function* addBuildings({ buildings }, put, near, wall, height) {
       hipRoof(clay ? tiled : slated, { pts: grow(b.pts, 0.45), h: b.h - 0.05 }, clay ? tileTints[pick(6) % 3] : undefined);
       trim.band(b.pts, 0.43, b.h - 0.2, b.h - 0.04, stone);
     } else {
-      flat.polygon(b.pts, b.h, stone);
+      flat.polygon(b.pts, b.h, stone); addRoofThings(trim, b, pick);
       trim.band(b.pts, 0.28, b.h - 0.3, b.h + 0.12, f.name === 'plaster' ? tint : stone);
     }
   }
   for (const [name, soup] of Object.entries({ ...sides, tiled, slated, flat, trim, slabs, doors, rails })) { put(soup, name); yield; }
+}
+
+const SHOPS = ['#a3231d', '#1f4f8a', '#1d6b45', '#c2801a', '#5b2a6b'].map(c => new THREE.Color(c)), CREAM = new THREE.Color('#e8e2d2'), TANK = new THREE.Color('#1b1c1e'), GREY = new THREE.Color('#a6aaac');
+// An upright prism with `n` sides: a box or a round tank.
+function prism(soup, x, z, y, rx, rz, h, turn, n, col) {
+  const ring = Array.from({ length: n }, (_, k) => { const a = (k + 0.5) / n * 2 * PI, f = n === 4 ? Math.SQRT2 : 1, u = cos(a) * rx * f, v = sin(a) * rz * f; return [x + u * cos(turn) - v * sin(turn), z + u * sin(turn) + v * cos(turn)]; });
+  ring.forEach((a, k) => { const b = ring[(k + 1) % n], w = hypot(b[0] - a[0], b[1] - a[1]); soup.quad(soup.vert(a[0], y, a[1], 0, 0, col), soup.vert(a[0], y + h, a[1], 0, h, col), soup.vert(b[0], y + h, b[1], w, h, col), soup.vert(b[0], y, b[1], w, 0, col)); });
+  const top = ring.map(p => soup.vert(p[0], y + h, p[1], ...p, col)); for (let k = 2; k < n; k++) soup.tri(top[0], top[k], top[k - 1]);
+}
+// Flat roofs carry a stair room, water tanks and cooling units.
+function addRoofThings(soup, b, pick) {
+  const xs = b.pts.map(p => p[0]), zs = b.pts.map(p => p[1]), x0 = min(...xs), z0 = min(...zs), w = max(...xs) - x0, d = max(...zs) - z0, side = dir(b.pts[0], b.pts[1]); if (!side || w * d < 40) return;
+  const turn = Math.atan2(side[1], side[0]);
+  for (let k = 0, done = 0; k < 10 && done < 4; k++) {
+    const x = x0 + w * (pick(20 + k) / 1000), z = z0 + d * (pick(40 + k) / 1000), r = done ? 1.1 : 1.9;
+    if (![0, 1, 2, 3, 4, 5].every(a => S.inside(b.pts, x + cos(a * PI / 3) * (r + 1), z + sin(a * PI / 3) * (r + 1)))) continue;
+    if (!done) prism(soup, x, z, b.h, 1.7, 1.4, 2.5, turn, 4, GREY);
+    else if (done < 3) { prism(soup, x, z, b.h, 0.6, 0.6, 0.5, turn, 4, GREY); prism(soup, x, z, b.h + 0.5, 0.75, 0.75, 1.5, 0, 8, TANK); } else prism(soup, x, z, b.h, 0.55, 0.4, 0.8, turn, 4, CREAM);
+    done++;
+  }
 }
 
 function hipRoof(roof, b, col) {

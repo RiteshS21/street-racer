@@ -52,6 +52,8 @@ The build puts everything into one file, `index.html`. Change the source files b
 | `vehicles.js`, `models.js`, `pictures.js` | How the vehicles drive and look |
 | `traffic.js` | Traffic and live speeds |
 | `audio.js`, `effects.js` | Sound; lamps, tyre marks, smoke, dust, shadows |
+| `nature.js` | clouds, waves, puddles, grass, invented mountains |
+| `cinema.js` | reflections, mist, light rays, glow, lens |
 | `sim.js` | Route, physics, collisions |
 | `world.js`, `land.js` | Streets, buildings, trees, hills |
 | `overture.js`, `stream.js`, `worker.js` | Map download and loading while you drive |

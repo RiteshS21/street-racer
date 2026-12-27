@@ -33,6 +33,9 @@ await Promise.all([
     await page.waitForFunction(() => document.querySelector('#flow').textContent.includes('refused the key'), null, { timeout: 20000 });
     assert(await page.evaluate(() => { const { effects } = game.town, track = {}, flat = () => [0, 0, 0]; for (let z = 0; z < 5; z++) effects.mark(track, 0, z, 0, 0.2, 1, flat); return effects.group.children[1].geometry.attributes.color.array.some(v => v > 0.5); }), 'tyre marks');
     assert(await page.evaluate(() => { const glow = game.town.effects.group.children[3], pixel = document.querySelector('#revs').style.getPropertyValue('--revs'); return glow.count > 0 && glow.instanceMatrix.array.every(Number.isFinite) && parseInt(pixel) > 5; }), 'lamps and rev meter');
+    // The full picture with every camera effect: not black, no complaint from the graphics card, grass on the ground.
+    const full = await page.evaluate(() => { const gl = game.renderer.getContext(); while (gl.getError()); game.setQuality(2); for (let i = 0; i < 3; i++) game.draw(); return { black: game.isBlack(), error: gl.getError(), programs: game.renderer.info.programs.filter(p => p.diagnostics).map(p => p.name), grass: game.town.grass.mesh.geometry.instanceCount }; });
+    assert.deepEqual({ ...full, grass: full.grass > 50 }, { black: false, error: 0, programs: [], grass: true });
     // Another vehicle for the next race.
     await page.evaluate(() => { document.querySelector('#result').hidden = false; document.querySelector('#change').click(); document.querySelector('#garage input[value=bus]').click(); document.querySelector('#again').click(); });
     await page.waitForFunction(() => game.race.me.spec.id === 'bus' && game.cars.spec.id === 'bus' && document.querySelector('#result').hidden, null, { timeout: 20000 });

@@ -7,6 +7,7 @@ import { VEHICLES } from './vehicles.js';
 import { PbfWriter } from 'pbf';
 import { createTraffic, drivesLeft, fetchFlow, flowAt } from './traffic.js';
 import { createLand, cutToGround, shapeGround, slopeOf } from './land.js';
+import { inPuddle, ridges, seaWaves } from './nature.js';
 import { clipArea, createStream, split, REGION, SECTION } from './stream.js';
 
 const [car] = VEHICLES, DT = 1 / 120, idle = { gas: 0, brake: 0, steer: 0, handbrake: false };
@@ -42,6 +43,11 @@ for (const v of [14, 22, 32]) { // holding a turn settles near the grip limit wi
   for (const [slope, gas] of [[-1, 0], [0.61, 1]]) { const c = S.newCar(0, 0, 0, car); let z; for (let i = 0; i < 360; i++) { z = c.z; S.stepCar(c, { ...idle, gas }, false, DT, slope); } assert(c.vx > 1 && Math.abs((c.z - z) / DT - c.vx) < 0.2, `slope ${slope}: ${c.vx} m/s, really ${(c.z - z) / DT}`); }
 }
 assert.deepEqual([0, 59.94, 59.97, 119.96, 605].map(S.clock), ['0:00.0', '0:59.9', '1:00.0', '2:00.0', '10:05.0']);
+{ // a 6 m/s wind raises a sea of about half a metre; mountains stay between flat and full height; some streets are wet, most are dry
+  const high = 4 * Math.sqrt(seaWaves(6, 1e9).reduce((t, w) => t + w[2] ** 2 / 2, 0)); assert(high > 0.3 && high < 1.3, `waves of ${high} m`);
+  let top = 0, wet = 0; for (let i = 0; i < 4000; i++) { const h = ridges(i * 37, i * -53); assert(h >= 0 && h <= 1); top = Math.max(top, h); wet += inPuddle(i * 3.7, i * 1.3); }
+  assert(top > 0.5 && wet > 40 && wet < 800, `ridges to ${top}, ${wet} of 4000 wet`);
+}
 { // walls stop the car
   const g = new S.SegmentGrid(); g.add([-50, 30], [50, 30]);
   const c = S.newCar(0, 0, 0, car);
