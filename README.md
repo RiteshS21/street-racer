@@ -17,7 +17,7 @@ Streets that have a name on the map have signs with it.
 |---|---|
 | Drive and steer | Arrow keys or WASD |
 | Handbrake | Space |
-| Horn | H, or the Horn button |
+| Horn: vehicles in front make way | H, or the Horn button |
 | Headlights on or off | L, or the Lights button |
 | Get back on the street | R |
 | Mute | M |
@@ -42,7 +42,7 @@ On a phone, use the buttons on the screen.
 
 ## Traffic
 
-The vehicles in traffic are simulated and keep to the local side of the road. The time of day sets how busy the streets are.
+The vehicles in traffic are simulated and keep to the local side of the road. They indicate before they turn, give way at crossings, drive round you when you stand in their way, and pull over when you hoot behind them. The time of day sets how busy the streets are.
 
 To use live road speeds, enter your own free [TomTom key](https://developer.tomtom.com/user/register) on the start screen. It stays in your browser. Never build a key into the page: the page is public, so anyone could copy it and use up your limit.
 

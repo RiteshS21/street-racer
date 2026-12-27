@@ -520,7 +520,7 @@ function frame(now) {
   // Whole steps per frame: leftover time would make the car judder against the road.
   const [sx, sz] = slopeOf(town.height, race.me.x, race.me.z); race.slope = sx * sin(race.me.yaw) + sz * cos(race.me.yaw); race.side = sx * cos(race.me.yaw) - sz * sin(race.me.yaw);
   for (const a of race.rivals) { const [ax, az] = slopeOf(town.height, a.x, a.z); a.slope = ax * sin(a.yaw) + az * cos(a.yaw); }
-  if (race.time > -3) town.traffic.step(dt, race.me, [racer(race.me), ...race.rivals, ...town.police.cars]);
+  if (race.time > -3) town.traffic.step(dt, race.me, [{ ...racer(race.me), horn: held.horn }, ...race.rivals, ...town.police.cars]);
   race.ahead = S.onRoute(town.route, race.rivals, town.traffic.all);
   const steps = max(1, ceil(dt / DT - 0.01));
   for (let i = 0; i < steps; i++) tick(dt / steps);
