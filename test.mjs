@@ -5,7 +5,7 @@ import { fetchTown, readRoads } from './overture.js';
 import * as S from './sim.js';
 import { VEHICLES } from './vehicles.js';
 import { PbfWriter } from 'pbf';
-import { STYLES, tuned, WEATHER } from './conditions.js';
+import { STYLES, tuned, WEATHER, daylight, sunAt } from './conditions.js';
 import { createPolice, limitOf } from './police.js';
 import * as RAPIER from '@dimforge/rapier3d-compat';
 import { createLoose, KINDS } from './knock.js';
@@ -255,6 +255,15 @@ for (const r of map.roads) for (let i = 1; i < r.pts.length; i++) roads.add(r.pt
   };
   const slow = chase(14, 15); assert(slow.p.caught && slow.most > 0 && slow.t < 40, `not caught: ${slow.t} s, ${slow.most} cars`);
   const quick = chase(50, 90); assert(quick.p.caught || !quick.p.level, 'the chase must end'); console.log(`ok  police: caught ${(slow.t - 15).toFixed(1)} s after stopping; at 180 km/h: ${quick.p.news} after ${quick.t.toFixed(0)} s`);
+}
+// The sun: overhead places and times that can be looked up, and light that only grows as it climbs.
+{
+  const near = (a, b, by) => assert(Math.abs(a - b) < by, `${a} is not ${b}`), solstice = Date.UTC(2026, 5, 21, 11, 33);
+  near(sunAt(43.7347, 7.4213, solstice).up, 90 - 43.7347 + 23.44, 0.1); near(Math.abs(sunAt(43.7347, 7.4213, solstice).from), 180, 1); near(sunAt(43.7347, 7.4213, solstice + 12 * 36e5).up, -(90 - 43.7347 - 23.44), 0.1);
+  assert(sunAt(25.4, 81.8, Date.UTC(2026, 11, 21, 2)).from > 90, 'the sun rises in the south-east in winter'); assert(sunAt(-33.9, 151.2, Date.UTC(2026, 11, 21, 1)).up > 60, 'summer in Sydney');
+  let last = 0; for (let up = -40; up <= 90; up += 0.5) { const { day, dark, night } = daylight(up); assert(day[1] >= last && day.every(v => v > 0 && v <= 1) && dark >= 0 && dark <= 1 && night >= 0 && night <= 1, `light at ${up}`); last = day[1]; }
+  assert.deepEqual(daylight(28), { day: [1, 1, 1], sunny: [1, 1, 1], night: 0, dark: 0 });
+  console.log('ok  sun and daylight');
 }
 // Loose things on a slope: a car throws what it hits, a wall stops it, everything comes to rest on the ground, and a new race puts it back.
 {

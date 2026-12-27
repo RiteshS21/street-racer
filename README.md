@@ -17,6 +17,8 @@ Streets that have a name on the map have signs with it.
 |---|---|
 | Drive and steer | Arrow keys or WASD |
 | Handbrake | Space |
+| Horn | H, or the Horn button |
+| Headlights on or off | L, or the Lights button |
 | Get back on the street | R |
 | Mute | M |
 
@@ -29,9 +31,11 @@ On a phone, use the buttons on the screen.
 | <img src="assets/vehicles/van.webp" width="150" alt=""><br>**Minivan**<br>145 km/h | <img src="assets/vehicles/rickshaw.webp" width="150" alt=""><br>**Auto-rickshaw**<br>80 km/h | <img src="assets/vehicles/scooter.webp" width="150" alt=""><br>**Scooter**<br>105 km/h | <img src="assets/vehicles/motorcycle.webp" width="150" alt=""><br>**Motorcycle**<br>140 km/h |
 | <img src="assets/vehicles/minitruck.webp" width="150" alt=""><br>**Mini truck**<br>125 km/h | <img src="assets/vehicles/truck.webp" width="150" alt=""><br>**Painted lorry**<br>110 km/h | <img src="assets/vehicles/bus.webp" width="150" alt=""><br>**Coach**<br>125 km/h |  |
 
-## Weather, traffic, driving style and police
+## Weather, time of day, traffic, driving style and police
 
-- **Weather:** sunny, cloudy, rain, fog or snow. Rain, fog and snow have less grip, for the rivals too, and traffic slows down.
+- **Weather:** sunny, cloudy, rain, fog, snow or sunny after snow. Rain, fog and snow have less grip, for the rivals too, and traffic slows down.
+- **Time of day:** as it is now, sunrise, day, noon, evening, night or midnight. "As it is now" puts the sun where it really stands at your place and time. Headlights come on by themselves in the dark and in bad weather.
+- **Motion blur:** a box in the menu. It starts switched off if your system asks for less motion.
 - **Traffic:** as it is now, empty streets, light, rush hour or traffic jam. Only "as it is now" uses the time of day or live speeds.
 - **Driving style:** calm (gentle; keeps to the speed limit in a free ride), normal, sporty (stronger, sharper) or drift (the tail slides out on the gas).
 - **Police, in a free ride only:** they come after you for speeding by more than 10 km/h, hitting a vehicle, driving on the wrong side, or going the wrong way in a one-way street. Up to three cars follow. Stay 150 m away for 10 seconds and they give up; stand still next to them and you are caught. The game doesn't know red lights. Speed limits come from the map; where it has none, the game uses a usual limit for that kind of street.
@@ -64,7 +68,7 @@ The build writes two files: `index.html`, the whole game, and `rapier.js`, the p
 | `cinema.js` | reflections, mist, light rays, glow, lens |
 | `sim.js` | Route, driving physics, collisions |
 | `knock.js` | Cones, bins and signs you can knock over (Rapier) |
-| `conditions.js`, `police.js` | Weather, traffic choices, driving styles; offences and the chase |
+| `conditions.js`, `police.js` | Weather, time of day and where the sun stands, traffic choices, driving styles; offences and the chase |
 | `world.js`, `land.js` | Streets, buildings, trees, hills |
 | `overture.js`, `stream.js`, `worker.js` | Map download and loading while you drive |
 

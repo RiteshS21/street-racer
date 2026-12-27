@@ -50,8 +50,8 @@ export function noise3() {
 export function makeClouds(sky, sunDir, small) {
   const W = small ? 1024 : 2048, H = W / 4, NX = 16, NY = 4, tiles = NX * NY;
   const targets = [0, 1, 2].map(() => { const t = new THREE.WebGLRenderTarget(W, H, { type: THREE.HalfFloatType, depthBuffer: false }); t.texture.wrapS = THREE.RepeatWrapping; t.scissorTest = true; return t; });
-  const pass = screen({ lumps: { value: noise3() }, sun: { value: sunDir }, time: { value: 0 } }, `
-    precision highp sampler3D; varying vec2 vUv; uniform sampler3D lumps; uniform vec3 sun; uniform float time;
+  const pass = screen({ lumps: { value: noise3() }, sun: { value: sunDir }, day: look.day, sunny: look.sunny, time: { value: 0 } }, `
+    precision highp sampler3D; varying vec2 vUv; uniform sampler3D lumps; uniform vec3 sun, day, sunny; uniform float time;
     float density(vec3 p, bool fine) {
       float h = (p.y - 900.0) / 1300.0; if (h < 0.0 || h > 1.0) return 0.0;
       p.x += time * 14.0;
@@ -71,21 +71,26 @@ export function makeClouds(sky, sunDir, small) {
         vec3 p = dir * t; float d = density(p, true); if (d <= 0.0) continue;
         float shade = 0.0; for (int k = 1; k <= 4; k++) shade += density(p + sun * float(k * k) * 45.0, false) * float(2 * k - 1) * 45.0;
         float direct = exp(-shade * 0.012) + 0.22 * exp(-shade * 0.0025), take = exp(-d * min(len, 160.0) * 0.022);
-        vec3 lit = vec3(2.5, 2.2, 1.85) * direct * phase + vec3(0.36, 0.45, 0.60) * (0.55 + 0.45 * (p.y - 900.0) / 1300.0);
+        vec3 lit = sunny * vec3(2.5, 2.2, 1.85) * direct * phase + day * vec3(0.36, 0.45, 0.60) * (0.55 + 0.45 * (p.y - 900.0) / 1300.0);
         sum += light * (1.0 - take) * lit; light *= take; if (light < 0.02) break;
       }
       gl_FragColor = clamp(vec4(sum, 1.0 - light) * smoothstep(0.03, 0.10, y), 0.0, 20.0);
     }`);
-  const u = sky.material.uniforms; Object.assign(u, look, { cloudA: { value: targets[0].texture }, cloudB: { value: targets[0].texture }, cloudMix: { value: 0 } });
+  const u = sky.material.uniforms; Object.assign(u, look, { cloudA: { value: targets[0].texture }, cloudB: { value: targets[0].texture }, cloudMix: { value: 0 }, moon: { value: sunDir } });
   u.cloudCoverage.value = 0; // these replace the sky's own flat clouds
-  sky.material.fragmentShader = sky.material.fragmentShader.replace('varying vec3 vWorldPosition;', 'varying vec3 vWorldPosition; uniform sampler2D cloudA, cloudB; uniform float cloudMix, veil; uniform vec3 haze;')
-    .replace('gl_FragColor = vec4( min(', `if (direction.y > 0.0) { vec2 at = vec2(atan(direction.z, direction.x) / 6.2831853 + 0.5, sqrt(direction.y)); vec4 c = vec4(0.0); // the average of a few points next to each other hides the grain
+  sky.material.fragmentShader = sky.material.fragmentShader.replace('varying vec3 vWorldPosition;', 'varying vec3 vWorldPosition; uniform sampler2D cloudA, cloudB; uniform float cloudMix, veil, night; uniform vec3 haze, day, moon;')
+    .replace('gl_FragColor = vec4( min(', `if (night > 0.0) { // a dark blue sky with stars and the moon
+        vec3 cell = floor(direction * 190.0), at = fract(direction * 190.0) - 0.5; float pick = fract(sin(dot(cell, vec3(12.9898, 78.233, 37.719))) * 43758.5453), m = dot(direction, moon);
+        float star = step(0.9965, pick) * smoothstep(0.42, 0.0, length(at)) * (0.4 + 3.0 * fract(pick * 7919.0)) * smoothstep(0.0, 0.25, direction.y);
+        texColor = texColor * (1.0 - night) + night * (day * mix(vec3(1.15), vec3(0.42, 0.45, 0.55), sqrt(max(direction.y, 0.0))) + showSunDisc * (vec3(0.8, 0.88, 1.0) * star * 0.5 + vec3(0.95, 0.97, 1.0) * (4.0 * smoothstep(0.99988, 0.99992, m) + 0.05 * pow(max(m, 0.0), 220.0)))); }
+      if (direction.y > 0.0) { vec2 at = vec2(atan(direction.z, direction.x) / 6.2831853 + 0.5, sqrt(direction.y)); vec4 c = vec4(0.0); // the average of a few points next to each other hides the grain
         for (int i = 0; i < 5; i++) { vec2 o = at + (i == 0 ? vec2(0.0) : i == 1 ? vec2(1.5, 0.5) : i == 2 ? vec2(-0.5, 1.5) : i == 3 ? vec2(-1.5, -0.5) : vec2(0.5, -1.5)) / vec2(${W}.0, ${H}.0); c += 0.2 * mix(texture2D(cloudA, o), texture2D(cloudB, o), cloudMix); }
         texColor = texColor * (1.0 - c.a) + c.rgb; }
       texColor = mix(texColor, haze * (1.0 + 0.35 * max(direction.y, 0.0)), veil); // a grey sky, the same grey as the distance
       gl_FragColor = vec4( min(`);
   let back = 1, shown = 0, before = 0, piece = 0, wait = 0, first = true;
   return {
+    renew(renderer) { first = true; piece = wait = 0; do this.step(renderer); while (first); u.cloudA.value = u.cloudB.value; }, // at once, for a new light
     step(renderer) {
       if (!first && wait++ % 4) return;
       const t = targets[back]; if (!piece) pass.uniforms.time.value = clock.value;

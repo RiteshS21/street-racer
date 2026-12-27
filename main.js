@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
-import { loadArt, sea, buildWorld, buildSection, dropSection } from './world.js';
+import { loadArt, sea, setLamps, buildWorld, buildSection, dropSection } from './world.js';
 import { loadVehicles, makeView, makeFleet, makePolice } from './models.js';
 import { makeAudio } from './audio.js';
 import { makeEffects } from './effects.js';
@@ -11,7 +11,7 @@ import { busyness, createTraffic, drivesLeft, fetchFlow } from './traffic.js';
 import { createStream, split, REGION, RIM, SECTION } from './stream.js';
 import { fetchTown } from './overture.js';
 import { createLand, REACH, slopeOf } from './land.js';
-import { look as air, makeFall, STYLES, TRAFFIC, tuned, WEATHER } from './conditions.js';
+import { daylight, HOURS, look as air, makeFall, STYLES, sunAt, TRAFFIC, tuned, WEATHER } from './conditions.js';
 import { createPolice, limitOf, LOST } from './police.js';
 import { createLoose, makeLooseView } from './knock.js';
 import * as S from './sim.js';
@@ -45,6 +45,19 @@ sun.castShadow = true;
 sun.shadow.mapSize.setScalar(2048);
 Object.assign(sun.shadow.camera, { left: -95, right: 95, top: 95, bottom: -95, near: 1, far: 500 });
 sun.shadow.normalBias = 0.08;
+// Soft shadows: sharp near what casts them, wider further away. Samples a little and much nearer to the sun tell how far that is.
+const chunk = THREE.ShaderChunk.shadowmap_pars_fragment, soft = 'vec2 radius = shadowRadius * texelSize;';
+if (!chunk.includes(soft)) console.warn('three.js changed its shadows: they stay equally sharp everywhere.');
+THREE.ShaderChunk.shadowmap_pars_fragment = chunk.replace(soft, `${soft}
+  if ( shadowRadius > 1.5 ) {
+    float turn = interleavedGradientNoise( gl_FragCoord.xy ) * PI2, wide = 0.9;
+    for ( int i = 0; i < 3; i ++ ) { float far = i == 0 ? 0.008 : i == 1 ? 0.03 : 0.09; wide += ( i == 0 ? 1.3 : i == 1 ? 2.2 : 3.0 ) * ( 1.0 - 0.5 * ( texture( shadowMap, vec3( shadowCoord.xy + vogelDiskSample( i, 6, turn ) * 6.0 * texelSize, shadowCoord.z - far ) ) + texture( shadowMap, vec3( shadowCoord.xy + vogelDiskSample( i + 3, 6, turn ) * 6.0 * texelSize, shadowCoord.z - far ) ) ) ); }
+    shadow = 0.0; for ( int i = 0; i < 9; i ++ ) shadow += texture( shadowMap, vec3( shadowCoord.xy + vogelDiskSample( i, 9, turn ) * wide * texelSize, shadowCoord.z ) );
+    return mix( 1.0, shadow / 9.0, shadowIntensity );
+  }`);
+// The player's headlights: one lamp for both. It is always there, so that switching it on needs no new shaders.
+const sunRight = new THREE.Vector3(), sunUp = new THREE.Vector3(), lamps = { auto: false, beam: 0 }; // set by setWeather: headlights on at the start, how much the air shows them
+const beam = new THREE.SpotLight(0xfff0d6, 0, 110, 0.56, 0.75, 1.25); scene.add(beam, beam.target);
 scene.add(sun, sun.target);
 const sky = new Sky();
 // Rounding can push these out of range on some graphics cards, and one bad pixel here would turn all lighting black.
@@ -72,32 +85,41 @@ addEventListener('resize', resize);
 
 /* ---------- weather ---------- */
 const fall = makeFall(PHONE ? 1100 : 2800); scene.add(fall.mesh);
-let sky0 = null; // the weather the light was last measured for
+let sky0 = '', hour = HOURS.now, fill = null; // what the light was last measured for, the time of day, the lamp of the plain picture
+const realSun = new THREE.Vector3(), towards = (to, up, from) => to.set(cos(up * PI / 180) * sin(from * PI / 180), sin(up * PI / 180), -cos(up * PI / 180) * cos(from * PI / 180));
 const picked = (id, from) => from[$(id).value];
-function setWeather(w) {
-  air.wet.value = w.wet; air.snow.value = w.snow; air.veil.value = w.veil; air.haze.value.set(w.haze);
-  scene.fog.color.copy(air.haze.value); [scene.fog.near, scene.fog.far] = w.fog; sun.intensity = w.sun; scene.environmentIntensity = w.light;
-  if (cinema) cinema.sunshine = 1 - w.veil; fall.set(w.fall); if (town) { town.effects.lamps.front = w.lamps; town.traffic.pace = w.pace; }
-  if (scene.background) scene.background.copy(air.haze.value); // the simple picture has no sky
-  else if (sky0 !== w) { sky0 = w; lightFromSky(); }
+function setWeather(w, time = hour) {
+  hour = time; const { up, from } = time.up === undefined ? sunAt(town.here.latitude, town.here.longitude) : time, light = daylight(up);
+  air.day.value.setRGB(...light.day); air.sunny.value.setRGB(...light.sunny); air.night.value = light.night; air.dark.value = light.dark;
+  towards(realSun, up, from); if (up > -2) towards(sunDir, S.clamp(up, 4, 80), from); else towards(sunDir, 38, from + 150); // by night the moon lights the scene
+  sky.material.uniforms.sunPosition.value.copy(realSun); sun.color.set(0xffdcb0).multiply(air.sunny.value); sunRight.set(0, 1, 0).cross(sunDir).normalize(); sunUp.copy(sunDir).cross(sunRight);
+  air.wet.value = w.wet; air.snow.value = w.snow; air.veil.value = w.veil; air.haze.value.set(w.haze).multiply(air.day.value); if (town) setLamps();
+  scene.fog.color.copy(air.haze.value); [scene.fog.near, scene.fog.far] = w.fog; sun.intensity = w.sun; scene.environmentIntensity = w.light * (1 + 2.5 * (1 - light.day[1])); renderer.toneMappingExposure = 0.6 * (1 + 0.9 * light.dark + 0.9 * max(0, 1 - abs(up - 3) / 14)); // eyes get used to the dark
+  const front = max(w.lamps, light.dark * 1.4); lamps.auto = light.dark > 0.15 || w.lamps >= 0.9; lamps.beam = max(w.beam, 0.3 * light.dark);
+  if (cinema) cinema.sunshine = 1 - w.veil; fall.set(w.fall); if (town) { town.effects.lamps.front = front; town.traffic.pace = w.pace; }
+  if (scene.background) { scene.background.copy(air.haze.value); fill.color.set(0xcfe0f5).multiply(air.day.value); fill.groundColor.set(0x6b6458).multiply(air.day.value); } // the simple picture has no sky
+  else { const key = [w.name, up.toFixed(1), from.toFixed(0)].join(); if (sky0 !== key) { sky0 = key; if (level < LEVELS.length - 1) clouds.renew(renderer); lightFromSky(); } }
 }
 
 /* ---------- picture quality ---------- */
 // Chosen before the race, because changing it while driving makes the scene visibly rebuild itself.
-const LEVELS = [{ ratio: 2, film: true }, { ratio: 1.5, film: true }, { ratio: 1, film: true }, { ratio: 1 }, { ratio: 0.75, flat: true }], PLAIN = 3; // film: with everything in cinema.js
-const cinema = makeCinema(renderer, sunDir, sea.texture);
-let softened = 0, level = 0, best = !cinema ? PLAIN : PHONE ? 1 : 0; // the best level this device may use
+const LEVELS = [{ ratio: 2, film: true, rich: true }, { ratio: 1.5, film: true, rich: true }, { ratio: 1.5, film: true }, { ratio: 1, film: true }, { ratio: 1 }, { ratio: 0.75, flat: true }], PLAIN = 4; // film: with the effects in cinema.js, rich: with the costly ones too
+const cinema = makeCinema(renderer, sunDir, sea.texture); // `blur` is set from the menu
+let softened = 0, level = 0, best = !cinema ? PLAIN : PHONE ? 2 : 0; // the best level this device may use
 function setQuality(n) {
   level = min(n, LEVELS.length - 1);
-  const { ratio, flat } = LEVELS[level];
-  sun.castShadow = !flat;
+  const { ratio, flat, rich } = LEVELS[level];
+  sun.castShadow = !flat; sun.shadow.radius = rich ? 2 : 1; if (cinema) cinema.rich = !!rich;
   renderer.setPixelRatio(min(devicePixelRatio, ratio));
   resize();
 }
 setQuality(best);
 const film = () => cinema && LEVELS[level].film;
 function draw() {
-  renderer.info.reset(); sea.step(renderer); if (level < LEVELS.length - 1) clouds.step(renderer);
+  renderer.info.reset(); sea.step(renderer);
+  // What mirrors: a lake or the sea nearby, else wet or icy streets around the car.
+  if (cinema && race) { cinema.water = sea.away < 150 && !air.wet.value ? sea.level : air.wet.value || air.snow.value ? town.height(race.me.x, race.me.z) : null; cinema.hidden = [fall.mesh, town.grass.mesh]; } sea.away = Infinity;
+  if (level < LEVELS.length - 1) clouds.step(renderer);
   if (film()) cinema.draw(scene, camera); else renderer.render(scene, camera);
 }
 function chooseQuality() {
@@ -171,7 +193,7 @@ function plainPicture() { // no sky shader, reflections or shadows
   problem = `The picture went black, so the game switched to simpler graphics. Please report: level ${level}, ${card ? renderer.getContext().getParameter(card.UNMASKED_RENDERER_WEBGL) : 'unknown card'}`;
   console.warn(problem); setTimeout(() => { problem = ''; }, 30000);
   scene.remove(sky); scene.environment = null; scene.background = new THREE.Color(0x9fc0e0);
-  scene.add(new THREE.HemisphereLight(0xcfe0f5, 0x6b6458, 2.5));
+  fill = new THREE.HemisphereLight(0xcfe0f5, 0x6b6458, 2.5); scene.add(fill); setWeather(picked('weather', WEATHER));
   setQuality(LEVELS.length - 1); best = level;
 }
 // First without the camera effects, then without the sky, reflections and shadows too.
@@ -213,19 +235,21 @@ function drivetrain(v, { gears, top, rpm: [idle, most] }) {
 function sound(dt, c, gas) {
   const { traffic } = town, hoots = traffic.hoots.splice(0);
   if (!audio) return;
+  audio.honk(held.horn && race.time > -3 ? c.spec : null);
   audio.update(dt, c, gas, drivetrain(abs(c.vx), c.spec), !!race.street, [...traffic.all, ...race.rivals], camYaw);
   if (hoots.length) audio.horn(hoots[0], c, camYaw);
   const tick = race.time < 0 ? ceil(-race.time) : 0; // 3, 2, 1, go
   if (tick !== race.beeped) { if (race.beeped !== undefined && tick < 4) audio.count(!tick); race.beeped = tick; }
 }
 // Marks, smoke and dust of one vehicle. wheels: the ones that can slide, `slide` and `loose` how much (0 to 1).
-function leave(view, c, slide, loose, v) {
-  const soaked = air.wet.value === 1;
-  const { spec } = c, half = spec.lean ? 0 : spec.wide * 0.4; view.tracks ??= [{}, {}, {}, {}];
+function leave(c, slide, loose, v) {
+  const soaked = air.wet.value === 1, snowy = air.snow.value > 0;
+  const { spec } = c, half = spec.lean ? 0 : spec.wide * 0.4; c.tracks ??= [{}, {}, {}, {}];
   const spots = spec.lean ? [[0, -spec.b], [0, spec.a]] : [[half, -spec.b], [-half, -spec.b], [half, spec.a], [-half, spec.a]];
   spots.forEach(([side, on], i) => {
     const x = c.x + sin(c.yaw) * on + cos(c.yaw) * side, z = c.z + cos(c.yaw) * on - sin(c.yaw) * side, much = slide * (i < spots.length / 2 ? 1 : 0.6);
-    town.effects.mark(view.tracks[i], x, z, c.yaw, spec.lean ? 0.1 : 0.2, loose ? 0 : much, ground);
+    if (snowy) { town.effects.press(c.tracks[i], x, z, c.yaw, spec.lean ? 0.12 : 0.24, i < spots.length / 2 ? 1 : 0, ground); if (abs(v) > 4 && Math.random() < abs(v) / 40 + much * 0.5) town.effects.spray(x, town.height(x, z), z, sin(c.yaw) * v, cos(c.yaw) * v, side || (i ? 0.1 : -0.1), c.yaw, true); return; } // the front wheels run in the same track
+    town.effects.mark(c.tracks[i], x, z, c.yaw, spec.lean ? 0.1 : 0.2, loose ? 0 : much, ground);
     if (i < spots.length / 2 && Math.random() < (loose ? loose * 0.35 : (much - 0.35) * 0.8)) town.effects.puff(x, town.height(x, z), z, sin(c.yaw) * v, cos(c.yaw) * v, !!loose, loose || much);
     if (!loose && abs(v) > 3 && (inPuddle(x, z) || soaked && Math.random() < 0.3)) town.effects.spray(x, town.height(x, z), z, sin(c.yaw) * v, cos(c.yaw) * v, side || (i ? 0.1 : -0.1), c.yaw);
   });
@@ -233,13 +257,14 @@ function leave(view, c, slide, loose, v) {
 }
 
 /* ---------- input ---------- */
-const KEYS = { ArrowUp: 'gas', KeyW: 'gas', ArrowDown: 'brake', KeyS: 'brake', ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right', Space: 'hand' };
+const KEYS = { ArrowUp: 'gas', KeyW: 'gas', ArrowDown: 'brake', KeyS: 'brake', ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right', Space: 'hand', KeyH: 'horn' };
 const held = {};
 addEventListener('keydown', e => {
   if (!race) return;
   if (KEYS[e.code] && !(e.target instanceof HTMLButtonElement)) { held[KEYS[e.code]] = true; e.preventDefault(); }
   if (e.repeat) return;
   if (e.code === 'KeyR') putBack();
+  if (e.code === 'KeyL') switchLights();
   if (e.code === 'KeyM' && audio) audio.master.gain.value = audio.master.gain.value ? 0 : 0.7;
 });
 addEventListener('keyup', e => { held[KEYS[e.code]] = false; });
@@ -250,6 +275,8 @@ document.querySelectorAll('[data-hold]').forEach(b => {
   b.addEventListener('contextmenu', e => e.preventDefault());
 });
 $('reset').addEventListener('click', () => { putBack(); $('reset').blur(); });
+function switchLights() { race.lights = !race.lights; }
+$('lights').addEventListener('click', () => { switchLights(); $('lights').blur(); });
 document.addEventListener('visibilitychange', () => { if (audio) document.hidden ? audio.ctx.suspend() : audio.ctx.resume(); });
 
 /* ---------- race ---------- */
@@ -264,12 +291,13 @@ function startRace() {
   const freely = town.mode === 'free';
   const weather = picked('weather', WEATHER), crowd = picked('crowd', TRAFFIC), style = picked('style', STYLES), { route, traffic, police } = town;
   if (traffic.chosen !== crowd) { traffic.chosen = crowd; traffic.share = crowd.share ?? null; traffic.busy = crowd.busy ?? busyness(town.here.longitude); traffic.all.length = 0; }
-  setWeather(weather); police.clear(); held.gas = false;
+  if (cinema) cinema.blur = $('blur').checked; save('blur', $('blur').checked ? 'on' : 'off');
+  setWeather(weather, picked('hour', HOURS)); police.clear(); held.gas = false;
   const side = traffic.left ? 1.7 : -1.7, spec = tuned(cars.spec, style, weather), theirs = tuned(cars.spec, STYLES.normal, weather), p = S.routeAt(route, 2, side); // starts on the side people drive on
   race = {
     me: S.newCar(p.x, p.z, p.yaw, spec), s: 2, off: false, time: freely ? 0 : -3.5, finish: null,
     free: freely, rivals: freely ? [] : [0.8, 0.85, 0.9].map((skill, i) => S.newRival(9 + spec.long / 2 + (2 - i) * (spec.long / 2 + 4.7), i % 2 ? side : -side, skill, theirs)),
-    limiter: freely && style.limiter, caught: false, bump: 0,
+    limiter: freely && style.limiter, caught: false, bump: 0, lights: lamps.auto,
   };
   race.street = S.roadAt(town.roadGrid, p.x, p.z);
   for (const a of race.rivals) Object.assign(a, S.routeAt(route, a.s, a.lat));
@@ -281,7 +309,7 @@ function startRace() {
 }
 // The player as the traffic sees them: speed over the ground, as one number.
 const racer = c => c.v === undefined ? { x: c.x, z: c.z, yaw: c.yaw, v: c.vx, spec: c.spec } : c;
-function renew(p) { race.me = S.newCar(p.x, p.z, p.yaw, race.me.spec); cars[0].tracks = null; town.traffic.clear(p.x, p.z, 12); }
+function renew(p) { race.me = S.newCar(p.x, p.z, p.yaw, race.me.spec); town.traffic.clear(p.x, p.z, 12); }
 function putBack() {
   if (!race || race.time < 0 || race.finish || race.caught) return;
   const p = race.free ? nearestStreet() : S.routeAt(town.route, race.s);
@@ -356,7 +384,6 @@ function showResult() {
 }
 
 /* ---------- camera and HUD ---------- */
-const sunRight = new THREE.Vector3(0, 1, 0).cross(sunDir).normalize(), sunUp = sunDir.clone().cross(sunRight);
 const camPos = new THREE.Vector3(), look = new THREE.Vector3(); let camYaw = 0, camBack = 6, camRise = 1.95, aim = 0;
 function moveCamera(dt) {
   const { me } = race, v = hypot(me.vx, me.vy);
@@ -434,7 +461,8 @@ function keepSmooth(dt) {
   }
   slow = S.lerp(slow, dt, 0.01);
   if (race.time < 1 || slow < 1 / 35 || softened === 2) return;
-  slow = 0; softened++;
+  slow = 0; if (cinema?.rich) { cinema.rich = false; sun.shadow.radius = 1; return; } // the costly effects go first, and nobody waits for that
+  softened++;
   renderer.setPixelRatio(renderer.getPixelRatio() * 0.8); resize();
 }
 
@@ -488,6 +516,13 @@ function followFlow(now) {
 const ground = (x, z) => [town.height(x, z), ...slopeOf(town.height, x, z)];
 
 let last = 0;
+// The player's headlights, and the vehicles that cinema.js has to know about.
+function shine(me, close) {
+  const [, y, z] = me.spec.lamps[0], h = town.height(me.x, me.z) + y, fx = sin(me.yaw), fz = cos(me.yaw);
+  beam.intensity = race.lights ? 240 * (0.15 + 0.85 * air.dark.value) : 0; beam.position.set(me.x + fx * z, h + 0.35, me.z + fz * z); beam.target.position.set(me.x + fx * (z + 14), h - 0.9 + race.slope * 14, me.z + fz * (z + 14));
+  if ($('lights').ariaPressed !== String(race.lights)) $('lights').ariaPressed = race.lights;
+  cinema?.near([me, ...close].slice(0, 4).map(c => ({ x: c.x, y: town.height(c.x, c.z), z: c.z, yaw: c.yaw, spec: c.spec, light: lamps.beam * (c === me ? me.light : town.effects.lamps.front > 0.5 ? 1 : 0) })));
+}
 function frame(now) {
   const dt = S.clamp((now - last) / 1000, 0, 0.1); last = now; // the first frame can carry a time from before the start
   race.me.hit = 0;
@@ -517,12 +552,16 @@ function frame(now) {
   town.fleet.draw(town.traffic.all, ground, camPos); followFlow(now); clock.value += dt;
   town.grass.mesh.material.visible = !air.snow.value; town.grass.update(me.x + sin(camYaw) * 12, me.z + cos(camYaw) * 12, town.grows);
   const v = abs(me.vx), launch = race.gas && v > 0.5 && v < 7 && me.spec.power / me.spec.mass > 200 ? 0.8 : 0, loose = race.street ? 0 : min(1, v / 14);
-  leave(cars[0], me, max(launch, S.clamp((me.slip - 0.1) * 5, 0, 1)), loose > 0.15 ? loose : 0, me.vx);
+  leave(me, max(launch, S.clamp((me.slip - 0.1) * 5, 0, 1)), loose > 0.15 ? loose : 0, me.vx);
+  const others = [...town.police.cars, ...race.rivals, ...town.traffic.all], close = others.map(c => [hypot(c.x - me.x, c.z - me.z), c]).filter(([d]) => d < 70).sort((a, b) => a[0] - b[0]).map(([, c]) => c);
+  if (air.wet.value || air.snow.value) for (const c of close.slice(0, 12)) leave(c, 0, 0, c.v ?? c.vx);
+  me.light = race.lights ? max(1, town.effects.lamps.front) : 0; shine(me, close);
   me.tip = cars[0].tilt.rotation.z; me.braking = !!race.braking;
   town.effects.draw(dt, [me, ...town.police.cars, ...race.rivals, ...town.traffic.all], camera, ground);
   streamMap(race.time < 0 ? 12 : 4);
   moveCamera(dt); fall.update(camera, dt); drawHud(); sound(dt, me, race.gas ?? 0);
   audio?.rain(air.wet.value === 1 ? 1 : 0); audio?.siren(min(Infinity, ...town.police.cars.map(c => hypot(c.x - me.x, c.z - me.z))));
+  if (cinema) cinema.dt = dt;
   draw(); checkPicture(now); globalThis.game?.record(now);
 }
 
@@ -572,9 +611,10 @@ $('garage').append(...VEHICLES.map(v => {
   const name = document.createElement('b'), about = document.createElement('span'); name.textContent = v.name; about.textContent = `${v.about}. ${Math.round(v.top * 3.6)} km/h`;
   label.append(input, pic, name, about); return label;
 }));
-for (const [id, from] of [['weather', WEATHER], ['crowd', TRAFFIC], ['style', STYLES]]) {
-  $(id).append(...Object.entries(from).map(([value, { name }]) => new Option(name, value))); $(id).value = saved(id) in from ? saved(id) : { weather: 'sunny', crowd: 'auto', style: 'normal' }[id]; $(id).addEventListener('change', () => save(id, $(id).value));
+for (const [id, from] of [['weather', WEATHER], ['hour', HOURS], ['crowd', TRAFFIC], ['style', STYLES]]) {
+  $(id).append(...Object.entries(from).map(([value, { name }]) => new Option(name, value))); $(id).value = saved(id) in from ? saved(id) : { weather: 'sunny', hour: 'now', crowd: 'auto', style: 'normal' }[id]; $(id).addEventListener('change', () => save(id, $(id).value));
 }
+$('blur').checked = saved('blur') ? saved('blur') === 'on' : !matchMedia('(prefers-reduced-motion: reduce)').matches;
 for (const m of $('modes').querySelectorAll('input')) { m.checked = m.value === (saved('mode') || 'race'); m.addEventListener('change', () => save('mode', m.value)); }
 $('garage').addEventListener('change', () => save('vehicle', chosen()));
 $('key').value = saved('tomtom'); $('key').addEventListener('change', () => save('tomtom', key()));
@@ -669,7 +709,7 @@ async function play(getPlace) {
     startRace(); $('hud').hidden = true;
     streamMap(Infinity);
     town.traffic.fill(racer(race.me), 60); town.fleet.draw(town.traffic.all, ground); // the streets exist only now
-    race.rivals.forEach((a, i) => placeCar(cars[i + 1], a, 0, 0, 0)); placeCar(cars[0], race.me, 0, 0, 0); moveCamera(0);
+    race.rivals.forEach((a, i) => placeCar(cars[i + 1], a, 0, 0, 0)); placeCar(cars[0], race.me, 0, 0, 0); moveCamera(0); race.slope = 0; race.me.light = 0; shine(race.me, []);
     chooseQuality();
     for (let i = 0; i < 2 && isBlack(); i++) { saferPicture(); draw(); }
     renderer.setRenderTarget(film() ? cinema.target : null); town.warmUp(renderer, camera, scene); renderer.setRenderTarget(null);
@@ -685,7 +725,7 @@ async function play(getPlace) {
 }
 // For finding faults on someone else's computer: add ?debug to the address, then read `game` in the browser console.
 if (flags.has('debug')) {
-  globalThis.game = { draw, clouds, renderer, scene, camera, sky, sun, isBlack, setQuality, setWeather, WEATHER, plainPicture, lost: 0, log: [], record, view: dt => { placeCar(cars[0], race.me, 0, 0, dt); moveCamera(dt); }, get race() { return race; }, get town() { return town; }, get cars() { return cars; }, startRace, get level() { return level; } };
+  globalThis.game = { draw, frame, clouds, cinema, HOURS, renderer, scene, camera, sky, sun, isBlack, setQuality, setWeather, WEATHER, plainPicture, lost: 0, log: [], record, view: dt => { placeCar(cars[0], race.me, 0, 0, dt); moveCamera(dt); }, get race() { return race; }, get town() { return town; }, get cars() { return cars; }, startRace, get level() { return level; } };
   $('view').addEventListener('webglcontextlost', () => { game.lost++; });
 }
 function record(now) { // average brightness of the drawn picture (0-255) every 5 seconds, for the last ten minutes. Each reading costs a slow frame.

@@ -26,6 +26,7 @@ h1{margin:0 0 10px;font-size:clamp(40px,10vw,60px);line-height:1;letter-spacing:
 #modes legend{grid-column:1/-1}
 #garage{margin:0 0 20px;padding:0;border:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:8px}
 #conditions{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:0 0 20px;font-weight:700}#conditions select{display:block;width:100%;min-height:44px;margin-top:4px;padding:8px 10px;border:0;border-radius:8px;font:inherit;font-weight:500;color:#14171a;background:#fff}#conditions select:focus-visible{outline:3px solid var(--line);outline-offset:2px}
+#smear{display:flex;align-items:center;gap:10px;min-height:44px;margin:-8px 0 14px}#smear input{width:22px;height:22px;flex:none;accent-color:var(--line)}#smear input:focus-visible{outline:3px solid var(--line);outline-offset:2px}
 legend{padding:0;margin-bottom:8px;font-weight:700}
 :is(#garage,#modes) label{position:relative;padding:6px 8px 10px;border-radius:10px;background:#ffffff1a;cursor:pointer;line-height:1.25;font-size:13px}
 :is(#garage,#modes) label:hover{background:#ffffff2e}
@@ -52,18 +53,18 @@ a{color:inherit}
 #count{inset:26% 0 auto;text-align:center;font-size:140px;font-weight:800;line-height:1}
 #warn{inset:auto 0 32%;text-align:center;font-weight:700;color:#ffe250;font-size:20px}
 #credit{left:16px;right:310px;bottom:12px;width:fit-content;max-width:620px;font-size:12px;line-height:1.35;pointer-events:auto}#credit details{display:inline;margin:0;font-size:inherit}#credit summary{display:inline;padding:0;font-weight:inherit;text-decoration:underline}
-#reset{right:16px}#menu{right:112px}#reset,#menu{top:204px;pointer-events:auto;min-height:44px;padding:6px 16px;background:#15181cb0;color:#fff}
+#tools{right:16px;top:204px;display:grid;grid-template-columns:1fr 1fr;gap:8px}#tools button{pointer-events:auto;touch-action:manipulation;user-select:none;-webkit-user-select:none;min-height:44px;padding:6px 14px;background:#15181cb0;color:#fff}#tools button[aria-pressed=true]{background:var(--line);color:#14171a;text-shadow:none}
 #pads{display:none;inset:auto 14px calc(38px + var(--safe));justify-content:space-between}
 #pads div{display:flex;gap:10px}
-#pads button{pointer-events:auto;touch-action:none;user-select:none;-webkit-user-select:none;width:76px;height:76px;padding:0;border-radius:50%;background:#15181c99;color:#fff;box-shadow:inset 0 0 0 2px #fff9}
+#pads button{pointer-events:auto;touch-action:none;user-select:none;-webkit-user-select:none;width:min(76px,20vw);height:min(76px,20vw);padding:0;border-radius:50%;background:#15181c99;color:#fff;box-shadow:inset 0 0 0 2px #fff9}
 @media(pointer:coarse){#pads{display:flex}#dial{bottom:calc(130px + var(--safe))}#speed{font-size:60px}#credit{right:14px;bottom:8px;font-size:11px}}
-@media(max-height:450px){#reset,#menu{top:72px;right:196px}#menu{right:292px}}
+@media(max-height:450px){#tools{top:72px;right:196px}#chase{left:14px;transform:none;max-width:calc(100vw - 400px)}}
 @media(max-height:450px) and (pointer:coarse){#dial{right:196px}}
-@media(max-width:600px){#map{width:118px;height:118px}#reset,#menu{top:150px}#rank{left:14px;top:8px}#pos{font-size:40px}#chase{top:204px}#limit{width:54px;height:54px;border-width:6px;font-size:20px}#name{top:112px;max-width:56vw;left:14px;transform:none;font-size:15px;padding:4px 12px}#pads{bottom:calc(76px + var(--safe))}#dial{bottom:calc(168px + var(--safe))}#count{font-size:100px}#credit{left:14px;bottom:8px;right:14px;font-size:11px;line-height:1.35}}
+@media(max-width:600px){#map{width:118px;height:118px}#tools{top:142px;right:14px}#rank{left:14px;top:8px}#pos{font-size:40px}#chase{top:246px}#limit{width:54px;height:54px;border-width:6px;font-size:20px}#name{top:112px;max-width:56vw;left:14px;transform:none;font-size:15px;padding:4px 12px}#pads{bottom:calc(76px + var(--safe))}#dial{bottom:calc(168px + var(--safe))}#count{font-size:100px}#credit{left:14px;bottom:8px;right:14px;font-size:11px;line-height:1.35}}
 #pick{position:fixed;inset:0;overflow:auto;padding:14px;display:flex;flex-direction:column;align-items:center;gap:12px;background:var(--sign);text-align:center}
 #pick h2{margin:0;font-size:clamp(24px,5vw,34px)}#pick p{margin:0;min-height:1.45em}#pick .row{justify-content:center}
 #plan{width:min(94vw,100vh - 210px);min-width:260px;aspect-ratio:1;border-radius:12px;background:#dfe5da;cursor:crosshair;touch-action:manipulation}
-#hud:has(~#result:not([hidden])) :is(#reset,#menu){display:none}
+#hud:has(~#result:not([hidden])) #tools{display:none}
 #result{position:fixed;inset:0;overflow:auto;display:grid;place-items:center;padding:16px;background:#0006}
 #result .sign{width:min(420px,100%)}#result button{margin-bottom:8px}h2{margin:0 0 12px;font-size:40px;line-height:1.05}
 #table{margin:0 0 22px;padding-left:1.4em;white-space:pre-wrap;font-variant-numeric:tabular-nums}.you{color:var(--line);font-weight:700}
@@ -78,14 +79,15 @@ a{color:inherit}
     <label><input type="radio" name="mode" value="race" checked><b>Race</b><span>Pick the start and the finish on a map, then beat three rivals. The course is closed off.</span></label>
     <label><input type="radio" name="mode" value="free"><b>Free ride</b><span>No rivals and no finish. Go wherever you like, but break a traffic law and the police come after you.</span></label></fieldset>
   <div id="choose"><div id="setup"><fieldset id="garage"><legend>Choose your vehicle</legend></fieldset>
-    <div id="conditions"><label>Weather<select id="weather"></select></label><label>Traffic<select id="crowd"></select></label><label>Driving style<select id="style"></select></label></div></div></div>
+    <div id="conditions"><label>Weather<select id="weather"></select></label><label>Time of day<select id="hour"></select></label><label>Traffic<select id="crowd"></select></label><label>Driving style<select id="style"></select></label></div>
+    <label id="smear"><input type="checkbox" id="blur"> Motion blur at speed (turn it off if it makes you feel sick)</label></div></div>
   <div class="row"><button id="go">Use my location</button><button id="demo" class="quiet">Drive in Monaco</button></div>
   <p id="status" role="status"></p>
   <details><summary>Live traffic speeds (optional)</summary>
     <p>Without a key, the traffic is simulated from the time of day. With your own free key from <a href="https://developer.tomtom.com/user/register" target="_blank" rel="noopener">TomTom</a>, it runs as fast or as slow as the real streets do right now. The vehicles themselves stay simulated: nobody publishes where each real car is.</p>
     <label for="key">TomTom key</label><input id="key" type="password" autocomplete="off" spellcheck="false">
     <p>The key stays in this browser and goes only to TomTom, which then also sees the 2 km map squares you drive in.</p></details>
-  <small>Arrow keys or WASD to drive, Space for the handbrake, R to get back on the street, M to mute. On a phone, use the buttons on screen.</small>
+  <small>Arrow keys or WASD to drive, Space for the handbrake, H for the horn, L for the headlights, R to get back on the street, M to mute. On a phone, use the buttons on screen.</small>
   <small>The map comes from Overture Maps, stored on Amazon, which sees only the 2 km map squares you load. Land heights by Mapzen, also stored on Amazon, come in 7 km squares. If that fails, your location, rounded to about 100 m, goes to a backup map server. Your choices stay in this browser. Where no buildings are mapped at all, the game invents some. This is a game: don't play it while driving.</small>
 </div></main>
 <div id="pick" hidden><h2 id="ask">Tap the start of your race</h2>
@@ -96,7 +98,7 @@ a{color:inherit}
   <div id="rank"><div id="pos"></div><div id="time"></div><div id="left"></div></div>
   <div id="name"><span id="street"></span></div>
   <canvas id="map" width="340" height="340" aria-hidden="true"></canvas>
-  <button id="reset">Reset</button><button id="menu">Menu</button>
+  <div id="tools"><button id="menu">Menu</button><button id="reset">Reset</button><button id="lights" aria-pressed="false">Lights</button><button data-hold="horn">Horn</button></div>
   <div id="count" aria-live="assertive"></div>
   <div id="warn" role="status"></div>
   <div id="chase" role="status" hidden></div>

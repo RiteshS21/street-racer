@@ -7,7 +7,7 @@ async function open(args, prepare, check) {
   const browser = await chromium.launch({ args });
   try {
     const page = await (await browser.newContext({ viewport: { width: 320, height: 180 } })).newPage();
-    await prepare?.(page); await page.goto(PAGE); await check(page);
+    await prepare?.(page); await page.goto(PAGE); if (await page.locator('#hour option').count()) await page.selectOption('#hour', 'day', { force: true }); await check(page);
   } finally { await browser.close(); }
 }
 const soft = ['--use-gl=swiftshader', '--enable-unsafe-swiftshader'];
@@ -42,11 +42,11 @@ await Promise.all([
     assert(await page.evaluate(() => { const { effects } = game.town, track = {}, flat = () => [0, 0, 0]; for (let z = 0; z < 5; z++) effects.mark(track, 0, z, 0, 0.2, 1, flat); return effects.group.children[1].geometry.attributes.color.array.some(v => v > 0.5); }), 'tyre marks');
     assert(await page.evaluate(() => { const glow = game.town.effects.group.children[3], pixel = document.querySelector('#revs').style.getPropertyValue('--revs'); return glow.count > 0 && glow.instanceMatrix.array.every(Number.isFinite) && parseInt(pixel) > 5; }), 'lamps and rev meter');
     // The full picture with every camera effect: not black, no complaint from the graphics card, grass on the ground.
-    const full = await page.evaluate(() => { const gl = game.renderer.getContext(); while (gl.getError()); game.setQuality(2); for (let i = 0; i < 3; i++) game.draw(); return { black: game.isBlack(), error: gl.getError(), programs: game.renderer.info.programs.filter(p => p.diagnostics).map(p => p.name), grass: game.town.grass.mesh.geometry.instanceCount }; });
+    const full = await page.evaluate(() => { const gl = game.renderer.getContext(); while (gl.getError()); game.setQuality(1); for (let i = 0; i < 3; i++) game.draw(); return { black: game.isBlack(), error: gl.getError(), programs: game.renderer.info.programs.filter(p => p.diagnostics).map(p => p.name), grass: game.town.grass.mesh.geometry.instanceCount }; });
     assert.deepEqual({ ...full, grass: full.grass > 50 }, { black: false, error: 0, programs: [], grass: true });
     // Nothing stands on the course. Over the line the result comes up, and the player stops.
     assert.equal(await page.evaluate(() => { const { route, walls } = game.town, bad = new Set(); for (const c of walls.cells.values()) for (const s of c) if (s.ax === s.bx && s.az === s.bz && route.pts.some((p, i) => Math.hypot(p[0] - s.ax, p[1] - s.az) < route.half[i])) bad.add(s); return bad.size; }), 0, 'posts on the course');
-    await page.evaluate(() => { game.setQuality(4); const { race, town: { route } } = game, i = Math.floor(route.line / 2) - 3; Object.assign(race.me, { x: route.pts[i][0], z: route.pts[i][1], yaw: route.yaw[i], vx: 15, vy: 0, r: 0 }); race.s = i * 2;
+    await page.evaluate(() => { game.setQuality(9); const { race, town: { route } } = game, i = Math.floor(route.line / 2) - 3; Object.assign(race.me, { x: route.pts[i][0], z: route.pts[i][1], yaw: route.yaw[i], vx: 15, vy: 0, r: 0 }); race.s = i * 2;
       race.rivals.forEach((a, k) => { a.s = route.line - 8 - k * 9; a.v = 14; }); game.town.traffic.clear(...route.pts[i], 150); });
     await page.waitForFunction(() => game.race.finish !== null && !document.querySelector('#result').hidden && Math.abs(game.race.me.vx) < 1, null, { timeout: 25000 });
     assert(await page.isHidden('#menu'));
@@ -56,7 +56,7 @@ await Promise.all([
     assert(await page.evaluate(() => game.level === 2 && !!game.scene.environment), 'a good picture is not taken for a black one');
     // The watch for black pictures: an even black one must switch to simpler graphics by itself.
     await page.evaluate(() => { const { renderer } = game, real = renderer.render; renderer.render = () => { renderer.setClearColor(0, 1); renderer.clear(); }; window.back = () => { renderer.render = real; }; });
-    await page.waitForFunction(() => game.level === 4 && !game.scene.environment, null, { timeout: 45000 }); await page.evaluate(() => window.back());
+    await page.waitForFunction(() => game.level === 5 && !game.scene.environment, null, { timeout: 45000 }); await page.evaluate(() => window.back());
     // Another vehicle for the next race.
     await page.evaluate(() => { document.querySelector('#result').hidden = false; document.querySelector('#change').click(); document.querySelector('#garage input[value=bus]').click(); document.querySelector('#again').click(); });
     await page.waitForFunction(() => game.race.me.spec.id === 'bus' && game.cars.spec.id === 'bus' && document.querySelector('#result').hidden, null, { timeout: 20000 });
@@ -72,11 +72,17 @@ await Promise.all([
     assert(await page.evaluate(() => { let boards = 0; for (const s of game.town.stream.built.values()) s.group.traverse(o => { boards += o.renderOrder === -5.2; }); return !boards && game.race.free && !game.race.rivals.length && !game.cars[1].root.visible && document.querySelector('#left').textContent === 'Free ride'; }));
     await page.evaluate(() => { Object.assign(game.race.me, game.town.route.pts[90] && { x: game.town.route.pts[90][0] + 60 }); }); await page.waitForTimeout(1500);
     assert(await page.evaluate(() => game.race.finish === null && document.querySelector('#result').hidden)); // The physics engine arrives by itself, and a car throws the cones it runs into.
-    await page.evaluate(() => { game.setQuality(4); document.querySelector('#crowd').value = 'none'; game.startRace(); }); await page.waitForFunction(() => [...game.town.loose.known.values()].some(e => e.fixed && e.items.some(o => o.kind === 'cone')), null, { timeout: 30000 });
+    await page.evaluate(() => { game.setQuality(9); document.querySelector('#crowd').value = 'none'; game.startRace(); }); await page.waitForFunction(() => [...game.town.loose.known.values()].some(e => e.fixed && e.items.some(o => o.kind === 'cone')), null, { timeout: 30000 });
     await page.evaluate(() => { const { me } = game.race, o = window.cone = [...game.town.loose.known.values()].filter(e => e.fixed).flatMap(e => e.items).find(o => o.kind === 'cone'); Object.assign(me, { x: o.p.x, z: o.p.z - 6, yaw: 0, vx: 15, vy: 0, r: 0 }); });
     await page.waitForFunction(() => window.cone.p.distanceTo(window.cone.home.p) > 1, null, { timeout: 20000 });
+    // Midnight in the rain: dark, but not taken for a black picture. The lamps come on by themselves, and the horn sounds only while it is pressed.
+    const dark = await page.evaluate(() => { document.querySelector('#hour').value = 'midnight'; document.querySelector('#weather').value = 'rain'; game.setQuality(1); game.startRace(); game.draw(); const gl = game.renderer.getContext(); const out = { black: game.isBlack(), error: gl.getError(), lights: game.race.lights, programs: game.renderer.info.programs.filter(p => p.diagnostics).map(p => p.name) }; game.setQuality(9); return out; });
+    assert.deepEqual(dark, { black: false, error: 0, lights: true, programs: [] });
+    await page.keyboard.press('l'); assert.equal(await page.evaluate(() => game.race.lights), false); await page.evaluate(() => document.querySelector('#lights').click()); assert.equal(await page.evaluate(() => game.race.lights), true);
+    await page.evaluate(() => { document.querySelector('#hour').value = 'day'; document.querySelector('#weather').value = 'frost'; game.startRace(); });
+    await page.evaluate(() => { const { effects } = game.town, t = {}, flat = () => [0, 0, 0]; for (let z = 0; z < 5; z++) effects.press(t, 0, z, 0, 0.2, 1, flat); });
     // Bad weather, an offence, police cars, caught, and driving on from the same place.
-    await page.evaluate(() => { document.querySelector('#weather').value = 'rain'; document.querySelector('#crowd').value = 'none'; game.setQuality(4); game.startRace(); game.race.time = 0; game.town.police.report('fast', 'Speeding'); });
+    await page.evaluate(() => { document.querySelector('#weather').value = 'rain'; document.querySelector('#crowd').value = 'none'; game.setQuality(9); game.startRace(); game.race.time = 0; game.town.police.report('fast', 'Speeding'); });
     assert(await page.evaluate(() => game.scene.fog.far === 430 && game.race.me.spec.grip < game.cars.spec.grip * 0.8 && !game.town.traffic.all.length));
     await page.keyboard.down('ArrowUp'); await page.waitForFunction(() => game.town.police.cars.length > 0, null, { timeout: 30000 }); await page.keyboard.up('ArrowUp');
     assert(await page.evaluate(() => /Police/.test(document.querySelector('#chase').textContent) && !document.querySelector('#chase').hidden));
@@ -84,7 +90,7 @@ await Promise.all([
     await page.waitForFunction(() => game.race.caught && /Caught/.test(document.querySelector('#place').textContent), null, { timeout: 40000 });
     const at = await page.evaluate(() => [game.race.me.x, game.race.me.z]); await page.click('#again'); await page.waitForFunction(() => !game.race.caught && !game.town.police.level, null, { timeout: 15000 });
     assert(await page.evaluate(([x, z]) => Math.hypot(game.race.me.x - x, game.race.me.z - z) < 25, at), 'drives on where it was caught');
-    console.log('ok  free ride, cones, rain and police');
+    console.log('ok  free ride, cones, night, lights, rain and police');
   }),
   (async () => {
     let asked = false;

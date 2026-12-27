@@ -46,7 +46,7 @@ export function makeAudio(ctx) {
   const ready = Promise.all([tape('car', car), tape('bike', bike), tape('tyres', tyres), decode(crash).then(b => { tapes.crash = b; })]).catch(e => console.warn('No recorded sounds:', e));
   const hitSound = (loud, rate) => { const s = ctx.createBufferSource(); s.buffer = tapes.crash; s.playbackRate.value = rate; s.connect(gain(out, loud)); s.start(); };
 
-  let hitAt = -1, kind = 0, pitch = 900, gear = 1, dip = 0, load = 0;
+  let honking = null, hitAt = -1, kind = 0, pitch = 900, gear = 1, dip = 0, load = 0;
   const beep = (f, secs, loud, at = 0, type = 'sine') => { const g = gain(out), o = ctx.createOscillator(), t = ctx.currentTime + at; o.type = type; o.frequency.value = f; o.connect(g); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(loud, t + 0.01); g.gain.setValueAtTime(loud, t + secs * 0.7); g.gain.exponentialRampToValueAtTime(0.0001, t + secs); o.start(t); o.stop(t + secs + 0.02); };
   return {
     ctx, master, ready,
@@ -61,6 +61,12 @@ export function makeAudio(ctx) {
       for (const f of notes) { last = ctx.createOscillator(); last.type = 'sawtooth'; last.frequency.value = f; last.connect(low); last.start(at); last.stop(at + 0.75); }
       for (const [a, b] of [[0, 0.16], [0.26, 0.6]]) { g.gain.setTargetAtTime(0.2 / notes.length / away, at + a, 0.01); g.gain.setTargetAtTime(0, at + b, 0.02); }
       last.onended = () => pan.disconnect();
+    },
+    honk(spec) { // the player's own horn, for as long as it is pressed; without a vehicle it stops
+      if (!!spec === !!honking) return;
+      if (!spec) { const { g, all } = honking; g.gain.setTargetAtTime(0, ctx.currentTime, 0.02); for (const o of all) o.stop(ctx.currentTime + 0.2); all[0].onended = () => g.disconnect(); honking = null; return; }
+      const g = gain(out), low = filter(g, 'lowpass', 2600), notes = HORNS[spec.id] ?? [415, 520]; g.gain.setTargetAtTime(0.26 / notes.length, ctx.currentTime, 0.01);
+      honking = { g, all: notes.map(f => { const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = f; o.connect(low); o.start(); return o; }) };
     },
     // drive: { gear, rpm } from drivetrain(); near: traffic and rivals as { x, z, yaw, v, spec }
     update(dt, c, gas, drive, onRoad, near, yaw) {
