@@ -234,8 +234,8 @@ export function widenRoute(route, roads, buildings = []) {
 // Is this point on the race course, give or take `margin`?
 export const onCourse = (route, x, z, margin = 0) => route.pts.some((p, i) => abs(p[0] - x) < 25 && hypot(p[0] - x, p[1] - z) < route.half[i] + margin);
 // A race stays on its course: the edges are as solid as walls.
-export function keepOnCourse(c, route, s, turn = 0) { // turn: how far (rad) the edge may turn the car back along the course
-  const { hull, r } = c.spec, i0 = s / STEP | 0; let touches = false;
+export function keepOnCourse(c, route, s, turn = 0, steer = 0) { // turn: how far (rad) the edge may turn the car, back along the course or the way the player steers
+  const { hull, r } = c.spec, i0 = s / STEP | 0, slow = hypot(c.vx, c.vy) < 3, along = wrap(routeAt(route, s + 4).yaw - c.yaw); let touches = false, nose = false;
   for (const o of hull) {
     const x = c.x + sin(c.yaw) * o, z = c.z + cos(c.yaw) * o; let over = Infinity, nx = 0, nz = 0;
     for (let i = max(1, i0 - 15); i <= min(route.pts.length - 1, i0 + 25); i++) {
@@ -244,9 +244,10 @@ export function keepOnCourse(c, route, s, turn = 0) { // turn: how far (rad) the
       if (out < over) { over = out; nx = dx / d; nz = dz / d; }
     }
     if (over > 0 && over < Infinity) { resolve(c, o, nx, nz, over); touches = true; }
+    if (slow && over > -0.1 && over < Infinity) { touches = true; if (o > 0 && nx * sin(c.yaw) + nz * cos(c.yaw) < -0.25) nose = true; } // it trembles against the edge: near counts as touching
   }
   // Without this a car that runs wide stands with its nose against the edge for ever.
-  if (touches) c.yaw += clamp(wrap(routeAt(route, s + 4).yaw - c.yaw), -turn, turn);
+  if (nose && steer) c.yaw += steer * turn; else if (touches && !(steer && abs(along) > PI / 2)) c.yaw += clamp(along, -turn, turn);
 }
 
 // Buildings mapped on top of the route (arches, passages) would block the race.

@@ -239,6 +239,14 @@ for (const r of map.roads) for (let i = 1; i < r.pts.length; i++) roads.add(r.pt
       assert(i - still < 6 / DT, `${car.id} is stuck at ${at} m`);
     }
   }
+  // With its nose square against the edge, gas and either steering key get a car moving again.
+  let slowest = 0, stuck = 0, tries = 0;
+  for (const car of VEHICLES) for (const at of [40, 150, 300]) for (const side of [-1, 1]) for (const steer of [-1, 0, 1]) {
+    const p = S.routeAt(chosen, at), c = S.newCar(p.x, p.z, p.yaw + side * Math.PI / 2, car), step = (steer, turn) => { S.stepCar(c, { gas: 1, brake: 0, steer, handbrake: false }, true, DT); S.keepOnCourse(c, chosen, S.advance(chosen, at, c.x, c.z).s, turn, steer); };
+    for (let i = 0; i < 360; i++) step(0, 0); let t = 0; while (Math.hypot(c.vx, c.vy) < 4 && t < 5) { step(steer, 1.5 * DT); t += DT; }
+    slowest = Math.max(slowest, t); stuck += t > 3.5; tries++;
+  }
+  assert(!stuck, `${stuck} of ${tries} cars do not get away from the edge of the course within 3.5 s, slowest ${slowest} s`);
   for (const car of VEHICLES) for (const turn of [-1, 1]) {
     const p = S.routeAt(chosen, 60), c = S.newCar(p.x, p.z, p.yaw + turn * 1.2, car); let at = 60; c.vx = 25;
     for (let i = 0; i < 900; i++) {
