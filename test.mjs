@@ -148,6 +148,12 @@ for (const car of VEHICLES) { // with its nose square against a wall, gas and a 
   assert(go(0.3, { gas: 1 }, 3) < go(0, { gas: 1 }, 3) - 5 && go(0.3, { gas: 1 }, 3) > 5, 'climbs, but slower'); assert(Math.abs(go(0.3, {}, 3)) < 0.1, 'stays parked on a hill'); assert(go(0.5, { gas: 1 }, 4) > 3, 'gets up the steepest street');
   const left = (side, road) => { const c = S.newCar(0, 0, 0, car); for (let i = 0; i < 240; i++) S.stepCar(c, idle, road, DT, 0, side); return c.x; }; assert(left(1.2, false) < -3 && Math.abs(left(0.3, false)) < 1e-9 && Math.abs(left(1.2, true)) < 1e-9, 'slides off a bank, but not off a street');
 }
+{ // The grid finds exactly what is near, on both sides of zero, and forgets what is removed. Heights run on smoothly from one downloaded tile to the next.
+  let n = 7; const rnd = () => (n = n * 16807 % 2147483647) / 2147483647, spot = () => [rnd() * 400 - 200, rnd() * 400 - 200], grid = new S.SegmentGrid(), all = Array.from({ length: 200 }, () => grid.add(spot(), spot())); for (const s of all.splice(0, 50)) grid.remove(s);
+  for (let k = 0; k < 200; k++) { const [x, z] = spot(), r = rnd() * 40; assert.deepEqual(new Set(grid.near(x, z, r)), new Set(all.filter(s => S.distToSegment(x, z, s) < r))); }
+  const land = createLand(45, 7, async (x, y) => Float32Array.from({ length: 65536 }, (_, i) => 100 + 80 * Math.sin((x * 256 + (i & 255)) / 5) * Math.cos((y * 256 + (i >> 8)) / 6))); await land.fetch(0, 0, 8000);
+  for (const [dx, dz] of [[1, 0], [0, 1]]) for (let d = -7000, before = land.raw(-7000 * dx, -7000 * dz); d < 7000; d++) { const h = land.raw(d * dx, d * dz); assert(Math.abs(h - before) < 1, `a step of ${h - before} m in the land at ${d}`); before = h; }
+}
 { // Driving 6 km in a straight line: there is always map under the car, old sections go, and a failed download is tried again.
   const empty = { roads: [], areas: [], trees: [], buildings: [] }, live = new Set(); let calls = 0, clock = 0;
   const real = performance.now; performance.now = () => clock;

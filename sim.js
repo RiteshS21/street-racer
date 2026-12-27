@@ -56,7 +56,7 @@ export function parseMap(osm, lat0, lon0) {
 export function distToSegment(x, z, s) {
   const dx = s.bx - s.ax, dz = s.bz - s.az;
   const t = clamp(((x - s.ax) * dx + (z - s.az) * dz) / (dx * dx + dz * dz || 1), 0, 1);
-  return hypot(x - s.ax - dx * t, z - s.az - dz * t);
+  const ox = x - s.ax - dx * t, oz = z - s.az - dz * t; return sqrt(ox * ox + oz * oz); // hypot is several times slower, and this runs millions of times
 }
 
 // Uniform grid of line segments, for "what is near this point" queries.
@@ -70,9 +70,10 @@ export class SegmentGrid {
     }
     return s;
   }
+  key(i, j) { return i << 16 ^ j & 0xffff; } // a number is found much faster than a text. It repeats after 1300 km, where near() sees the distance
   *keys({ ax, az, bx, bz }) {
     const c = v => Math.floor(v / 20);
-    for (let i = c(min(ax, bx)); i <= c(max(ax, bx)); i++) for (let j = c(min(az, bz)); j <= c(max(az, bz)); j++) yield i + ',' + j;
+    for (let i = c(min(ax, bx)); i <= c(max(ax, bx)); i++) for (let j = c(min(az, bz)); j <= c(max(az, bz)); j++) yield this.key(i, j);
   }
   remove(s) {
     for (const k of this.keys(s)) {
@@ -81,11 +82,13 @@ export class SegmentGrid {
     }
   }
   // Every segment within r of the point. May repeat a segment that spans cells.
-  *near(x, z, r) {
-    const c = v => Math.floor(v / 20);
-    for (let i = c(x - r); i <= c(x + r); i++)
-      for (let j = c(z - r); j <= c(z + r); j++)
-        for (const s of this.cells.get(i + ',' + j) ?? []) if (distToSegment(x, z, s) < r) yield s;
+  near(x, z, r) {
+    const found = [], i1 = Math.floor((x + r) / 20), j0 = Math.floor((z - r) / 20), j1 = Math.floor((z + r) / 20);
+    for (let i = Math.floor((x - r) / 20); i <= i1; i++) for (let j = j0; j <= j1; j++) {
+      const cell = this.cells.get(this.key(i, j));
+      if (cell) for (const s of cell) if (distToSegment(x, z, s) < r) found.push(s);
+    }
+    return found;
   }
 }
 

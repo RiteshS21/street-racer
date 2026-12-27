@@ -123,24 +123,30 @@ class Flat extends Soup {
     else for (const cell of cutToGround(shape, 2)) if (this.isFlat(cell)) this.lay(cell); else cutToGround(cell).forEach(p => this.lay(p));
   }
   lay(piece) {
-    const first = this.p.length / 3;
-    piece.forEach(([x, z, u, v, ...col], i) => {
-      this.p.push(x, this.height(x, z), z); this.uv.push(u, v); this.c.push(...col); this.n.push(...normalOf(this.height, x, z));
-      if (i > 1) this.idx.push(first, first + i - 1, first + i);
-    });
+    for (let i = 0, first, last; i < piece.length; i++) {
+      const at = piece[i].point ??= this.point(piece[i]); // neighbouring triangles share it
+      if (!i) first = at; else if (i > 1) this.idx.push(first, last, at);
+      last = at;
+    }
+  }
+  point([x, z, u, v, ...col]) {
+    this.p.push(x, this.height(x, z), z); this.uv.push(u, v); if (col.length) this.c.push(...col); this.n.push(...normalOf(this.height, x, z));
+    return this.p.length / 3 - 1;
   }
   // Is the ground under a shape close enough to a plane? The layers' depth offset hides 12 cm; this samples the sides and halfway in.
   isFlat(shape) {
-    const [a, b, c] = [0, 1, 2].map(k => shape[floor(k * shape.length / 3)]), ha = this.height(a[0], a[1]), hb = this.height(b[0], b[1]) - ha, hc = this.height(c[0], c[1]) - ha;
+    const n = shape.length, a = shape[0], b = shape[floor(n / 3)], c = shape[floor(2 * n / 3)], ha = this.height(a[0], a[1]), hb = this.height(b[0], b[1]) - ha, hc = this.height(c[0], c[1]) - ha;
     const ux = b[0] - a[0], uz = b[1] - a[1], vx = c[0] - a[0], vz = c[1] - a[1], size = ux * vz - uz * vx, near = (x, z) => abs(ha + (hb * ((x - a[0]) * vz - (z - a[1]) * vx) + hc * (ux * (z - a[1]) - uz * (x - a[0]))) / size - this.height(x, z)) < 0.08;
     if (abs(size) < 1e-6) return true;
-    const mx = shape.reduce((t, p) => t + p[0], 0) / shape.length, mz = shape.reduce((t, p) => t + p[1], 0) / shape.length;
-    return near(mx, mz) && shape.every((p, i) => { const q = shape[(i + 1) % shape.length]; return near(p[0], p[1]) && near((p[0] + q[0]) / 2, (p[1] + q[1]) / 2) && near((p[0] + mx) / 2, (p[1] + mz) / 2); });
+    let mx = 0, mz = 0; for (const p of shape) { mx += p[0] / n; mz += p[1] / n; }
+    if (!near(mx, mz)) return false;
+    for (let i = 0; i < n; i++) { const p = shape[i], q = shape[(i + 1) % n]; if (!near(p[0], p[1]) || !near((p[0] + q[0]) / 2, (p[1] + q[1]) / 2) || !near((p[0] + mx) / 2, (p[1] + mz) / 2)) return false; }
+    return true;
   }
   ribbon(pts, w, o) { super.ribbon(o?.colorAt ? pts : fine(pts), w, o); }
   disc(x, z, r) { this.face(Array.from({ length: 28 }, (_, i) => [x + cos(i / 14 * PI) * r, z - sin(i / 14 * PI) * r]).map(([a, b]) => [a, b, a, b])); }
 }
-const normalOf = (height, x, z) => { const [sx, sz] = slopeOf(height, x, z), l = hypot(sx, 1, sz); return [-sx / l, 1 / l, -sz / l]; };
+const normalOf = (height, x, z) => { const [sx, sz] = slopeOf(height, x, z), l = Math.sqrt(sx * sx + 1 + sz * sz); return [-sx / l, 1 / l, -sz / l]; };
 // Snow on whatever faces up.
 function roofed(mat) {
   mat.onBeforeCompile = s => {
@@ -414,6 +420,17 @@ function fewerLeaves({ index, attributes: { position, normal, uv } }) { // a lea
   for (const [name, list, size] of [['position', p, 3], ['normal', n, 3], ['uv', t, 2]]) g.setAttribute(name, new THREE.Float32BufferAttribute(list, size));
   return g;
 }
+// One of everything that streets are made of, for preparing shaders and textures, so that the first lake or lamp on the way does not cause a hitch.
+export async function samples() {
+  art ??= await loadArt();
+  if (!mats) prepare();
+  const all = new THREE.Group(), tri = new Soup(), white = new THREE.Color(1, 1, 1);
+  tri.tri(tri.vert(0, 0, 0, 0, 0, white), tri.vert(1, 0, 0, 1, 0, white), tri.vert(0, 0, 1, 0, 1, white));
+  for (const m of Object.values(mats)) all.add(tri.mesh(m));
+  for (const parts of [...props.trees, ...props.parked, props.lamp]) scatter(all, parts, [{ x: 0, z: 0, yaw: 0, color: white }]);
+  for (const o of all.children) { o.frustumCulled = false; o.castShadow = true; }
+  return { all, textures: Object.values(art).filter(t => t.isTexture), drop() { all.removeFromParent(); dispose(all); } };
+}
 // What is always there: the distant land. Sections of the real map are added with buildSection.
 export async function buildWorld(land) {
   art ??= await loadArt();
@@ -427,7 +444,7 @@ export async function buildWorld(land) {
   const step = i => { const t = i / (N - 1) * 2 - 1; return Math.sign(t) * abs(t) ** 2.5 * 9000; };
   let cx, cz, version = -1, job = null;
   function* reshape(x, z) {
-    const p = new Float32Array(N * N * 3), uv = new Float32Array(N * N * 2), wet = new Float32Array(N * N);
+    const p = new Float32Array(N * N * 3), up = new Float32Array(N * N * 3), uv = new Float32Array(N * N * 2), wet = new Float32Array(N * N);
     for (let j = 0, k = 0; j < N; j++) {
       for (let i = 0; i < N; i++, k++) {
         const px = x + step(i), pz = z + step(j), d = max(abs(step(i)), abs(step(j)));
@@ -437,9 +454,17 @@ export async function buildWorld(land) {
       }
       yield;
     }
-    shape.attributes.position.array.set(p); shape.attributes.uv.array.set(uv); shape.attributes.wet.array.set(wet);
-    shape.attributes.position.needsUpdate = shape.attributes.uv.needsUpdate = shape.attributes.wet.needsUpdate = true;
-    shape.computeVertexNormals();
+    // Works out the normals a row at a time too: three.js would hold up the picture with all 26,000 points at once.
+    for (let j = 0, k = 0; j < N; j++) {
+      for (let i = 0; i < N; i++, k++) {
+        const l = (i ? k - 1 : k) * 3, r = (i < N - 1 ? k + 1 : k) * 3, b = (j ? k - N : k) * 3, f = (j < N - 1 ? k + N : k) * 3;
+        const sx = (p[r + 1] - p[l + 1]) / (p[r] - p[l]), sz = (p[f + 1] - p[b + 1]) / (p[f + 2] - p[b + 2]), n = Math.sqrt(sx * sx + 1 + sz * sz);
+        up[k * 3] = -sx / n; up[k * 3 + 1] = 1 / n; up[k * 3 + 2] = -sz / n;
+      }
+      if (j % 8 === 7) yield;
+    }
+    shape.attributes.position.array.set(p); shape.attributes.normal.array.set(up); shape.attributes.uv.array.set(uv); shape.attributes.wet.array.set(wet);
+    shape.attributes.position.needsUpdate = shape.attributes.normal.needsUpdate = shape.attributes.uv.needsUpdate = shape.attributes.wet.needsUpdate = true;
   }
   const follow = (x, z, rows = 6) => {
     const nx = Math.round(x / 250) * 250, nz = Math.round(z / 250) * 250;
@@ -447,16 +472,6 @@ export async function buildWorld(land) {
     for (let i = 0; job && i < rows; i++) if (job.next().done) job = null;
   };
   const height = (x, z) => (grounds.get(floor(x / SECTION) + ',' + floor(z / SECTION))?.height ?? land.raw)(x, z);
-  // Prepares every shader and texture before the race, so that the first lake or lamp on the way does not cause a hitch.
-  const warmUp = (renderer, camera, scene) => {
-    const all = new THREE.Group(), tri = new Soup(), white = new THREE.Color(1, 1, 1);
-    tri.tri(tri.vert(0, 0, 0, 0, 0, white), tri.vert(1, 0, 0, 1, 0, white), tri.vert(0, 0, 1, 0, 1, white));
-    for (const m of Object.values(mats)) all.add(tri.mesh(m));
-    for (const parts of [...props.trees, ...props.parked, props.lamp]) scatter(all, parts, [{ x: 0, z: 0, yaw: 0, color: white }]);
-    renderer.compile(all, camera, scene);
-    for (const t of Object.values(art)) if (t.isTexture) renderer.initTexture(t);
-    dispose(all);
-  };
   // For makeGrass: the height where grass can grow, null where it cannot, undefined while that section is not built.
   const grows = (x, z) => {
     const ground = grounds.get(floor(x / SECTION) + ',' + floor(z / SECTION)); if (!ground) return undefined;
@@ -464,7 +479,7 @@ export async function buildWorld(land) {
     for (const s of walls.near(x, z, 1)) if (S.distToSegment(x, z, s) < 0.5) return null;
     return ground.grassy(x, z) ? ground.height(x, z) : null;
   };
-  return { world, land, grounds, height, grows, follow, roadGrid, walls, warmUp };
+  return { world, land, grounds, height, grows, follow, roadGrid, walls };
 }
 function dispose(group) { // materials, and the shapes that instances copy, are shared and stay
   group.traverse(o => { if (o.userData.own) { o.material.map.dispose(); o.material.dispose(); } if (o.isInstancedMesh) o.dispose(); else if (o.isMesh) o.geometry.dispose(); });
@@ -540,8 +555,8 @@ export function* buildSection(section, { world, land, grounds, roadGrid, walls }
     }
     yield;
   }
-  put(pave, 'pave', -7); put(kerb.tint(0xa9a59c).join(gutter.tint(0x24242a)), 'kerb', -6); put(road, 'road', -5.8); yield;
-  put(edge, 'edge', -5.7); put(inner, 'inner', -5.6); put(paint, 'paint', -5.5); put(tracks, 'tracks', -5.4); yield;
+  put(pave, 'pave', -7); yield; put(kerb.tint(0xa9a59c).join(gutter.tint(0x24242a)), 'kerb', -6); yield; put(road, 'road', -5.8); yield;
+  put(edge, 'edge', -5.7); put(inner, 'inner', -5.6); yield; put(paint, 'paint', -5.5); put(tracks, 'tracks', -5.4); yield;
 
   if (route) yield* addCourse(section, route, put, m => add(group, [m]), near, height);
   // The part of the race course in this section. Nothing may stand on it.
@@ -651,7 +666,7 @@ function* fillGaps(soup, r, near) {
     if (!d) continue;
     for (let t = 0; t < len; t++) for (const side of [-1, 1]) {
       const at = (along, o) => [a[0] + d[0] * along - d[1] * o * side, a[1] + d[1] * along + d[0] * o * side], from = r.w / 2, m = min(t + 0.5, len);
-      const others = [...near.near(...at(m, from + GAP), 9)], on = (o, margin) => others.some(s => S.distToSegment(...at(m, o), s) < s.w / 2 - margin);
+      const others = near.near(...at(m, from + GAP), 9), on = (o, margin) => others.some(s => S.distToSegment(...at(m, o), s) < s.w / 2 - margin);
       if (!others.length || on(from + 0.1, 0)) continue;
       let o = from + 0.4; while (o < from + GAP && !on(o, 0)) o += 0.4;
       const ends = [t - 0.1, min(t + 1, len) + 0.1], [e, f] = side > 0 ? ends : ends.reverse(); // face up on both sides
@@ -898,9 +913,10 @@ function* addStreetFurniture({ roads }, add, put, course, near, local, wall, urb
   for (const [i, parts] of props.parked.entries()) { yield* place(add, parts, parked.filter((_, k) => k % 2 === i)); }
   yield* place(add, props.lamp, lamps);
   const pools = new Flat(height);
-  for (const { x, z, yaw } of lamps) { const a = x + sin(yaw) * 1.9, b = z + cos(yaw) * 1.9; pools.face(Array.from({ length: 20 }, (_, i) => { const u = cos(i / 10 * PI), v = -sin(i / 10 * PI); return [a + u * 10, b + v * 10, 0.5 + u / 2, 0.5 + v / 2]; })); }
+  for (const { x, z, yaw } of lamps) { const a = x + sin(yaw) * 1.9, b = z + cos(yaw) * 1.9; pools.face(Array.from({ length: 20 }, (_, i) => { const u = cos(i / 10 * PI), v = -sin(i / 10 * PI); return [a + u * 10, b + v * 10, 0.5 + u / 2, 0.5 + v / 2]; })); yield; }
   put(pools, 'pool', -4.2);
   put(covers, 'covers', -5.3);
+  yield;
 }
 
 // Steel rails beside motorways, open wherever another road joins or crosses.
@@ -916,7 +932,7 @@ function findLoose(roads, near, local, course, urban) {
       const a = r.pts[i - 1], b = r.pts[i], d = dir(a, b), len = hypot(b[0] - a[0], b[1] - a[1]);
       while (d && plan.length && plan[0][0] <= along + len) {
         const [t, kind, o] = plan.shift(), p = [a[0] + d[0] * (t - along) - d[1] * o, a[1] + d[1] * (t - along) + d[0] * o];
-        if (!clearOfOthers(near, r.id, p, 0.6) || !local.near(...p, 0.7).next().done || kind !== 'cone' && course(...p, 0.5)) continue;
+        if (!clearOfOthers(near, r.id, p, 0.6) || local.near(...p, 0.7).length || kind !== 'cone' && course(...p, 0.5)) continue;
         loose.push({ kind, x: p[0], z: p[1], yaw: Math.atan2(d[0], d[1]) + (kind === 'bin' ? Math.sign(o) * -PI / 2 : 0) + (rnd() - 0.5) * 0.3 });
       }
       along += len;
