@@ -143,7 +143,7 @@ $('view').addEventListener('webglcontextlost', () => {
   lost = setTimeout(() => text('warn', 'The picture could not be restarted. Reload the page to race again.'), 8000);
 });
 $('view').addEventListener('webglcontextrestored', () => {
-  clearTimeout(lost); darkness = null;
+  clearTimeout(lost); darkness = null; warmed = '';
   if (scene.environment) lightFromSky();
   setQuality(level + 1); best = level;
   if (race) { last = performance.now(); renderer.setAnimationLoop(frame); }
@@ -673,12 +673,14 @@ const makeGear = () => gear ??= (async () => {
 async function warmUp() {
   const { all, textures, drop } = await samples(), todo = []; scene.add(all); warmed = kind();
   let since = performance.now(); const each = async (list, work) => { for (const x of list) { work(x); if (performance.now() - since > 10) { await pause(0); since = performance.now(); } } };
-  scene.traverse(o => { if (o.isMesh) todo.push(o); });
-  await each(textures, t => renderer.initTexture(t)); // before the shaders: this asks the card questions, and it does not answer while it is compiling
-  await each(todo, o => { renderer.setRenderTarget(film() ? cinema.target : null); renderer.compile(o, camera, scene); renderer.setRenderTarget(null); });
-  for (let i = 0; i < 300 && !renderer.info.programs.every(p => p.isReady()); i++) await pause(20); // a card that was reset meanwhile never answers
-  await each([...renderer.info.programs], p => p.getUniforms());
-  renderer.setSize(32, 18, false); draw(); drop(); resize(); // tiny, behind the start screen: this only makes the card take everything in
+  try {
+    scene.traverse(o => { if (o.isMesh) todo.push(o); });
+    await each(textures, t => renderer.initTexture(t)); // before the shaders: this asks the card questions, and it does not answer while it is compiling
+    await each(todo, o => { renderer.setRenderTarget(film() ? cinema.target : null); renderer.compile(o, camera, scene); renderer.setRenderTarget(null); });
+    for (let i = 0; i < 300 && !renderer.info.programs.every(p => p.isReady()); i++) await pause(20); // a card that was reset meanwhile never answers
+    await each([...renderer.info.programs], p => p.getUniforms());
+    renderer.setSize(32, 18, false); draw(); // tiny, behind the start screen: this only makes the card take everything in
+  } catch (e) { console.warn(e); } finally { drop(); resize(); } // the game runs without this too, only less smoothly at first
 }
 
 async function play(getPlace) {
