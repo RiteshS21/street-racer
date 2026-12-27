@@ -356,7 +356,7 @@ function tick(DT) {
     if (town.police.caught && !race.caught) { race.caught = true; showResult(); }
     return;
   }
-  S.keepOnCourse(me, route, race.s, input.gas && !input.brake ? 1.5 * DT : 0);
+  S.keepOnCourse(me, route, race.s, input.gas && !input.brake ? 1.5 * DT : 0, input.steer);
   ({ s: race.s, off: race.off } = S.advance(route, race.s, me.x, me.z));
   if (race.off) putBack(); // thrown clear of the course by a crash
   if (race.finish === null && race.s >= route.line) { race.finish = race.time; audio?.finish(place() === 1); showResult(); }
@@ -520,7 +520,7 @@ function frame(now) {
   // Whole steps per frame: leftover time would make the car judder against the road.
   const [sx, sz] = slopeOf(town.height, race.me.x, race.me.z); race.slope = sx * sin(race.me.yaw) + sz * cos(race.me.yaw); race.side = sx * cos(race.me.yaw) - sz * sin(race.me.yaw);
   for (const a of race.rivals) { const [ax, az] = slopeOf(town.height, a.x, a.z); a.slope = ax * sin(a.yaw) + az * cos(a.yaw); }
-  if (race.time > -3) town.traffic.step(dt, race.me, [racer(race.me), ...race.rivals, ...town.police.cars]);
+  if (race.time > -3) town.traffic.step(dt, race.me, [{ ...racer(race.me), horn: held.horn }, ...race.rivals, ...town.police.cars]);
   race.ahead = S.onRoute(town.route, race.rivals, town.traffic.all);
   const steps = max(1, ceil(dt / DT - 0.01));
   for (let i = 0; i < steps; i++) tick(dt / steps);
