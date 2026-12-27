@@ -7,8 +7,8 @@ A racing game in your browser, on the real streets around you.
 ## How to play
 
 1. Choose a mode and a vehicle.
-   - **Race:** pick the start and the finish on a map, then beat three rivals. They drive the same type of vehicle as you, with the same engine and tyres; they brake for corners, overtake, and make small mistakes. A rival far ahead of you eases off, the slowest one most. The side streets are closed, so nobody can leave the course.
-   - **Free ride:** no rivals and no finish. Go wherever you like; the map keeps loading ahead of you. Break a traffic law and the police come.
+   - **Race:** pick the start and the finish on a map, then beat three rivals. They drive the same type of vehicle as you, with the same engine and tyres; they brake for corners, overtake, and make small mistakes. A rival far ahead of you eases off, the slowest one most. The side streets are closed, so nobody can leave the course. The game remembers your best run on each course, for each vehicle, weather, traffic and driving style: next time you see on the way how far ahead or behind you are, and a green dot on the map drives your best run. **Same race as last time** brings back the last course.
+   - **Free ride:** no rivals and no finish. Go wherever you like; the map keeps loading ahead of you. Break a traffic law and the police come. The game remembers your longest escape.
 2. Click **Use my location** and allow location access, or click **Drive in Monaco**.
 
 Streets that have a name on the map have signs with it.
@@ -20,6 +20,7 @@ Streets that have a name on the map have signs with it.
 | Horn: vehicles in front make way | H, or the Horn button |
 | Headlights on or off | L, or the Lights button |
 | Get back on the street | R |
+| Start the race over | Backspace |
 | Mute | M |
 
 On a phone, use the buttons on the screen.
@@ -64,6 +65,7 @@ The build writes two files: `index.html`, the whole game, and `rapier.js`, the p
 | `template.html` | Start screen and displays |
 | `vehicles.js`, `models.js`, `pictures.js` | How the vehicles drive and look |
 | `traffic.js` | Traffic and live speeds |
+| `best.js` | Best runs, kept in your browser; places only as hashes |
 | `audio.js`, `effects.js` | Sound; lamps, tyre marks, smoke, dust, shadows |
 | `nature.js` | clouds, waves, puddles, grass, invented mountains |
 | `cinema.js` | reflections, mist, light rays, glow, lens |

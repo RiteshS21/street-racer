@@ -50,7 +50,7 @@ await Promise.all([
     await page.evaluate(() => { game.setQuality(9); const { race, town: { route } } = game, i = Math.floor(route.line / 2) - 3; Object.assign(race.me, { x: route.pts[i][0], z: route.pts[i][1], yaw: route.yaw[i], vx: 15, vy: 0, r: 0 }); race.s = i * 2;
       race.rivals.forEach((a, k) => { a.s = route.line - 8 - k * 9; a.v = 14; }); game.town.traffic.clear(...route.pts[i], 150); });
     await page.waitForFunction(() => game.race.finish !== null && !document.querySelector('#result').hidden && Math.abs(game.race.me.vx) < 1, null, { timeout: 25000 });
-    assert(await page.isHidden('#menu'));
+    assert(await page.isHidden('#menu')); assert(await page.evaluate(() => { const [[key, t, marks]] = JSON.parse(localStorage.getItem('best')); return key.startsWith(game.town.course + '|scooter|') && Math.abs(t - game.race.finish) < 0.01 && marks.length === Math.floor(game.town.route.line / 20) + 1 && /first time/.test(document.querySelector('#note').textContent); }), 'the run is remembered');
     await page.waitForFunction(() => game.race.rivals.every(a => a.time !== null && a.v < 0.1), null, { timeout: 25000 });
     const parked = await page.evaluate(() => game.race.rivals.map(a => a.s).sort((a, b) => a - b)); assert(parked[1] - parked[0] > 2 && parked[2] - parked[1] > 2, `rivals parked at ${parked}`);
     await page.evaluate(() => game.setQuality(2)); await page.waitForTimeout(3000);
@@ -94,8 +94,10 @@ await Promise.all([
     assert(await page.evaluate(() => { const { me } = game.race, { cars } = game.town.police; Object.assign(cars[0], { x: me.x - Math.sin(me.yaw) * 5, z: me.z - Math.cos(me.yaw) * 5, yaw: me.yaw, vx: me.vx }); game.frame(performance.now()); return game.town.patrol.filter(v => v.root.visible).length < cars.length; }), 'a police car in the way of the camera is not drawn');
     await page.keyboard.down('ArrowDown'); await page.waitForFunction(() => game.race.me.vx < 1, null, { timeout: 25000 }); await page.keyboard.up('ArrowDown');
     await page.waitForFunction(() => game.race.caught && /Caught/.test(document.querySelector('#place').textContent), null, { timeout: 40000 });
+    assert.match(await page.textContent('#note'), /^The chase lasted \d/);
     const at = await page.evaluate(() => [game.race.me.x, game.race.me.z]); await page.click('#again'); await page.waitForFunction(() => !game.race.caught && !game.town.police.level, null, { timeout: 15000 });
     assert(await page.evaluate(([x, z]) => Math.hypot(game.race.me.x - x, game.race.me.z - z) < 25, at), 'drives on where it was caught');
+    await page.evaluate(() => { game.race.chase = 5; }); await page.waitForFunction(() => /away after 0:05.*longest/.test(game.town.police.news) && +localStorage.getItem('escape') === 5, null, { timeout: 15000 });
     console.log('ok  free ride, cones, night, lights, rain and police');
   }),
   (async () => {

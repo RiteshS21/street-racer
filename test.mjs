@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fetchTown, readRoads } from './overture.js';
 import * as S from './sim.js';
+import { addRun, courseOf, ghostAt, KEEP, lastEnds, readRuns } from './best.js';
 import { VEHICLES } from './vehicles.js';
 import { PbfWriter } from 'pbf';
 import { STYLES, tuned, WEATHER, daylight, sunAt } from './conditions.js';
@@ -229,6 +230,14 @@ else {
   osm = { elements };
 }
 const map = S.parseMap(osm, lat, lon), net = S.network(map.roads, 900), route = S.findRoute(net);
+{ // best runs: the course is found again from another spot nearby, a slower run does not replace a better one, and the list stays short
+  const here = { latitude: lat, longitude: lon }, there = { latitude: lat + 0.0003, longitude: lon - 0.0002 }, net2 = S.network(S.parseMap(osm, there.latitude, there.longitude).roads, 900), course = courseOf(route, net, here);
+  const ends = lastEnds([['elsewhere-1|bus', 9, []], [`${course}|car`, 9, []]], net2, there); assert(ends, 'the course is not found again'); assert.equal(courseOf(S.routeBetween(net2, ...ends), net2, there), course);
+  assert.equal(lastEnds([['1-2|car', 9, []]], net, here), undefined); assert(/^\w{1,7}-\w{1,7}$/.test(course), course);
+  let list = addRun([['b', 5, []]], ['a', 60, [0]]); list = addRun(list, ['a', 70, [1]]); assert.deepEqual(list, [['a', 60, [0]], ['b', 5, []]]); assert.equal(addRun(list, ['b', 4, []])[0][1], 4);
+  for (let i = 0; i < 99; i++) list = addRun(list, [`k${i}`, 1, []]); assert.equal(list.length, KEEP);
+  assert.deepEqual([readRuns(''), readRuns('{'), readRuns('[1,null,["a"]]')], [[], [], []]); assert.deepEqual([0, 1.5, 9].map(t => ghostAt([0, 1, 2], t)), [0, 30, 40]);
+}
 assert(route && route.length > 250 && route.line <= 2602 && route.line <= route.length - 80);
 const roads = new S.SegmentGrid(), walls = new S.SegmentGrid();
 for (const r of map.roads) for (let i = 1; i < r.pts.length; i++) roads.add(r.pts[i - 1], r.pts[i], { w: r.w });

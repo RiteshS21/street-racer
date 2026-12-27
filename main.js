@@ -14,6 +14,7 @@ import { createLand, REACH, slopeOf } from './land.js';
 import { daylight, HOURS, look as air, makeFall, STYLES, sunAt, TRAFFIC, tuned, WEATHER } from './conditions.js';
 import { createPolice, limitOf } from './police.js';
 import { createLoose, makeLooseView } from './knock.js';
+import { addRun, courseOf, ghostAt, lastEnds, MARK, readRuns } from './best.js';
 import * as S from './sim.js';
 import * as PICTURES from './pictures.js';
 
@@ -264,9 +265,11 @@ const KEYS = { ArrowUp: 'gas', KeyW: 'gas', ArrowDown: 'brake', KeyS: 'brake', A
 const held = {};
 addEventListener('keydown', e => {
   if (!race) return;
+  if (e.repeat && e.target === $('again')) e.preventDefault(); // Space, still held from the handbrake at the finish, would press it
   if (KEYS[e.code] && !(e.target instanceof HTMLButtonElement)) { held[KEYS[e.code]] = true; e.preventDefault(); }
   if (e.repeat) return;
   if (e.code === 'KeyR') putBack();
+  if (e.code === 'Backspace' && !race.free && !$('hud').hidden && $('result').hidden) startRace();
   if (e.code === 'KeyL') switchLights();
   if (e.code === 'KeyM' && audio) audio.master.gain.value = audio.master.gain.value ? 0 : 0.7;
 });
@@ -300,8 +303,9 @@ function startRace() {
   race = {
     me: S.newCar(p.x, p.z, p.yaw, spec), s: 2, off: false, time: freely ? 0 : -3.5, finish: null,
     free: freely, rivals: freely ? [] : [0.51, 0.57, 0.63].map((skill, i) => S.newRival(9 + spec.long / 2 + (2 - i) * (spec.long / 2 + 4.7), i % 2 ? side : -side, skill, theirs)),
-    limiter: freely && style.limiter, caught: false, bump: 0, lights: lamps.auto,
+    limiter: freely && style.limiter, caught: false, marks: [], gap: null, chase: 0, note: '', bump: 0, lights: lamps.auto,
   };
+  race.key = [town.course, spec.id, ...['weather', 'style', 'crowd'].map(id => $(id).value)].join('|'); race.best = freely ? undefined : readRuns(saved('best')).find(r => r[0] === race.key);
   race.street = S.roadAt(town.roadGrid, p.x, p.z);
   for (const a of race.rivals) S.stepRival(a, route, race.rivals, 0); // puts it in its place, and works out the racing line before the race is on
   const clear = freely ? 60 : 150; traffic.clear(p.x, p.z, clear); traffic.fill(racer(race.me), clear); // nobody drives into the starting grid during the countdown
@@ -355,14 +359,17 @@ function tick(DT) {
     if (a.time === null && a.s >= route.line) { S.parkRival(a, route, rivals.filter(o => o.time !== null).length, traffic.left ? 1 : -1); a.time = race.time; if (done) showResult(); }
   }
   if (race.free) {
-    if (town.mode === 'free') town.police.step(DT, me, race.street, bump, traffic.all);
-    if (town.police.caught && !race.caught) { race.caught = true; showResult(); }
+    const { police } = town; if (town.mode === 'free') police.step(DT, me, race.street, bump, traffic.all);
+    if (police.level && !race.caught) race.chase += DT;
+    if (race.chase && !police.level) { const most = +saved('escape') || 0, now = S.clock(race.chase); police.news = `You got away after ${now}${race.chase > most ? ', your longest escape' : `. Your longest escape: ${S.clock(most)}`}`; if (race.chase > most) save('escape', race.chase.toFixed(1)); race.chase = 0; }
+    if (police.caught && !race.caught) { race.caught = true; race.note = `The chase lasted ${S.clock(race.chase)}.${+saved('escape') ? ` Your longest escape: ${S.clock(+saved('escape'))}.` : ''}`; showResult(); }
     return;
   }
   S.keepOnCourse(me, route, race.s, input.gas && !input.brake ? 1.5 * DT : 0, input.steer);
   ({ s: race.s, off: race.off } = S.advance(route, race.s, me.x, me.z));
   if (race.off) putBack(); // thrown clear of the course by a crash
-  if (race.finish === null && race.s >= route.line) { race.finish = race.time; audio?.finish(place() === 1); showResult(); }
+  while (race.finish === null && race.s >= race.marks.length * MARK) { const then = race.marks.length ? race.best?.[2][race.marks.length] : undefined; race.marks.push(+race.time.toFixed(2)); race.gap = then === undefined ? race.gap : race.time - then; }
+  if (race.finish === null && race.s >= route.line) { race.finish = race.time; remember(); audio?.finish(place() === 1); showResult(); }
 }
 function lateral(route, c) {
   const p = S.routeAt(route, race.s);
@@ -370,7 +377,13 @@ function lateral(route, c) {
 }
 const place = () => 1 + race.rivals.filter(a => race.finish === null ? a.s > race.s : a.time !== null && a.time < race.finish).length;
 
+function remember() {
+  const { best, finish, key, marks } = race, off = best && `${abs(finish - best[1]).toFixed(1)} s`, was = best && S.clock(best[1]); race.gap = best ? finish - best[1] : null;
+  race.note = !best ? 'Your first time on this course with this vehicle and these conditions. Beat it!' : finish < best[1] ? `New best! ${off} faster than ${was}.` : `${off} behind your best, ${was}.`;
+  save('best', JSON.stringify(addRun(readRuns(saved('best')), [key, +finish.toFixed(2), marks])));
+}
 function showResult() {
+  $('note').textContent = race.note;
   $('again').textContent = race.caught ? 'Drive on' : 'Race again'; $('new').textContent = race.caught ? 'Menu' : 'New race';
   if (race.caught) {
     $('place').textContent = 'Caught by the police';
@@ -434,6 +447,7 @@ function drawMap() {
   if (!race.free) { mg.lineWidth = 11; mg.strokeStyle = '#ffd400'; mg.stroke(town.routePath); }
   const dot = (x, z, r, c) => { mg.beginPath(); mg.arc(x, z, r, 0, 7); mg.fillStyle = c; mg.fill(); mg.lineWidth = 3; mg.strokeStyle = '#111'; mg.stroke(); };
   if (!race.free) dot(...town.route.pts[town.route.line / S.STEP | 0], 14, '#fff');
+  if (race.best && race.time > 0 && race.finish === null) dot(...(({ x, z }) => [x, z])(S.routeAt(town.route, ghostAt(race.best[2], race.time))), 9, '#7ee08a'); // your best run
   for (const c of town.police.cars) dot(c.x, c.z, 12, town.police.seen ? '#2f6bff' : '#9fb2cc');
   race.rivals.forEach((a, i) => dot(a.x, a.z, 11, '#' + COLORS[i + 1].toString(16).padStart(6, '0')));
   dot(me.x, me.z, 14, '#e0202b');
@@ -448,6 +462,7 @@ function drawHud() {
   if (revs !== shownRevs) { shownRevs = revs; $('revs').style.setProperty('--revs', revs + '%'); }
   text('pos', race.free ? '' : `${place()}/4`);
   text('time', race.free ? '' : S.clock(max(0, race.finish ?? time)));
+  text('gap', race.gap !== null ? `${abs(race.gap).toFixed(1)} s ${race.gap < 0 ? 'ahead' : 'behind'}` : race.best ? `best ${S.clock(race.best[1])}` : ''); $('gap').classList.toggle('ahead', race.gap < 0);
   text('left', race.free ? 'Free ride' : `${max(0, Math.round(town.route.line - race.s))} m to go`);
   text('street', race.street?.name || (race.street ? 'Unnamed road' : 'Off road'));
   text('count', time < 0 ? String(min(3, ceil(-time))) : time < 1 ? 'Go' : '');
@@ -623,7 +638,7 @@ $('garage').addEventListener('change', () => save('vehicle', chosen()));
 $('key').value = saved('tomtom'); $('key').addEventListener('change', () => save('tomtom', key()));
 
 // The player taps the start and the finish on a plan of the streets; both jump to the nearest street that can be raced on.
-function pickRoute(map, net, suggested, land) {
+function pickRoute(map, net, suggested, land, last) {
   const plan = $('plan'), g = plan.getContext('2d'); $('pick').hidden = false; let ends = [], route = null;
   const trace = pts => { g.beginPath(); pts.forEach((p, i) => g[i ? 'lineTo' : 'moveTo'](...p)); };
   function paint() {
@@ -663,7 +678,8 @@ function pickRoute(map, net, suggested, land) {
     if (!found) { show(`That is too close. Pick a finish at least ${S.SHORTEST} m away along the streets.`); return; }
     route = found; ends[1] = route.pts[route.line / S.STEP | 0]; show(); $('begin').focus();
   };
-  $('any').onclick = () => { route = suggested; ends = [route.pts[0], route.pts[route.line / S.STEP | 0]]; show(); $('begin').focus(); };
+  const take = r => { route = r; ends = [route.pts[0], route.pts[route.line / S.STEP | 0]]; show(); $('begin').focus(); };
+  $('any').onclick = () => take(suggested); $('same').hidden = !last; $('same').onclick = () => take(last);
   addEventListener('resize', paint); show();
   return new Promise(ok => { $('begin').onclick = () => { removeEventListener('resize', paint); $('pick').hidden = true; ok(route); }; });
 }
@@ -716,12 +732,12 @@ async function play(getPlace) {
     const land = createLand(here.latitude, here.longitude);
     await land.fetch(0, 0, KNOWN);
     if (!land.ready(0, 0, KNOWN)) land.goFlat(); // no heights, so no hills this time
-    if (mode === 'race') { route = await pickRoute(map, net, route, land); say('Building your race…'); await new Promise(r => setTimeout(r, 50)); }
+    if (mode === 'race') { const ends = lastEnds(readRuns(saved('best')), net, here); route = await pickRoute(map, net, route, land, ends && S.routeBetween(net, ...ends)); say('Building your race…'); await new Promise(r => setTimeout(r, 50)); }
     map.buildings = S.clearRoute(map.buildings, route);
     if (backup || S.inView(map.buildings, route).length < 100) map.buildings.push(...S.inventBuildings(map, route));
     const routePath = new Path2D();
     route.pts.forEach((p, i) => routePath[i ? 'lineTo' : 'moveTo'](...p));
-    town = { mode, route, routePath, here, ...await buildWorld(land), ...made };
+    town = { mode, route, routePath, here, course: courseOf(route, net, here), ...await buildWorld(land), ...made };
     const sections = split(map, -KNOWN, -KNOWN, 2 * KNOWN), racing = mode === 'race'; S.widenRoute(route, sections.flatMap(s => s.roads), sections.flatMap(s => s.buildings));
     town.stream = createStream(sections, {
       ask: askRegion(here.latitude, here.longitude), build: s => buildSection(s, town, racing ? route : null), drop: s => dropSection(s, town),

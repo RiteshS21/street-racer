@@ -155,7 +155,7 @@ function routeTo({ pos, adj }, { dist, prev }, end) {
     ids.push(next[0]); more += next[1];
   }
   const route = buildRoute(ids.map(id => pos.get(id)));
-  route.line = min(dist.get(end), route.length - RUNOUT);
+  route.line = min(dist.get(end), route.length - RUNOUT); route.ends = [ids[0], end];
   return route;
 }
 // The shortest way along the streets between two points of the network, or null if that is too short for a race.

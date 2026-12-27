@@ -46,20 +46,20 @@ export function makeAudio(ctx) {
   const ready = Promise.all([tape('car', car), tape('bike', bike), tape('tyres', tyres), decode(crash).then(b => { tapes.crash = b; })]).catch(e => console.warn('No recorded sounds:', e));
   const hitSound = (loud, rate) => { const s = ctx.createBufferSource(); s.buffer = tapes.crash; s.playbackRate.value = rate; s.connect(gain(out, loud)); s.start(); };
 
-  let honking = null, hitAt = -1, kind = 0, pitch = 900, gear = 1, dip = 0, load = 0;
+  let honking = null, hitAt = -1, kind = 0, pitch = 900, gear = 1, dip = 0, load = 0, street = true, kerbAt = -1;
   const beep = (f, secs, loud, at = 0, type = 'sine') => { const g = gain(out), o = ctx.createOscillator(), t = ctx.currentTime + at; o.type = type; o.frequency.value = f; o.connect(g); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(loud, t + 0.01); g.gain.setValueAtTime(loud, t + secs * 0.7); g.gain.exponentialRampToValueAtTime(0.0001, t + secs); o.start(t); o.stop(t + secs + 0.02); };
   return {
     ctx, master, ready,
     knock(kg, v) { if (tapes.crash) hitSound(min(0.8, 0.1 + v * 0.02 + kg * 0.006), kg < 5 ? 2.1 : 1.5); }, // a cone sounds lighter than a bin
     rain(loud) { set(drops.g, loud * 0.07, 0.5); },
-    siren(d) { set(siren.gain, d < 400 ? 0.16 / (1 + (d / 22) ** 1.5) : 0, 0.15); }, // d: metres to the nearest police car
+    siren(d) { set(siren.gain, d < 400 ? 0.16 / (1 + (d / 45) ** 1.5) : 0, 0.15); }, // d: metres to the nearest police car
     count: go => beep(go ? 1046 : 523, go ? 0.7 : 0.22, 0.22),
     finish: won => (won ? [523, 659, 784, 1046] : [523, 494, 440]).forEach((f, i) => beep(f, i === 3 ? 0.7 : 0.2, 0.16, i * 0.15, 'triangle')),
     horn(t, me, yaw) {
-      const dx = t.x - me.x, dz = t.z - me.z, away = max(1, hypot(dx, dz) / 6), pan = ctx.createStereoPanner(); pan.pan.value = clamp(-(dx * cos(yaw) - dz * sin(yaw)) / max(4, away * 6), -0.8, 0.8); pan.connect(out);
+      const dx = t.x - me.x, dz = t.z - me.z, d = hypot(dx, dz), away = max(1, d / 12), pan = ctx.createStereoPanner(); pan.pan.value = clamp(-(dx * cos(yaw) - dz * sin(yaw)) / max(4, d), -0.8, 0.8); pan.connect(out);
       const g = gain(pan), low = filter(g, 'lowpass', 2200), at = ctx.currentTime, notes = HORNS[t.spec.id] ?? [415, 520]; let last;
       for (const f of notes) { last = ctx.createOscillator(); last.type = 'sawtooth'; last.frequency.value = f; last.connect(low); last.start(at); last.stop(at + 0.75); }
-      for (const [a, b] of [[0, 0.16], [0.26, 0.6]]) { g.gain.setTargetAtTime(0.2 / notes.length / away, at + a, 0.01); g.gain.setTargetAtTime(0, at + b, 0.02); }
+      for (const [a, b] of [[0, 0.16], [0.26, 0.6]]) { g.gain.setTargetAtTime(0.26 / notes.length / away, at + a, 0.01); g.gain.setTargetAtTime(0, at + b, 0.02); }
       last.onended = () => pan.disconnect();
     },
     honk(spec) { // the player's own horn, for as long as it is pressed; without a vehicle it stops
@@ -85,6 +85,8 @@ export function makeAudio(ctx) {
       set(wind.g, min(0.3, v * v / 7000) * (spec.lean ? 1.5 : 1)); set(wind.f, 350 + v * 14); set(road.g, onRoad ? min(0.3, v * 0.011) : 0); set(gravel.g, onRoad ? 0 : min(0.45, v * 0.035)); set(town.g, 0.05);
       if (c.hit > 1.5 && tapes.crash && ctx.currentTime > hitAt + 0.15) { hitAt = ctx.currentTime; hitSound(min(1.1, c.hit * 0.12), 0.85 + Math.random() * 0.3); }
       if (c.hit > 1.5) for (const [n, loud, fade] of [[thud, 0.25, 0.09], [crunch, 0.06, 0.12]]) { const t = ctx.currentTime; n.g.cancelScheduledValues(t); n.g.setValueAtTime(min(1.2, c.hit * loud), t); n.g.setTargetAtTime(0, t, fade); }
+
+      if (onRoad !== street) { street = onRoad; const t = ctx.currentTime; if (v > 3 && t > kerbAt + 0.3) { kerbAt = t; for (const wait of [0, (spec.a + spec.b) / v]) { thud.g.setValueAtTime(min(2.5, 1 + v * 0.07), t + wait); thud.g.setTargetAtTime(0, t + wait, 0.04); } } } // the kerb, front wheels and then the rear ones
 
       const heard = near.map(t => ({ t, d: hypot(t.x - c.x, t.z - c.z) })).filter(o => o.d < 70).sort((a, b) => a.d - b.d).slice(0, VOICES);
       // A voice stays with its vehicle while that is near, or its sound would jump to another one.
