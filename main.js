@@ -455,7 +455,7 @@ function drawHud() {
   $('limit').hidden = !limit; if (limit) { text('limit', String(limit)); $('limit').classList.toggle('over', v * 3.6 > limit + 10); }
   $('chase').hidden = !police.level && !police.warning && !(police.news && newsUntil > performance.now()); if (police.news !== shownNews) { shownNews = police.news; newsUntil = performance.now() + 5000; }
   $('chase').classList.toggle('on', police.level > 0); $('chase').classList.toggle('lost', !police.seen); $('chase').style.setProperty('--part', `${Math.round((police.hidden || police.held) * 50) * 2}%`);
-  text('chase', !police.level ? police.warning || police.news : !police.seen ? 'They lost sight of you. Stay hidden!' : police.held > 0.15 ? 'You are being caught. Drive on to get away!' : `${'★'.repeat(police.level)}${'☆'.repeat(3 - police.level)} Police! ${police.news}. Turn off where they can’t see you, or stop.`);
+  text('chase', !police.level ? police.warning || police.news : !police.seen ? 'They lost sight of you. Stay hidden!' : police.held > 0.15 ? 'You are being caught. Drive on to get away!' : `${'★'.repeat(police.level)}${'☆'.repeat(3 - police.level)} Police! ${police.news}. Take a side street out of their sight, or stop.`);
   text('flow', town.traffic.share !== null ? `Traffic: ${town.traffic.chosen.name.toLowerCase()}, simulated.` : town.traffic.flow?.lines ? 'Traffic: live speeds © TomTom, vehicles simulated.' : `Traffic: simulated${town.traffic.note ? ` (${town.traffic.note})` : ''}, not live.`);
   text('warn', problem || (!town.stream.ready(me.x, me.z) ? (mapDown ? 'The map ends here for now: the map server does not answer.' : 'Loading the streets ahead…') : ''));
   drawMap();

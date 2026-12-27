@@ -91,6 +91,7 @@ await Promise.all([
     assert(await page.evaluate(() => game.scene.fog.far === 430 && game.race.me.spec.grip < game.cars.spec.grip * 0.8 && !game.town.traffic.all.length));
     await page.keyboard.down('ArrowUp'); await page.waitForFunction(() => game.town.police.cars.length > 0, null, { timeout: 30000 }); await page.keyboard.up('ArrowUp');
     assert(await page.evaluate(() => /Police/.test(document.querySelector('#chase').textContent) && !document.querySelector('#chase').hidden));
+    assert(await page.evaluate(() => { const { me } = game.race, { cars } = game.town.police; Object.assign(cars[0], { x: me.x - Math.sin(me.yaw) * 5, z: me.z - Math.cos(me.yaw) * 5, yaw: me.yaw, vx: me.vx }); game.frame(performance.now()); return game.town.patrol.filter(v => v.root.visible).length < cars.length; }), 'a police car in the way of the camera is not drawn');
     await page.keyboard.down('ArrowDown'); await page.waitForFunction(() => game.race.me.vx < 1, null, { timeout: 25000 }); await page.keyboard.up('ArrowDown');
     await page.waitForFunction(() => game.race.caught && /Caught/.test(document.querySelector('#place').textContent), null, { timeout: 40000 });
     const at = await page.evaluate(() => [game.race.me.x, game.race.me.z]); await page.click('#again'); await page.waitForFunction(() => !game.race.caught && !game.town.police.level, null, { timeout: 15000 });
