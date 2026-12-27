@@ -31,7 +31,6 @@ const flags = new URLSearchParams(location.search);
 let renderer;
 try { renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: true }); } catch (e) {
   $('status').textContent = 'This browser can’t show 3D graphics (WebGL). Turn on hardware acceleration in its settings, or try another browser.'; $('status').className = 'bad';
-  for (const id of ['go', 'demo']) $(id).disabled = true;
   throw e; // nothing below works without it
 }
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -814,6 +813,7 @@ function record(now) { // average brightness of the drawn picture (0-255) every 
 // Unpacked while the player is still choosing. If it fails, play() meets the same error and shows it.
 setTimeout(() => makeGear().catch(console.warn), 100);
 $('go').addEventListener('click', () => play(locate));
+say(''); $('choose').hidden = false; for (const id of ['go', 'demo']) $(id).disabled = false; // until here the page was still arriving
 $('demo').addEventListener('click', () => play(async () => MONACO));
 $('again').addEventListener('click', async () => { $('again').disabled = true; try { const at = race.caught && race.me; await chooseCars(); startRace(); if (at) { renew(at); camYaw = at.yaw; } } finally { $('again').disabled = false; } });
 $('change').addEventListener('click', () => { $('change').hidden = true; $('swap').append($('setup')); $('garage').querySelector(':checked').focus(); });

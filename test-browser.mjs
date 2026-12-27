@@ -1,5 +1,6 @@
 // Opens the built index.html in Chromium: the real Monaco start, a stalled download, and a browser without 3D graphics.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { chromium } from 'playwright';
 
 const PAGE = new URL('index.html?debug', import.meta.url).href;
@@ -9,6 +10,11 @@ async function open(args, prepare, check) {
     const page = await (await browser.newContext({ viewport: { width: 320, height: 180 } })).newPage();
     await prepare?.(page); await page.goto(PAGE); if (await page.locator('#hour option').count()) await page.selectOption('#hour', 'day', { force: true }); await check(page);
   } finally { await browser.close(); }
+}
+// While the 10 MB page is still arriving, the start screen says so and its buttons wait.
+async function arriving(page) {
+  await page.setContent(readFileSync(new URL('template.html', import.meta.url), 'utf8').split('<script type="module">')[0]);
+  assert.match(await page.textContent('#status'), /Loading/); assert(await page.isDisabled('#go') && await page.isDisabled('#demo') && await page.isHidden('#choose'));
 }
 const soft = ['--use-gl=swiftshader', '--enable-unsafe-swiftshader'];
 const status = (page, words) => page.waitForFunction(w => document.querySelector('#status').textContent.includes(w), words, { timeout: 20000 });
@@ -117,6 +123,6 @@ await Promise.all([
     assert(asked); console.log('ok  a stalled download turns to the backup server');
   })(),
   open(['--disable-gpu', '--disable-3d-apis', '--disable-software-rasterizer'], null, async page => {
-    await status(page, '3D graphics'); assert(await page.isDisabled('#demo')); console.log('ok  no 3D graphics: the page says so');
+    await status(page, '3D graphics'); assert(await page.isDisabled('#demo')); await arriving(page); console.log('ok  no 3D graphics, or still loading: the page says so');
   }),
 ]);

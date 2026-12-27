@@ -82,11 +82,11 @@ a{color:inherit}
   <fieldset id="modes"><legend>Choose a mode</legend>
     <label><input type="radio" name="mode" value="race" checked><b>Race</b><span>Pick the start and the finish on a map, then beat three rivals. The course is closed off.</span></label>
     <label><input type="radio" name="mode" value="free"><b>Free ride</b><span>No rivals and no finish. Go wherever you like, but break a traffic law and the police come after you. Get out of their sight to lose them.</span></label></fieldset>
-  <div id="choose"><div id="setup"><fieldset id="garage"><legend>Choose your vehicle</legend></fieldset>
+  <div id="choose" hidden><div id="setup"><fieldset id="garage"><legend>Choose your vehicle</legend></fieldset>
     <div id="conditions"><label>Weather<select id="weather"></select></label><label>Time of day<select id="hour"></select></label><label>Traffic<select id="crowd"></select></label><label>Driving style<select id="style"></select></label></div>
     <label id="smear"><input type="checkbox" id="blur"> Motion blur at speed (turn it off if it makes you feel sick)</label></div></div>
-  <div class="row"><button id="go">Use my location</button><button id="demo" class="quiet">Drive in Monaco</button></div>
-  <p id="status" role="status"></p>
+  <div class="row"><button id="go" disabled>Use my location</button><button id="demo" class="quiet" disabled>Drive in Monaco</button></div>
+  <p id="status" role="status">Loading the game, about 7 MB. On a slow connection this can take a few minutes.</p>
   <details><summary>Live traffic speeds (optional)</summary>
     <p>Without a key, the traffic is simulated from the time of day. With your own free key from <a href="https://developer.tomtom.com/user/register" target="_blank" rel="noopener">TomTom</a>, it runs as fast or as slow as the real streets do right now. The vehicles themselves stay simulated: nobody publishes where each real car is.</p>
     <label for="key">TomTom key</label><input id="key" type="password" autocomplete="off" spellcheck="false">
