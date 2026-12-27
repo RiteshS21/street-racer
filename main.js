@@ -296,12 +296,12 @@ function startRace() {
   const side = traffic.left ? 1.7 : -1.7, spec = tuned(cars.spec, style, weather), theirs = tuned(cars.spec, STYLES.normal, weather), p = S.routeAt(route, 2, side); // starts on the side people drive on
   race = {
     me: S.newCar(p.x, p.z, p.yaw, spec), s: 2, off: false, time: freely ? 0 : -3.5, finish: null,
-    free: freely, rivals: freely ? [] : [0.8, 0.85, 0.9].map((skill, i) => S.newRival(9 + spec.long / 2 + (2 - i) * (spec.long / 2 + 4.7), i % 2 ? side : -side, skill, theirs)),
+    free: freely, rivals: freely ? [] : [0.51, 0.57, 0.63].map((skill, i) => S.newRival(9 + spec.long / 2 + (2 - i) * (spec.long / 2 + 4.7), i % 2 ? side : -side, skill, theirs)),
     limiter: freely && style.limiter, caught: false, bump: 0, lights: lamps.auto,
   };
   race.street = S.roadAt(town.roadGrid, p.x, p.z);
-  for (const a of race.rivals) Object.assign(a, S.routeAt(route, a.s, a.lat));
-  traffic.clear(p.x, p.z, 60); traffic.fill(racer(race.me), 60);
+  for (const a of race.rivals) S.stepRival(a, route, race.rivals, 0); // puts it in its place, and works out the racing line before the race is on
+  const clear = freely ? 60 : 150; traffic.clear(p.x, p.z, clear); traffic.fill(racer(race.me), clear); // nobody drives into the starting grid during the countdown
   camPos.set(p.x - sin(p.yaw) * 7, 2.4, p.z - cos(p.yaw) * 7);
   camYaw = p.yaw; town.effects.clear(); town.loose.reset();
   $('result').hidden = true; $('change').hidden = false; $('choose').append($('setup'));
@@ -345,7 +345,7 @@ function tick(DT) {
   const { hit } = me, quick = hypot(me.vx, me.vy) > 3; me.hit = 0;
   for (const t of traffic.all) if (abs(t.x - me.x) + abs(t.z - me.z) < 18) S.collideTraffic(me, t);
   const bump = quick ? me.hit : 0; me.hit = max(hit, me.hit); // an accident is only the player's fault when moving
-  const all = [...rivals, { s: race.s, v: me.vx, lat: lateral(route, me), spec: me.spec }, ...race.ahead];
+  const all = [...rivals, { s: race.s, v: me.vx, lat: lateral(route, me), spec: me.spec, me: true }, ...race.ahead];
   for (const a of rivals) {
     S.stepRival(a, route, all, DT, a.slope);
     S.collideRival(me, a);
@@ -493,17 +493,6 @@ function askRegion(lat, lon) {
   return (x, z) => new Promise((ok, no) => { waiting.set(++asked, [ok, no]); helper.postMessage({ id: asked, lat, lon, x, z }); });
 }
 
-// The traffic that the rivals will meet, as places along the route.
-function onRoute() {
-  const { route, traffic } = town, found = [];
-  for (const t of traffic.all) {
-    const a = race.rivals.find(a => abs(a.x - t.x) + abs(a.z - t.z) < 70); if (!a) continue;
-    let best = 7, at = null;
-    for (let s = max(0, a.s - 6); s < min(route.length, a.s + 60); s += S.STEP) { const p = S.routeAt(route, s), d = hypot(p.x - t.x, p.z - t.z); if (d < best) { best = d; at = { s, p }; } }
-    if (at) { const turn = cos(t.yaw - at.p.yaw); found.push({ s: at.s, v: t.v * turn, lat: (t.x - at.p.x) * cos(at.p.yaw) - (t.z - at.p.z) * sin(at.p.yaw), spec: { long: S.lerp(t.spec.wide, t.spec.long, abs(turn)), wide: S.lerp(t.spec.long, t.spec.wide, abs(turn)) } }); }
-  }
-  return found;
-}
 // Live speeds are asked for again every 3 minutes, or after 500 m.
 let flowJob = null, flowNext = 0;
 function followFlow(now) {
@@ -532,7 +521,7 @@ function frame(now) {
   const [sx, sz] = slopeOf(town.height, race.me.x, race.me.z); race.slope = sx * sin(race.me.yaw) + sz * cos(race.me.yaw); race.side = sx * cos(race.me.yaw) - sz * sin(race.me.yaw);
   for (const a of race.rivals) { const [ax, az] = slopeOf(town.height, a.x, a.z); a.slope = ax * sin(a.yaw) + az * cos(a.yaw); }
   if (race.time > -3) town.traffic.step(dt, race.me, [racer(race.me), ...race.rivals, ...town.police.cars]);
-  race.ahead = onRoute();
+  race.ahead = S.onRoute(town.route, race.rivals, town.traffic.all);
   const steps = max(1, ceil(dt / DT - 0.01));
   for (let i = 0; i < steps; i++) tick(dt / steps);
   keepSmooth(dt);
@@ -544,7 +533,7 @@ function frame(now) {
   cars[0].tilt.rotation.z = S.lerp(cars[0].tilt.rotation.z, me.spec.lean ? -Math.atan(me.ay / S.G) * 0.75 : -me.ay * 0.0035, min(1, dt * 8));
   cars[0].tilt.rotation.x = S.lerp(cars[0].tilt.rotation.x, -me.ax * 0.0025, min(1, dt * 8));
   race.rivals.forEach((a, i) => {
-    const view = cars[i + 1], turn = dt ? S.wrap(a.yaw - (view.yaw ?? a.yaw)) / dt : 0; view.yaw = a.yaw; placeCar(view, a, a.v, 0, dt);
+    const view = cars[i + 1], turn = dt ? S.wrap(a.yaw - (view.yaw ?? a.yaw)) / dt : 0; view.yaw = a.yaw; view.steer = S.lerp(view.steer ?? 0, S.clamp(Math.atan((a.spec.a + a.spec.b) * turn / max(a.v, 2)), -0.5, 0.5), min(1, dt * 8)); placeCar(view, a, a.v, view.steer, dt);
     if (a.spec.lean) a.tip = view.tilt.rotation.z = S.lerp(view.tilt.rotation.z, -Math.atan(a.v * turn / S.G) * 0.75, min(1, dt * 6));
   });
   town.patrol.forEach((view, i) => { const c = town.police.cars[i]; view.root.visible = !!c; if (c) { placeCar(view, c, c.vx, c.steer, dt); view.tilt.rotation.z = -c.ay * 0.0035; } });
@@ -710,7 +699,7 @@ async function play(getPlace) {
     await new Promise(r => setTimeout(r, 50));
     startRace(); $('hud').hidden = true;
     streamMap(Infinity);
-    town.traffic.fill(racer(race.me), 60); town.fleet.draw(town.traffic.all, ground); // the streets exist only now
+    town.traffic.fill(racer(race.me), race.free ? 60 : 150); town.fleet.draw(town.traffic.all, ground); // the streets exist only now
     race.rivals.forEach((a, i) => placeCar(cars[i + 1], a, 0, 0, 0)); placeCar(cars[0], race.me, 0, 0, 0); moveCamera(0); race.slope = 0; race.me.light = 0; shine(race.me, []);
     chooseQuality();
     for (let i = 0; i < 2 && isBlack(); i++) { saferPicture(); draw(); }

@@ -295,7 +295,7 @@ for (const b of kept) b.pts.forEach((p, i) => walls.add(p, b.pts[(i + 1) % b.pts
 
 // A simple driver must be able to finish the race against three rivals.
 const c = S.newCar(route.pts[0][0], route.pts[0][1], route.yaw[0], car);
-const rivals = [0.8, 0.84, 0.88].map((k, i) => S.newRival(20 - i * 6, i % 2 ? 1.6 : -1.6, k, car));
+const rivals = [0.51, 0.57, 0.63].map((k, i) => S.newRival(20 - i * 6, i % 2 ? 1.6 : -1.6, k, car));
 let s = 0, t = 0, onRoad = 0, n = 0, hits = 0; const done = [];
 S.widenRoute(route, map.roads);
 while ((s < route.line || rivals.some(a => a.v > 0 || a.time == null)) && t < 400) {
@@ -303,10 +303,10 @@ while ((s < route.line || rivals.some(a => a.v > 0 || a.time == null)) && t < 40
   const err = S.wrap(Math.atan2(look.x - c.x, look.z - c.z) - c.yaw), want = S.routeAt(route, s + v * 0.15).speed * 0.85;
   const road = !!S.roadAt(roads, c.x, c.z); onRoad += road; n++;
   c.hit = 0;
-  S.stepCar(c, { gas: v < want ? 1 : 0, brake: v > want + 1.5 ? 1 : 0, steer: S.clamp(err * 3, -1, 1), handbrake: false }, road, DT);
+  S.stepCar(c, { gas: v < want && s < route.line ? 1 : 0, brake: v > want + 1.5 || (s >= route.line && v > 0.5) ? 1 : 0, steer: S.clamp(err * 3, -1, 1), handbrake: false }, road, DT);
   S.collideWalls(c, walls);
-  const me = { s, lat: 0, v, spec: car };
-  for (const a of rivals) { S.stepRival(a, route, [...rivals, me], DT); S.collideRival(c, a); if (a.s >= route.line && a.time == null) { S.parkRival(a, route, done.length, 1); done.push(a.time = t); } }
+  const me = { s, lat: 0, v, spec: car, me: true };
+  for (const a of rivals) { S.stepRival(a, route, [...rivals, me], DT); if (s < route.line) S.collideRival(c, a); if (a.s >= route.line && a.time == null) { S.parkRival(a, route, done.length, 1); done.push(a.time = t); } }
   if (c.hit > 3) hits++;
   s = S.advance(route, s, c.x, c.z).s; t += DT;
   assert(Number.isFinite(c.x + c.z + c.yaw + c.vx));
@@ -314,3 +314,21 @@ while ((s < route.line || rivals.some(a => a.v > 0 || a.time == null)) && t < 40
 for (const [i, a] of rivals.entries()) for (const b of rivals.slice(i + 1)) assert(Math.abs(a.s - b.s) > a.spec.long && a.s > route.line && b.lat > 0.9, `rivals of ${rivals.map(a => [a.s, a.stop, a.v, a.lat])} parked at ${a.s} and ${b.s}`);
 assert(s >= route.line, `driver stuck at ${s} of ${route.length}`);
 console.log(`ok  route ${Math.round(route.line)} m, driver ${t.toFixed(1)} s, rivals ${done.map(x => x.toFixed(1))}, on road ${(100 * onRoad / n).toFixed(0)}%, hard hits ${hits}, buildings ${kept.length} (${invented.length} invented)`);
+// Rivals: round a parked lorry and past one coming the other way, without touching anything, within the tyres' grip; a bump costs both sides speed.
+{
+  const lorry = VEHICLES.find(v => v.id === 'truck'), pack = [0.5, 0.57, 0.64].map((k, i) => S.newRival(30 - i * 9, i % 2 ? 1.6 : -1.6, k, car)), wall = { s: 150, v: 0, lat: -1.8, spec: lorry }, coming = { s: 420, v: -9, lat: 1.8, spec: lorry };
+  let t = 0, hard = 0, steps = 0;
+  for (; pack.some(a => a.s < route.line) && t < 300; t += DT) {
+    const others = [...pack, wall, coming]; coming.s += coming.v * DT;
+    pack.forEach((a, i) => {
+      const { yaw, v } = a; S.stepRival(a, route, others, DT); steps++; assert(a.v <= car.top && Number.isFinite(a.x + a.z + a.yaw));
+      if (t > 0 && Math.abs(S.wrap(a.yaw - yaw)) / DT * v > car.grip * S.G) hard++;
+      for (const o of others) assert(o === a || Math.abs(o.s - a.s) > (o.spec.long + car.long) / 2 - 0.5 || Math.abs(o.lat - a.lat) > (o.spec.wide + car.wide) / 2 - 0.2, `rival ${i} drives through something at ${a.s}, ${a.lat}`);
+    });
+  }
+  assert(t < 300, `rivals stuck at ${pack.map(a => a.s)}`); assert(hard < steps * 0.02, `beyond the grip in ${hard} of ${steps} steps`);
+  const a = S.newRival(100, 0, 0.6, car); S.stepRival(a, route, [a], 0); a.v = 10; const c = S.newCar(a.x - Math.sin(a.yaw) * 4, a.z - Math.cos(a.yaw) * 4, a.yaw, car); c.vx = 20; S.collideRival(c, a);
+  assert(a.v > 14 && c.vx < 16, `a bump from behind: ${a.v}, ${c.vx}`);
+  const seen = S.onRoute(route, [a], [{ x: a.x, z: a.z, yaw: a.yaw + Math.PI, v: 8, spec: car }]); assert(Math.abs(seen[0].s - 100) < 1.5 && seen[0].v < -7.9 && Math.abs(seen[0].lat) < 0.6, JSON.stringify(seen));
+  console.log(`ok  rivals go round what is in the way, ${t.toFixed(0)} s`);
+}
