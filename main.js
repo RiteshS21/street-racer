@@ -589,6 +589,7 @@ function showResult() {
     statItem('Peak heat', `${Math.round(st.maxHeat * 100)}%`),
   );
   $('again').textContent = race.caught ? 'Drive on' : 'Race again'; $('new').textContent = race.caught ? 'Menu' : 'New race';
+  $('roam').hidden = race.caught;
   if (race.caught) {
     $('place').textContent = 'Caught by the police';
     $('table').replaceChildren(...town.police.offences.map(o => Object.assign(document.createElement('li'), { textContent: o.words + (o.times > 1 ? `, ${o.times} times` : '') })));
@@ -601,6 +602,24 @@ function showResult() {
     if (!i) li.className = 'you'; return li;
   }));
   $('result').hidden = false; $('again').focus();
+}
+function continueRoaming() {
+  if (!race || race.caught) return;
+  town.mode = 'free';
+  race.free = true; race.finish = null; race.off = false; race.rivals = []; race.gap = null; race.best = undefined; race.chase = 0;
+  race.limiter = picked('style', STYLES).limiter;
+  cars.forEach((c, i) => { c.root.visible = !i; });
+  ghostMesh.visible = false;
+  town.world.traverse(o => { if (o.userData.course) o.visible = false; });
+  town.traffic.bothWays = false;
+  town.police.clear();
+  ensurePatrol(town).catch(console.warn);
+  if (picked('crowd', TRAFFIC) !== TRAFFIC.none) town.fleet.load().catch(console.warn);
+  town.peds = createPedestrians(town.roadGrid, town.walls, { count: PHONE ? 56 : 110, racing: false, route: null });
+  town.peds.fill(racer(race.me));
+  $('result').hidden = true; $('change').hidden = false; $('choose').append($('setup')); $('hud').hidden = false;
+  text('pos', ''); text('time', ''); text('gap', ''); text('count', ''); text('left', 'Free roam');
+  $('roam').hidden = true;
 }
 
 /* ---------- camera and HUD ---------- */
@@ -757,7 +776,7 @@ function drawHud() {
   text('pos', race.free ? '' : `${place()}/4`);
   text('time', race.free ? '' : S.clock(max(0, race.finish ?? time)));
   text('gap', race.gap !== null ? `${abs(race.gap).toFixed(1)} s ${race.gap < 0 ? 'ahead' : 'behind'}` : race.best ? `best ${S.clock(race.best[1])}` : ''); $('gap').classList.toggle('ahead', race.gap < 0);
-  text('left', race.free ? 'Free ride' : `${max(0, Math.round(town.route.line - race.s))} m to go`);
+  text('left', race.free ? 'Free roam' : `${max(0, Math.round(town.route.line - race.s))} m to go`);
   text('street', race.street?.name || (race.street ? 'Unnamed road' : 'Off road'));
   text('count', race.free ? '' : time < 0 ? String(min(3, ceil(-time))) : time < 1 ? 'Go' : '');
   const { police } = town, limit = race.free && race.street ? limitOf(race.street) : 0;
@@ -801,6 +820,7 @@ function streamMap(budget) {
   sight = level > 2 ? 300 : S.clamp(sight + (calls > 700 ? -3 : calls < 550 ? 1 : 0), 300, 600);
   plain.length = 0;
   for (const s of town.stream.built.values()) {
+    if (town.mode === 'free' && !s.courseOff) { s.group.traverse(o => { if (o.userData.course) o.visible = false; }); s.courseOff = true; }
     const d = max(abs(s.x - me.x), abs(s.z - me.z));
     s.detail.visible = d < sight;
     s.trees.visible = d < 300; s.lightTrees.visible = !s.trees.visible; // tree shadows end before this
@@ -1150,8 +1170,9 @@ async function warmUp() {
 
 async function play(getPlace) {
   stopAmbient();
-  const buttons = document.querySelectorAll('#start button');
-  buttons.forEach(b => { b.disabled = true; });
+  $('place-list').hidden = true;
+  const controls = document.querySelectorAll('#start button, #place-q');
+  controls.forEach(b => { b.disabled = true; });
   startAudio();
   try {
     say('Finding where you are…');
@@ -1178,7 +1199,7 @@ async function play(getPlace) {
     if (mode === 'race') {
       const ends = lastEnds(readRuns(saved('best')), net, here);
       route = await pickRoute(map, net, route, land, ends && S.routeBetween(net, ...ends));
-      if (!route) { say(''); buttons.forEach(b => { b.disabled = false; }); return; }
+      if (!route) { say(''); controls.forEach(b => { b.disabled = false; }); return; }
       say('Building your race…'); await pause(50);
     }
     map.buildings = S.clearRoute(map.buildings, route);
@@ -1188,10 +1209,10 @@ async function play(getPlace) {
     town = { mode, route, routePath, here, course: courseOf(route, net, here), ...await buildWorld(land), ...made };
     const sections = await splitInWorker(map, -KNOWN, -KNOWN, 2 * KNOWN), racing = mode === 'race'; S.widenRoute(route, sections.flatMap(s => s.roads), sections.flatMap(s => s.buildings));
     town.stream = createStream(sections, {
-      ask: askRegion(here.latitude, here.longitude), build: s => buildSection(s, town, racing ? route : null), drop: s => dropSection(s, town),
+      ask: askRegion(here.latitude, here.longitude), build: s => buildSection(s, town, town.mode === 'race' ? route : null), drop: s => dropSection(s, town),
       ready: s => land.ready((s.i + 0.5) * SECTION, (s.j + 0.5) * SECTION, SECTION / 2 + REACH) });
     town.traffic = createTraffic(town.roadGrid, { left: drivesLeft(here.latitude, here.longitude), count: racing ? 14 : PHONE ? 20 : 40, busy: busyness(here.longitude), bothWays: racing,
-      open: s => !racing || [0, 0.5, 1].every(k => S.onCourse(route, S.lerp(s.ax, s.bx, k), S.lerp(s.az, s.bz, k), -2)) }); // a race closes the side streets
+      open: s => town.mode !== 'race' || [0, 0.5, 1].every(k => S.onCourse(route, S.lerp(s.ax, s.bx, k), S.lerp(s.az, s.bz, k), -2)) }); // a race closes the side streets
     town.peds = createPedestrians(town.roadGrid, town.walls, { count: PHONE ? 56 : 110, racing, route });
     town.loose = createLoose(town.height, town.walls);
     town.police = createPolice(town.walls, () => town.traffic.left, town.roadGrid);
@@ -1214,7 +1235,7 @@ async function play(getPlace) {
   } catch (e) {
     console.error(e);
     say(e.message, true);
-    buttons.forEach(b => { b.disabled = false; });
+    controls.forEach(b => { b.disabled = false; });
   }
 }
 // For finding faults on someone else's computer: add ?debug to the address, then read `game` in the browser console.
@@ -1275,10 +1296,65 @@ function startAmbient() {
 startAmbient();
 // Unpacked while the player is still choosing. If it fails, play() meets the same error and shows it.
 setTimeout(() => makeGear().catch(console.warn), 100);
+function parseCoords(raw) {
+  const m = raw.match(/^\s*(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)\s*$/);
+  if (!m) return null;
+  const lat = +m[1], lon = +m[2];
+  return abs(lat) <= 85 && abs(lon) <= 180 ? { latitude: lat, longitude: lon, accuracy: 0 } : null;
+}
+async function geocodePlace(q) {
+  const dedupe = list => { const seen = new Set(); return list.filter(h => h.label && !seen.has(h.label) && seen.add(h.label)).slice(0, 5); };
+  try {
+    const r = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=6&language=en&format=json`, { signal: AbortSignal.timeout(8000) });
+    if (r.ok) {
+      const hits = ((await r.json()).results ?? []).map(h => ({ label: [h.name, h.admin1, h.country].filter(Boolean).join(', '), lat: +h.latitude, lon: +h.longitude }));
+      if (hits.length) return dedupe(hits);
+    }
+  } catch { /* fall through to Nominatim for addresses/landmarks */ }
+  const r = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=8&accept-language=en&q=${encodeURIComponent(q)}`, { signal: AbortSignal.timeout(10000) });
+  if (!r.ok) throw new Error(`Location search failed (${r.status}). Try again in a moment, or enter lat, lon coordinates.`);
+  return dedupe((await r.json()).map(h => ({ label: h.display_name, lat: +h.lat, lon: +h.lon })));
+}
+async function searchPlace(e) {
+  e.preventDefault();
+  const input = $('place-q'), list = $('place-list'), q = input.value.trim();
+  list.hidden = true; list.replaceChildren();
+  if (!q) { say('Type a city, address, or coordinates first.', true); input.focus(); return; }
+  const direct = parseCoords(q);
+  if (direct) { play(async () => direct); return; }
+  const btn = $('place-go'); btn.disabled = true; input.disabled = true;
+  let started = false;
+  say(`Searching for “${q}”…`);
+  try {
+    const hits = await geocodePlace(q);
+    if (!hits.length) { say(`No place found for “${q}”. Try a city name or coordinates.`, true); return; }
+    if (hits.length === 1) {
+      const h = hits[0]; input.value = h.label; started = true;
+      play(async () => ({ latitude: h.lat, longitude: h.lon, accuracy: 0 }));
+      return;
+    }
+    say('Pick a matching location:');
+    list.replaceChildren(...hits.map(h => {
+      const li = document.createElement('li'), b = document.createElement('button');
+      b.type = 'button'; b.role = 'option'; b.textContent = h.label;
+      b.onclick = () => { input.value = h.label; list.hidden = true; play(async () => ({ latitude: h.lat, longitude: h.lon, accuracy: 0 })); };
+      li.append(b); return li;
+    }));
+    list.hidden = false; list.querySelector('button')?.focus();
+  } catch (err) {
+    console.warn(err);
+    say(err.message || 'Location search is unavailable right now.', true);
+  } finally {
+    if (!started && !$('start').hidden && !race) { btn.disabled = false; input.disabled = false; }
+  }
+}
+$('place-form').addEventListener('submit', searchPlace);
+$('place-q').addEventListener('keydown', e => { if (e.key === 'Escape') { $('place-list').hidden = true; say(''); } });
 $('go').addEventListener('click', () => play(locate));
-say(''); $('choose').hidden = false; for (const id of ['go', 'demo']) $(id).disabled = false; // until here the page was still arriving
+say(''); $('choose').hidden = false; for (const id of ['go', 'demo', 'place-q', 'place-go']) $(id).disabled = false; // until here the page was still arriving
 $('demo').addEventListener('click', () => play(async () => MONACO));
 $('again').addEventListener('click', async () => { $('again').disabled = true; try { const at = race.caught && race.me; await chooseCars(); startRace(); if (at) renew(at); } finally { $('again').disabled = false; } });
+$('roam').addEventListener('click', continueRoaming);
 $('change').addEventListener('click', () => { $('change').hidden = true; $('swap').append($('setup')); $('garage').querySelector(':checked').focus(); });
 $('menu').addEventListener('click', () => { setPaused(true); $('menu').blur(); });
 $('new').addEventListener('click', () => location.reload());

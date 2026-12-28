@@ -7,9 +7,9 @@ A racing game in your browser, on the real streets around you.
 ## How to play
 
 1. Choose a mode and a vehicle.
-   - **Race:** pick the start and the finish on a map, then beat three rivals. They drive the same type of vehicle as you, with the same engine and tyres; they brake for corners, overtake, and make small mistakes. A rival far ahead of you eases off, the slowest one most. The side streets are closed, so nobody can leave the course. The game remembers your best run on each course, for each vehicle, weather, traffic and driving style: next time you see on the way how far ahead or behind you are, and a green dot on the map drives your best run. **Same race as last time** brings back the last course.
-   - **Free ride:** no rivals and no finish. Go wherever you like; the map keeps loading ahead of you. Break a traffic law and the police come. The game remembers your longest escape.
-2. Click **Use my location** and allow location access, or click **Drive in Monaco**.
+   - **Race:** pick the start and the finish on a map, then beat three rivals. They drive the same type of vehicle as you, with the same engine and tyres; they brake for corners, overtake, and make small mistakes. A rival far ahead of you eases off, the slowest one most. The side streets are closed, so nobody can leave the course. The game remembers your best run on each course, for each vehicle, weather, traffic and driving style: next time you see on the way how far ahead or behind you are, and a green dot on the map drives your best run. **Same race as last time** brings back the last course. When you finish, you can **Continue roaming** right from the finish line.
+   - **Free roam:** no rivals and no finish. Go wherever you like; the map keeps loading ahead of you. Break a traffic law and the police come. The game remembers your longest escape.
+2. Click **Use my location** and allow location access, click **Drive in Monaco**, or type any city, address, or `lat, lon` coordinates and click **Drive there**.
 
 Streets that have a name on the map have signs with it.
 
@@ -42,8 +42,8 @@ A gamepad works too, if the browser knows its buttons: left stick to steer, righ
 - **Crashes:** a hard hit throws sparks and dust and shakes the camera. The shaking stays off if your system asks for less motion; the camera then doesn't turn further into bends or widen its view with speed either.
 - **Motion blur:** a box in the menu. It starts switched off if your system asks for less motion.
 - **Traffic:** as it is now, empty streets, light, rush hour or traffic jam. Only "as it is now" uses the time of day or live speeds.
-- **Driving style:** calm (gentle; keeps to the speed limit in a free ride), normal, sporty (stronger, sharper) or drift (the tail slides out on the gas).
-- **Police, in a free ride only:** they come after you for speeding by more than 10 km/h, driving into a vehicle, staying on the wrong side, or going the wrong way in a one-way street. A message warns you first, and behind a sign with a lower limit you have time to brake. The stars show how serious it is: one car follows you, a second cuts you off through the side streets, a third helps to box you in. A long chase or more offences add a star. Take side streets until they can't see you, and stay hidden for 8 to 12 seconds to get away; on the map their dots turn pale while they search. Stand still next to them and you are caught. The game doesn't know red lights. Speed limits come from the map; where it has none, the game uses a usual limit for that kind of street.
+- **Driving style:** calm (gentle; keeps to the speed limit in free roam), normal, sporty (stronger, sharper) or drift (the tail slides out on the gas).
+- **Police, in free roam only:** they come after you for speeding by more than 10 km/h, driving into a vehicle, staying on the wrong side, or going the wrong way in a one-way street. A message warns you first, and behind a sign with a lower limit you have time to brake. The stars show how serious it is: one car follows you, a second cuts you off through the side streets, a third helps to box you in. A long chase or more offences add a star. Take side streets until they can't see you, and stay hidden for 8 to 12 seconds to get away; on the map their dots turn pale while they search. Stand still next to them and you are caught. The game doesn't know red lights. Speed limits come from the map; where it has none, the game uses a usual limit for that kind of street.
 
 ## Traffic
 

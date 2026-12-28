@@ -91,9 +91,9 @@ await Promise.all([
     await page.waitForFunction(() => document.querySelector('#warn').textContent.includes('map ends here'), null, { timeout: 30000 });
     assert.deepEqual(errors, []); console.log(`ok  Monaco: ${pieces} pieces, ${covers} with manhole covers`);
   }),
-  open(soft, null, async page => { // a free ride: no plan, no rivals, no course
+  open(soft, null, async page => { // a free roam: no plan, no rivals, no course
     await page.check('#modes input[value=free]', { force: true }); await page.click('#demo'); await page.waitForSelector('#hud:not([hidden])', { timeout: 70000 });
-    assert(await page.evaluate(() => { let boards = 0; for (const s of game.town.stream.built.values()) s.group.traverse(o => { boards += o.renderOrder === -5.2; }); return !boards && game.race.free && !game.race.rivals.length && !game.cars[1].root.visible && document.querySelector('#left').textContent === 'Free ride'; }));
+    assert(await page.evaluate(() => { let boards = 0; for (const s of game.town.stream.built.values()) s.group.traverse(o => { boards += o.renderOrder === -5.2; }); return !boards && game.race.free && !game.race.rivals.length && !game.cars[1].root.visible && document.querySelector('#left').textContent === 'Free roam'; }));
     // A lake is near but hidden behind trees: after a few pictures the scene is no longer drawn a second time for its mirror. In the rain the street needs that.
     const calls = (weather, n) => page.evaluate(async ([weather, n]) => { const { renderer } = game; renderer.setAnimationLoop(null); game.setWeather(game.WEATHER[weather], game.HOURS.day); game.setQuality(1); const out = [];
       for (let i = 0; i < n; i++) { game.draw(); out.push(renderer.info.render.calls); await new Promise(r => setTimeout(r)); } const error = renderer.getContext().getError(); game.setQuality(9); renderer.setAnimationLoop(game.frame); return { water: game.cinema.water !== null, error, less: out.at(-1) / out[0] }; }, [weather, n]);
@@ -132,7 +132,7 @@ await Promise.all([
     // A crash that throws the car round turns the view only gently, from every seat.
     const jerk = await page.evaluate(() => { const { camera } = game, { me } = game.race; me.vx = me.vy = 0; return Math.max(...Array.from({ length: 40 }, () => { const was = camera.quaternion.clone(); game.view(1 / 60); const settled = was.angleTo(camera.quaternion); me.yaw += 0.15; return settled * 60; })); });
     assert(jerk < 4.5, `the view turns ${jerk} rad/s`);
-    console.log('ok  free ride, cones, night, lights, rain, police, gamepad and touch');
+    console.log('ok  free roam, cones, night, lights, rain, police, gamepad and touch');
   }),
   (async () => {
     let asked = false;

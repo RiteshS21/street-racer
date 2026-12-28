@@ -488,13 +488,14 @@ function* squares(pts, x, z, size) {
 const SMALL = new Set(['barrier', 'guard', 'doors', 'slabs', 'rails']), LINES = new Set(['covers', 'paint', 'kerb', 'tracks']); // these, lamps and parked cars are only drawn nearby. LINES too, and they are not worth mirroring
 // Builds one section of the map a little at a time: every `yield` is a chance to go and draw a frame.
 // route: the race course, null in a free ride.
-export function* buildSection(section, { world, land, grounds, roadGrid, walls, parked }, route) {
+export function* buildSection(section, env, route) {
+  const { world, land, grounds, roadGrid, walls, parked } = env;
   seed = 1 + abs(section.i * 7919 + section.j * 104729) % 2147483646;
   const group = new THREE.Group(), detail = new THREE.Group(), trees = new THREE.Group(), lightTrees = new THREE.Group(), lines = new THREE.Group(), segments = [], path = new Path2D();
   const x0 = section.i * SECTION, z0 = section.j * SECTION, covered = section.buildings.reduce((sum, { pts }) => sum + abs(THREE.ShapeUtils.area(pts.map(([x, y]) => ({ x, y })))), 0) / SECTION ** 2;
   const urban = min(1, covered / 0.25); // dense towns are paved between buildings, suburbs and open country are grass
   const add = (to, meshes) => { for (const m of meshes) { m.matrixAutoUpdate = false; m.updateMatrix(); to.add(m); } };
-  const put = (soup, name, order) => { if (!soup.idx.length) return; const m = soup.mesh(mats[name], order); if (order === undefined) m.castShadow = true; add(LINES.has(name) ? lines : SMALL.has(name) ? detail : group, [m]); };
+  const put = (soup, name, order, courseOnly = false) => { if (!soup.idx.length) return; const m = soup.mesh(mats[name], order); if (order === undefined) m.castShadow = true; if (courseOnly) m.userData.course = true; add(LINES.has(name) ? lines : SMALL.has(name) ? detail : group, [m]); };
   // Streets here and just outside, for keeping things off them. Walls here only; both also go into the shared grids that the cars use.
   const near = new S.SegmentGrid(), local = new S.SegmentGrid();
   const wall = (a, b, data) => { local.add(a, b, data); segments.push([walls, walls.add(a, b, data)]); };
@@ -551,7 +552,7 @@ export function* buildSection(section, { world, land, grounds, roadGrid, walls, 
   put(pave, 'pave', -7); yield; put(kerb.tint(0xa9a59c).join(gutter.tint(0x24242a)), 'kerb', -6); yield; put(road, 'road', -5.8); yield;
   put(edge, 'edge', -5.7); put(inner, 'inner', -5.6); yield; put(paint, 'paint', -5.5); put(tracks, 'tracks', -5.4); yield;
 
-  if (route) yield* addCourse(section, route, put, m => add(group, [m]), near, height);
+  if (route && env.mode !== 'free') yield* addCourse(section, route, (s, n, o) => put(s, n, o, true), m => { m.userData.course = true; add(group, [m]); }, near, height);
   // The part of the race course in this section. Nothing may stand on it.
   const here = { pts: [], half: [] }, course = (x, z, margin) => S.onCourse(here, x, z, margin);
   route?.pts.forEach(([x, z], k) => { if (x > x0 - 20 && x < x0 + SECTION + 20 && z > z0 - 20 && z < z0 + SECTION + 20) { here.pts.push([x, z]); here.half.push(route.half[k]); } });
