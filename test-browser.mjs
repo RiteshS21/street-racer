@@ -112,6 +112,9 @@ await Promise.all([
     await page.setViewportSize({ width: 640, height: 360 }); await page.addStyleTag({ content: '#pads{display:flex!important}' }); const at2 = name => page.getByText(name, { exact: true }).boundingBox().then(b => [b.x + b.width / 2, b.y + b.height / 2]), left = await at2('Left'), right = await at2('Right');
     await page.mouse.move(...left); await page.mouse.down(); await steers(0.55, 0.65); await page.mouse.move(left[0] * 0.25 + right[0] * 0.75, right[1]); await steers(-0.4, -0.2); await page.mouse.move(...right); await steers(-0.65, -0.55); await page.mouse.up(); await steers(-0.02, 0.02);
     await page.mouse.move(...await at2('Gas')); await page.mouse.down(); await page.waitForFunction(() => game.race.gas === 1); await page.mouse.move(...await at2('Brake')); await page.waitForFunction(() => game.race.gas === 0 && game.race.braking); await page.mouse.up(); await page.waitForFunction(() => !game.race.braking);
+    // A crash that throws the car round turns the view only gently, from every seat.
+    const jerk = await page.evaluate(() => { const { camera } = game, { me } = game.race; me.vx = me.vy = 0; return Math.max(...Array.from({ length: 40 }, () => { const was = camera.quaternion.clone(); game.view(1 / 60); const settled = was.angleTo(camera.quaternion); me.yaw += 0.15; return settled * 60; })); });
+    assert(jerk < 4.5, `the view turns ${jerk} rad/s`);
     console.log('ok  free ride, cones, night, lights, rain, police, gamepad and touch');
   }),
   (async () => {

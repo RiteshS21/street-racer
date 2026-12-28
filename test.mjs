@@ -334,6 +334,11 @@ for (const r of map.roads) for (let i = 1; i < r.pts.length; i++) roads.add(r.pt
   assert(items.slice(0, 6).every(o => moved(o) > 1), `not thrown: ${items.map(o => moved(o).toFixed(1))}`); assert(moved(items[6]) < 0.05, 'the bin at the side stays'); assert(hit >= 9 && hit <= 4 * 3 + 16 + 9, `hit ${hit} kg`);
   for (const o of items) { const up = o.p.y - height(o.p.x, o.p.z); assert(o.p.z < 60.5 || Math.abs(o.p.x) > 20, `${o.kind} went through the wall`); assert(up > 0.05 && up < 0.8 && !o.awake, `${o.kind} is ${up} m above the ground, awake ${o.awake}`); }
   loose.reset(); assert(items.every(o => moved(o) < 1e-6)); loose.step(DT, [], [me], me); assert.equal(loose.known.size, 0); assert(KINDS.bin.mass > KINDS.cone.mass);
+  { // a bin knocked over the border rests there when the next section is unloaded
+    const size = SECTION, one = { x: 0, z: 0, segments: [], loose: [{ kind: 'bin', x: size / 2 + 2, z: 0, yaw: 0 }] }, next = { x: size, z: 0, segments: [], loose: [] }, l = createLoose(() => 0, grid); l.start(RAPIER);
+    for (let i = 0; i < 9; i++) l.step(1 / 30, [one, next], [me], me); const [bin] = l.known.get(one).items; bin.body.wakeUp();
+    for (let i = 0; i < 90; i++) { l.step(1 / 30, [one], [me], me); assert(moved(bin) < 0.1, `it falls: ${moved(bin)} m`); } assert(!bin.awake);
+  }
   console.log('ok  cones, bins and signs');
 }
 const kept = S.clearRoute(map.buildings, route), invented = S.inventBuildings({ ...map, buildings: kept }, route);

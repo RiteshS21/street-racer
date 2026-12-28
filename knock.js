@@ -66,6 +66,7 @@ export function createLoose(height, walls) {
       for (const { fixed, items } of known.values()) if (fixed) for (const o of items) {
         if (o.body.isSleeping()) { o.awake = false; continue; }
         const { x, y, z } = o.body.translation(), low = height(x, z);
+        if (![...known].some(([s, e]) => e.fixed && max(abs(x - s.x), abs(z - s.z)) <= SECTION / 2)) { o.body.setTranslation(o.p, false); o.body.setRotation(o.q, false); o.body.setLinvel({ x: 0, y: 0, z: 0 }, false); o.body.setAngvel({ x: 0, y: 0, z: 0 }, false); o.body.sleep(); o.awake = false; continue; } // it lies in the next section, whose ground is gone
         if (!o.awake) { o.awake = true; if (hypot(x - me.x, z - me.z) < me.spec.long / 2 + 1.5) hit += KINDS[o.kind].mass; }
         if (y < low - 0.3) { o.body.setTranslation({ x, y: low + 0.6, z }, true); o.body.setLinvel({ x: 0, y: 0, z: 0 }, true); } // squeezed into the ground
         o.p.copy(o.body.translation()); o.q.copy(o.body.rotation());

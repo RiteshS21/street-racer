@@ -336,13 +336,13 @@ function startRace() {
   for (const a of race.rivals) S.stepRival(a, route, race.rivals, 0); // puts it in its place, and works out the racing line before the race is on
   const clear = freely ? 60 : 150; traffic.clear(p.x, p.z, clear); traffic.fill(racer(race.me), clear); // nobody drives into the starting grid during the countdown
   camPos.set(p.x - sin(p.yaw) * 7, 2.4, p.z - cos(p.yaw) * 7);
-  camYaw = p.yaw; town.effects.clear(); town.loose.reset();
+  camYaw = eyeYaw = p.yaw; town.effects.clear(); town.loose.reset();
   $('result').hidden = true; $('change').hidden = false; $('choose').append($('setup'));
   $('hud').hidden = false; cars.forEach((c, i) => { c.root.visible = !i || !freely; });
 }
 // The player as the traffic sees them: speed over the ground, as one number.
 const racer = c => c.v === undefined ? { x: c.x, z: c.z, yaw: c.yaw, v: c.vx, spec: c.spec } : c;
-function renew(p) { race.me = S.newCar(p.x, p.z, p.yaw, race.me.spec); town.traffic.clear(p.x, p.z, 12); }
+function renew(p) { race.me = S.newCar(p.x, p.z, p.yaw, race.me.spec); camYaw = eyeYaw = p.yaw; town.traffic.clear(p.x, p.z, 12); }
 function putBack() {
   if (!race || race.time < 0 || race.finish || race.caught) return;
   const p = race.free ? nearestStreet() : S.routeAt(town.route, race.s);
@@ -426,13 +426,14 @@ function showResult() {
 }
 
 /* ---------- camera and HUD ---------- */
-const camPos = new THREE.Vector3(), look = new THREE.Vector3(); let camYaw = 0, camBack = 6, camRise = 1.95, aim = 0, jolt = 0; const still0 = matchMedia('(prefers-reduced-motion: reduce)');
+const camPos = new THREE.Vector3(), look = new THREE.Vector3(); let camYaw = 0, eyeYaw = 0, camBack = 6, camRise = 1.95, aim = 0, jolt = 0; const still0 = matchMedia('(prefers-reduced-motion: reduce)');
 let seat = 0, lead = 0; // seat: 0 behind the car, 1 further away, 2 from the driver's seat
 function nextView() { seat = (seat + 1) % 3; save('seat', String(seat)); }
 function moveCamera(dt) {
   const { me } = race, v = hypot(me.vx, me.vy);
   const heading = v > 3 && me.vx > 0 ? me.yaw + Math.atan2(me.vy, me.vx) * 0.6 : me.yaw;
-  camYaw += S.wrap(heading - camYaw) * (1 - Math.exp(-6 * dt));
+  const turn = (from, to, quick) => from + S.clamp(S.wrap(to - from) * (1 - Math.exp(-quick * dt)), -2.5 * dt, 2.5 * dt); // a crash throws the car round, but not the view
+  camYaw = turn(camYaw, heading, 6); eyeYaw = turn(eyeYaw, me.yaw, 20);
   lead = still0.matches ? 0 : S.lerp(lead, S.clamp(S.wrap(heading - camYaw) * 1.5, -0.2, 0.2), 1 - Math.exp(-4 * dt)); // looks into the bend, or a phone held upright shows little of it
   const { long, tall } = me.spec, far = seat === 1 ? 1 : 0, high = max(0, tall - 1.6) * 0.8 + far * 1.4;
   let back = long / 2 + 3.25 + high + far * 2.6 + v * 0.02;
@@ -452,7 +453,7 @@ function moveCamera(dt) {
   if (inside) camPos.set(me.x + sin(me.yaw) * (long / 2 - 1.1), here + tall * 0.75, me.z + cos(me.yaw) * (long / 2 - 1.1));
   camera.position.copy(camPos);
   sky.position.copy(camPos); // or you could drive out of it, into black
-  if (inside) camera.lookAt(look.set(camPos.x + sin(me.yaw + lead) * 6, camPos.y + aim - 0.3, camPos.z + cos(me.yaw + lead) * 6));
+  if (inside) camera.lookAt(look.set(camPos.x + sin(eyeYaw + lead) * 6, camPos.y + aim - 0.3, camPos.z + cos(eyeYaw + lead) * 6));
   else camera.lookAt(look.set(me.x + sin(camYaw + lead * 2) * 6, here + aim * 0.8 + 0.9 + high * 0.6, me.z + cos(camYaw + lead * 2) * 6));
   jolt = still0.matches ? 0 : max(jolt * Math.exp(-5 * dt), min(1, (me.hit - 1.5) / 12)); // a hit shakes the camera, the harder the more
   if (jolt > 0.02) { const t = race.time * 60; camera.position.y += sin(t * 1.3) * 0.16 * jolt; camera.rotateX(sin(t) * 0.022 * jolt); camera.rotateZ(sin(t * 0.7) * 0.03 * jolt); }
@@ -584,7 +585,7 @@ function frame(now) {
   for (let i = 0; i < steps; i++) tick(dt / steps);
   keepSmooth(dt);
   if (!Number.isFinite(race.me.x + race.me.z + race.me.yaw + race.me.vx)) { // a broken position would blank the picture and stop the game
-    const p = S.routeAt(town.route, race.s); renew(p); camYaw = p.yaw;
+    const p = S.routeAt(town.route, race.s); renew(p);
   }
   const { me } = race;
   placeCar(cars[0], me, me.vx, me.steer, dt);
@@ -816,7 +817,7 @@ setTimeout(() => makeGear().catch(console.warn), 100);
 $('go').addEventListener('click', () => play(locate));
 say(''); $('choose').hidden = false; for (const id of ['go', 'demo']) $(id).disabled = false; // until here the page was still arriving
 $('demo').addEventListener('click', () => play(async () => MONACO));
-$('again').addEventListener('click', async () => { $('again').disabled = true; try { const at = race.caught && race.me; await chooseCars(); startRace(); if (at) { renew(at); camYaw = at.yaw; } } finally { $('again').disabled = false; } });
+$('again').addEventListener('click', async () => { $('again').disabled = true; try { const at = race.caught && race.me; await chooseCars(); startRace(); if (at) renew(at); } finally { $('again').disabled = false; } });
 $('change').addEventListener('click', () => { $('change').hidden = true; $('swap').append($('setup')); $('garage').querySelector(':checked').focus(); });
 // shortcut: loads the page afresh, which also takes down the old course. The browser still has the map in its cache.
 for (const id of ['menu', 'new']) $(id).addEventListener('click', () => location.reload());
