@@ -88,17 +88,41 @@ export function makeClouds(sky, sunDir, small) {
         texColor = texColor * (1.0 - c.a) + c.rgb; }
       texColor = mix(texColor, haze * (1.0 + 0.35 * max(direction.y, 0.0)), veil); // a grey sky, the same grey as the distance
       gl_FragColor = vec4( min(`);
-  let back = 1, shown = 0, before = 0, piece = 0, wait = 0, first = true;
+  let back = 1, shown = 0, before = 0, piece = 0, wait = 0, first = true, fading = false;
+  const clearColor = new THREE.Color();
+  function clearTarget(renderer, t) {
+    const prev = renderer.getRenderTarget(), prevScissor = t.scissorTest, prevAlpha = renderer.getClearAlpha();
+    renderer.getClearColor(clearColor);
+    t.scissorTest = false;
+    renderer.setRenderTarget(t);
+    renderer.setClearColor(0, 0);
+    renderer.clear(true, false, false);
+    renderer.setClearColor(clearColor, prevAlpha);
+    renderer.setRenderTarget(prev);
+    t.scissorTest = prevScissor;
+  }
   return {
-    renew(renderer) { first = true; piece = wait = 0; do this.step(renderer); while (first); u.cloudA.value = u.cloudB.value; }, // at once, for a new light
+    renew(renderer) {
+      first = true; fading = false; piece = wait = 0;
+      clearTarget(renderer, targets[shown]);
+      u.cloudA.value = u.cloudB.value = targets[shown].texture;
+      u.cloudMix.value = 0;
+    }, // progressive across frames, never blocking the start
     step(renderer) {
+      if (fading) {
+        u.cloudMix.value = min(1, u.cloudMix.value + 0.05);
+        if (u.cloudMix.value >= 1) { fading = false; u.cloudA.value = u.cloudB.value; }
+        return;
+      }
       if (!first && wait++ % 4) return;
       const t = targets[back]; if (!piece) pass.uniforms.time.value = clock.value;
       t.scissor.set(piece % NX * W / NX, floor(piece / NX) * H / NY, W / NX, H / NY); pass.draw(renderer, t);
       piece++; if (!first) u.cloudMix.value = piece / tiles;
       if (piece < tiles) return;
+      const wasFirst = first;
       first = false; piece = 0; before = shown; shown = back; back = 3 - before - shown; if (back === before || back === shown) back = [0, 1, 2].find(i => i !== before && i !== shown);
       u.cloudA.value = targets[before].texture; u.cloudB.value = targets[shown].texture; u.cloudMix.value = 0;
+      if (wasFirst) fading = true;
     },
   };
 }

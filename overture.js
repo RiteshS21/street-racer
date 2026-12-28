@@ -1,6 +1,6 @@
 // The town around you from Overture Maps: OpenStreetMap plus Microsoft's and Google's satellite-traced buildings.
 // Everything comes back as OpenStreetMap-style elements, so parseMap reads it like a reply from the backup server.
-import { PMTiles } from 'pmtiles';
+import { FetchSource, PMTiles } from 'pmtiles';
 import { VectorTile } from '@mapbox/vector-tile';
 import { PbfReader } from 'pbf';
 
@@ -35,7 +35,13 @@ export async function fetchTown(lat, lon, radius, signal) {
 
   // Calls read(layers, tileX, tileY, toMap) for every tile of a theme that touches the area.
   async function theme(name, read) {
-    const { tiles, zoom } = await remember(name, async () => { const tiles = new PMTiles(STORE + newest + name + '.pmtiles'); return { tiles, zoom: (await until(signal, tiles.getHeader())).maxZoom }; }), n = 2 ** zoom;
+    const { tiles, zoom } = await remember(name, async () => {
+      // Chromium can serve truncated/corrupt bytes from concurrent 206 Range responses in its HTTP cache; pmtiles only disables it on Windows by default.
+      const source = new FetchSource(STORE + newest + name + '.pmtiles');
+      if (/Chrome|Chromium|Edg|OPR|Brave/.test(globalThis.navigator?.userAgent ?? '')) source.chromeWindowsNoCache = true;
+      const tiles = new PMTiles(source);
+      return { tiles, zoom: (await until(signal, tiles.getHeader())).maxZoom };
+    }), n = 2 ** zoom;
     const col = v => Math.floor((v + 180) / 360 * n), row = v => Math.floor((1 - Math.asinh(Math.tan(v * Math.PI / 180)) / Math.PI) / 2 * n);
     const jobs = [];
     for (let x = col(lon - dLon); x <= col(lon + dLon); x++) for (let y = row(lat + dLat); y <= row(lat - dLat); y++)

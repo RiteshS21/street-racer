@@ -19,5 +19,6 @@ export function lastEnds(list, net, here) {
   return list.map(([key]) => key.split('|')[0].split('-').map(h => ids.get(h))).find(ends => ends.length === 2 && ends.every(id => id !== undefined));
 }
 export function ghostAt(marks, t) { // metres from the start
-  const i = Math.max(0, marks.findLastIndex(m => m <= t)), next = marks[i + 1]; return MARK * (i + (next > marks[i] ? Math.max(0, t - marks[i]) / (next - marks[i]) : 0));
+  let i = marks.length - 1; while (i > 0 && marks[i] > t) i--; i = Math.max(0, i);
+  const next = marks[i + 1]; return MARK * (i + (next > marks[i] ? Math.max(0, t - marks[i]) / (next - marks[i]) : 0));
 }

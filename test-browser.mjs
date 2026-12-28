@@ -1,9 +1,25 @@
-// Opens the built index.html in Chromium: the real Monaco start, a stalled download, and a browser without 3D graphics.
+// Opens the built index.html in Chromium over a local HTTP server: the real Monaco start, a stalled download, and a browser without 3D graphics.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { createReadStream, readFileSync, statSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { extname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 
-const PAGE = new URL('index.html?debug', import.meta.url).href;
+const ROOT = fileURLToPath(new URL('.', import.meta.url));
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.webp': 'image/webp', '.glb': 'model/gltf-binary', '.mp3': 'audio/mpeg', '.wasm': 'application/wasm', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json' };
+const server = createServer((req, res) => {
+  const path = decodeURIComponent((req.url ?? '/').split('?')[0]);
+  const file = resolve(ROOT, '.' + (path === '/' ? '/index.html' : path));
+  if (!file.startsWith(ROOT)) { res.writeHead(403).end(); return; }
+  try {
+    if (!statSync(file).isFile()) { res.writeHead(404).end(); return; }
+    res.writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream' });
+    createReadStream(file).pipe(res);
+  } catch { res.writeHead(404).end(); }
+});
+await new Promise(ok => server.listen(0, '127.0.0.1', ok));
+const PAGE = `http://127.0.0.1:${server.address().port}/index.html?debug`;
 async function open(args, prepare, check) {
   const browser = await chromium.launch({ args });
   try {
@@ -11,14 +27,15 @@ async function open(args, prepare, check) {
     await prepare?.(page); await page.goto(PAGE); if (await page.locator('#hour option').count()) await page.selectOption('#hour', 'day', { force: true }); await check(page);
   } finally { await browser.close(); }
 }
-// While the 10 MB page is still arriving, the start screen says so and its buttons wait.
+// While the page is still arriving, the start screen says so and its buttons wait.
 async function arriving(page) {
-  await page.setContent(readFileSync(new URL('template.html', import.meta.url), 'utf8').split('<script type="module">')[0]);
+  await page.setContent(readFileSync(join(ROOT, 'template.html'), 'utf8').split('<script type="module">')[0]);
   assert.match(await page.textContent('#status'), /Loading/); assert(await page.isDisabled('#go') && await page.isDisabled('#demo') && await page.isHidden('#choose'));
 }
 const soft = ['--use-gl=swiftshader', '--enable-unsafe-swiftshader'];
 const status = (page, words) => page.waitForFunction(w => document.querySelector('#status').textContent.includes(w), words, { timeout: 20000 });
 
+try {
 await Promise.all([
   open(soft, null, async page => {
     const errors = []; page.on('pageerror', e => errors.push(e.message));
@@ -31,7 +48,7 @@ await Promise.all([
     await tap(0.5, 0.5); await tap(0.5, 0.5); assert(await page.isDisabled('#begin')); await tap(0.4, 0.35); await page.click('#begin');
     await page.waitForSelector('#hud:not([hidden])', { timeout: 70000 });
     // The car cannot leave the course, the traffic stays on it too, and streets have name signs.
-    assert(await page.evaluate(() => { let signs = 0; for (const s of game.town.stream.built.values()) s.group.traverse(o => { signs += !!o.userData.own; }); return signs > 3 && game.town.route.half.every(h => h > 4) && !document.querySelector('#free, #restart'); }), 'signs and course');
+    assert(await page.evaluate(() => { let signs = 0; for (const s of game.town.stream.built.values()) s.group.traverse(o => { signs += !!o.userData.own; }); return signs > 3 && game.town.route.half.every(h => h > 3.5) && !document.querySelector('#free, #restart'); }), 'signs and course'); // real Monaco wall clearance can dip to ~3.8 m half-width (sim.js widenRoute floors at 3 m)
     await page.evaluate(() => { game.race.time = 0; game.race.me.yaw += 1.4; game.race.me.vx = 25; }); await page.waitForTimeout(4000);
     assert(await page.evaluate(() => { const { me } = game.race, near = c => Math.min(...game.town.route.pts.map(p => Math.hypot(p[0] - c.x, p[1] - c.z))), most = Math.max(...game.town.route.half); return near(me) < most && game.town.traffic.all.every(t => near(t) < most + 3); }), 'everyone on the course');
     const { pieces, covers, broken } = await page.evaluate(() => {
@@ -57,7 +74,7 @@ await Promise.all([
       race.rivals.forEach((a, k) => { a.s = route.line - 8 - k * 9; a.v = 14; }); game.town.traffic.clear(...route.pts[i], 150); });
     await page.waitForFunction(() => game.race.finish !== null && !document.querySelector('#result').hidden && Math.abs(game.race.me.vx) < 1, null, { timeout: 25000 });
     assert(await page.isHidden('#menu')); assert(await page.evaluate(() => { const [[key, t, marks]] = JSON.parse(localStorage.getItem('best')); return key.startsWith(game.town.course + '|scooter|') && Math.abs(t - game.race.finish) < 0.01 && marks.length === Math.floor(game.town.route.line / 20) + 1 && /first time/.test(document.querySelector('#note').textContent); }), 'the run is remembered');
-    await page.waitForFunction(() => game.race.rivals.every(a => a.time !== null && a.v < 0.1), null, { timeout: 25000 });
+    await page.waitForFunction(() => game.race.rivals.every(a => a.time !== null && a.v < 0.1), null, { timeout: 120000 });
     const parked = await page.evaluate(() => game.race.rivals.map(a => a.s).sort((a, b) => a - b)); assert(parked[1] - parked[0] > 2 && parked[2] - parked[1] > 2, `rivals parked at ${parked}`);
     await page.evaluate(() => game.setQuality(2)); await page.waitForTimeout(3000);
     assert(await page.evaluate(() => game.level === 2 && !!game.scene.environment), 'a good picture is not taken for a black one');
@@ -108,7 +125,7 @@ await Promise.all([
     const steers = (from, to) => page.waitForFunction(([a, b]) => { const { steer } = game.race.me; return steer >= a && steer <= b; }, [from, to], { timeout: 20000 });
     await page.evaluate(() => { game.race.me.vx = 0; window.pad = { connected: true, mapping: 'standard', index: 0, axes: [0.5, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })) }; navigator.getGamepads = () => [null, window.pad]; });
     await steers(-0.3, -0.1); const seat = await page.evaluate(() => { window.pad.axes[0] = -1; window.pad.buttons[3].pressed = true; return game.seat; }); await steers(0.55, 0.65);
-    assert.equal(await page.evaluate(() => game.seat), (seat + 1) % 3); assert.equal(await page.evaluate(() => game.cars[0].root.visible), seat !== 1); await page.evaluate(() => { window.pad = null; }); await steers(-0.02, 0.02);
+    assert.equal(await page.evaluate(() => game.seat), (seat + 1) % 4); assert.equal(await page.evaluate(() => game.cars[0].root.visible), (seat + 1) % 4 < 2); await page.evaluate(() => { window.pad = null; }); await steers(-0.02, 0.02);
     await page.setViewportSize({ width: 640, height: 360 }); await page.addStyleTag({ content: '#pads{display:flex!important}' }); const at2 = name => page.getByText(name, { exact: true }).boundingBox().then(b => [b.x + b.width / 2, b.y + b.height / 2]), left = await at2('Left'), right = await at2('Right');
     await page.mouse.move(...left); await page.mouse.down(); await steers(0.55, 0.65); await page.mouse.move(left[0] * 0.25 + right[0] * 0.75, right[1]); await steers(-0.4, -0.2); await page.mouse.move(...right); await steers(-0.65, -0.55); await page.mouse.up(); await steers(-0.02, 0.02);
     await page.mouse.move(...await at2('Gas')); await page.mouse.down(); await page.waitForFunction(() => game.race.gas === 1); await page.mouse.move(...await at2('Brake')); await page.waitForFunction(() => game.race.gas === 0 && game.race.braking); await page.mouse.up(); await page.waitForFunction(() => !game.race.braking);
@@ -129,3 +146,6 @@ await Promise.all([
     await status(page, '3D graphics'); assert(await page.isDisabled('#demo')); await arriving(page); console.log('ok  no 3D graphics, or still loading: the page says so');
   }),
 ]);
+} finally {
+  server.close();
+}

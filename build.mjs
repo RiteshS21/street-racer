@@ -1,7 +1,7 @@
 // Bundles everything into one file, index.html, that needs no server-side parts.
 import { build } from 'esbuild';
 import { readFileSync, writeFileSync } from 'node:fs';
-const bundle = async (file, more) => (await build({ entryPoints: [file], bundle: true, minify: true, write: false, format: 'esm', target: 'es2022', loader: { '.glb': 'binary', '.mp3': 'binary', '.webp': 'dataurl' }, ...more })).outputFiles[0].text;
+const bundle = async (file, more) => (await build({ entryPoints: [file], bundle: true, minify: true, write: false, format: 'esm', target: 'es2022', ...more })).outputFiles[0].text;
 const js = (await bundle('main.js', { define: { WORKER_CODE: JSON.stringify(await bundle('worker.js', { format: 'iife' })) } })).replaceAll('</script', '<\\/script');
 // The physics engine for loose things comes in its own file, which the game loads after the start.
 const rapier = await build({ stdin: { contents: "export * from '@dimforge/rapier3d-compat'", resolveDir: '.' }, bundle: true, minify: true, write: false, format: 'iife', globalName: 'RAPIER' });

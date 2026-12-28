@@ -77,26 +77,27 @@ export function makeEffects(most) {
     for (const v of vehicles) {
       if (v.beacon) for (const side of [-1, 1]) { // the police car's red and blue lamps, one after the other
         if ((blink * 4 | 0) % 2 || (blink < 0.5) !== (side < 0)) continue;
-        p.set(v.x + cos(v.yaw) * side * 0.42, ground(v.x, v.z)[0] + v.spec.tall + 0.12, v.z - sin(v.yaw) * side * 0.42); away.copy(camera.position).sub(p); const d = away.length(); p.addScaledVector(away, 0.15 / d);
+        p.set(v.x + cos(v.yaw) * side * 0.42, ground(v.x, v.z)[0] + v.spec.tall + 0.12, v.z - sin(v.yaw) * side * 0.42); away.copy(camera.position).sub(p); const d = away.length(); if (d > 1e-4) p.addScaledVector(away, 0.15 / d);
         glow.setMatrixAt(n, m.compose(p, camera.quaternion, s.setScalar(1.5 * (1 + d / 70)))); glow.setColorAt(n++, side < 0 ? tint.setRGB(7, 0.2, 0.2) : tint.setRGB(0.3, 0.7, 8));
       }
       const speed = v.v ?? v.vx, slower = dt ? ((v.before ?? speed) - speed) / dt : 0; v.before = speed;
       v.brake = v.braking ?? (slower > 1.2 || abs(speed) < 0.2) ? 0.15 : max(0, (v.brake ?? 0) - dt); // a moment longer, so that it does not flicker
       if (n + 6 > most * 4 || hypot(v.x - camera.position.x, v.z - camera.position.z) > 260) continue;
-      const [h, sx, sz] = ground(v.x, v.z), fx = sin(v.yaw), fz = cos(v.yaw), tip = v.tip ?? 0, amber = v.signal && (wink + v.look) % 1 < 0.5;
+      const [h, sx, sz] = ground(v.x, v.z), fx = sin(v.yaw), fz = cos(v.yaw), tip = v.tip ?? 0, amber = v.signal && (wink + v.look) % 1 < 0.5, reversing = speed < -0.5;
       v.spec.lamps.forEach(([x, y, z], back) => {
         for (const side of [...x ? [x, -x] : [0], ...amber ? [v.signal * max(0.2, x + 0.02)] : []]) {
           const lx = side * cos(tip) - y * sin(tip), ly = side * sin(tip) + y * cos(tip), dx = fz * lx + fx * z, dz = -fx * lx + fz * z;
-          p.set(v.x + dx, h + 0.02 + ly + sx * dx + sz * dz, v.z + dz); away.copy(camera.position).sub(p); const d = away.length();
+          p.set(v.x + dx, h + 0.02 + ly + sx * dx + sz * dz, v.z + dz); away.copy(camera.position).sub(p); const d = away.length(); if (d < 1e-4) continue;
           const facing = (away.x * fx + away.z * fz) / d * (back ? -1 : 1); if (facing < 0.05) continue; // seen from the side or from behind
-          const turns = amber && abs(side) !== x, on = turns ? 1 : back ? (v.brake > 0 ? 1 : 0.12) : v.light ?? lamps.front;
+          const turns = amber && abs(side) !== x, on = turns ? 1 : back ? (reversing ? 0.9 : v.brake > 0 ? 1 : 0.12) : v.light ?? lamps.front;
           p.addScaledVector(away, min(0.12, d * 0.1) / d);
           glow.setMatrixAt(n, m.compose(p, camera.quaternion, s.setScalar((back ? 0.42 : 0.5) * (0.7 + 0.3 * on) * (1 + d / 60)))); // a lamp far away still catches the eye
-          glow.setColorAt(n++, turns ? tint.setRGB(6 * facing, 1.9 * facing, 0.05 * facing) : back ? tint.setRGB(5 * on * facing, 0.12 * on * facing, 0.06 * on * facing) : tint.setRGB(3 * on * facing, 2.9 * on * facing, 2.5 * on * facing));
+          glow.setColorAt(n++, turns ? tint.setRGB(6 * facing, 1.9 * facing, 0.05 * facing) : back && reversing ? tint.setRGB(4.5 * facing, 4.4 * facing, 4 * facing) : back ? tint.setRGB(5 * on * facing, 0.12 * on * facing, 0.06 * on * facing) : tint.setRGB(3 * on * facing, 2.9 * on * facing, 2.5 * on * facing));
         }
       });
     }
-    glow.count = n; glow.visible = n > 0; glow.instanceMatrix.needsUpdate = glow.instanceColor.needsUpdate = true;
+    glow.count = n; glow.visible = n > 0;
+    if (n > 0) glow.instanceMatrix.needsUpdate = glow.instanceColor.needsUpdate = true;
   }
 
   // Sparks and water drops: small streaks along the way they fly, that fall and bounce.
@@ -123,7 +124,8 @@ export function makeEffects(most) {
       streaks.setMatrixAt(i, m.makeBasis(side.multiplyScalar(wide), way.multiplyScalar(long), out).setPosition(p));
       streaks.setColorAt(i, b.spark ? tint.setRGB(14 * k, 5 * k * k, 1.2 * k * k) : tint.setRGB(0.3 * k, 0.33 * k, 0.36 * k).multiplyScalar(b.snow ? 2.4 : 1).multiply(look.day.value));
     });
-    streaks.count = bits.length; streaks.visible = bits.length > 0; streaks.instanceMatrix.needsUpdate = streaks.instanceColor.needsUpdate = true;
+    streaks.count = bits.length; streaks.visible = bits.length > 0;
+    if (bits.length > 0) streaks.instanceMatrix.needsUpdate = streaks.instanceColor.needsUpdate = true;
   }
 
   // The patch of road that the lamps of the other vehicles light up. The player's own lamps are real lights, see main.js.

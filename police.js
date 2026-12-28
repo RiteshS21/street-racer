@@ -12,9 +12,9 @@ const suv = vehicle('suv'), far = (a, b) => hypot(a.x - b.x, a.z - b.z);
 const patrol = me => ({ ...suv, power: S.clamp(1.1 * me.power / me.mass, 50, 220) * suv.mass, grip: min(2, me.grip * 1.05), top: S.clamp(me.top * 1.05, 20, 70), quick: 6 });
 
 export function createPolice(walls, left, grid = new S.SegmentGrid(), rnd = Math.random) {
-  let trail = [], first = 0, known = 0, fast = 0, wrong = 0, against = 0, allowed = 0, calm = 0, pushed = 0, risen = 0, wait = 0, long = 0, still = 0, gone = 0; // first: number of the oldest point kept, known: of the last one the police saw
+  let trail = [], first = 0, known = 0, fast = 0, wrong = 0, against = 0, allowed = 0, calm = 0, pushed = 0, risen = 0, wait = 0, long = 0, still = 0, gone = 0, alone = 0; // first: number of the oldest point kept, known: of the last one the police saw
   const police = { cars: [], level: 0, offences: [], caught: false, news: '', warning: '', seen: true, hidden: 0, held: 0, step, report, clear }; // hidden, held: 0 to 1, how close the player is to getting away or being caught
-  function clear() { trail = []; first = known = fast = wrong = against = allowed = calm = pushed = risen = wait = long = still = gone = 0; police.cars.length = 0; Object.assign(police, { level: 0, offences: [], caught: false, news: '', warning: '', seen: true, hidden: 0, held: 0 }); }
+  function clear() { trail = []; first = known = fast = wrong = against = allowed = calm = pushed = risen = wait = long = still = gone = alone = 0; police.cars.length = 0; Object.assign(police, { level: 0, offences: [], caught: false, news: '', warning: '', seen: true, hidden: 0, held: 0 }); }
   function report(kind, words) {
     const again = police.offences.find(o => o.kind === kind);
     if (again && kind !== 'crash') return;
@@ -48,7 +48,8 @@ export function createPolice(walls, left, grid = new S.SegmentGrid(), rnd = Math
 
   /* ---------- streets ---------- */
   function sees(a, b, reach = SIGHT) { // no wall in between
-    const l = far(a, b), dx = (b.x - a.x) / l, dz = (b.z - a.z) / l, side = (px, pz, ux, uz, x, z) => ux * (z - pz) - uz * (x - px); if (l > reach) return false;
+    const l = far(a, b); if (l < 1e-4) return true; if (l > reach) return false;
+    const dx = (b.x - a.x) / l, dz = (b.z - a.z) / l, side = (px, pz, ux, uz, x, z) => ux * (z - pz) - uz * (x - px);
     for (let d = 0; d < l; d += 10) for (const s of walls.near(a.x + dx * d, a.z + dz * d, 8)) {
       if (s.low || side(a.x, a.z, dx, dz, s.ax, s.az) * side(a.x, a.z, dx, dz, s.bx, s.bz) >= 0) continue;
       const ux = s.bx - s.ax, uz = s.bz - s.az; if (side(s.ax, s.az, ux, uz, a.x, a.z) * side(s.ax, s.az, ux, uz, b.x, b.z) < 0) return false;
@@ -164,6 +165,8 @@ export function createPolice(walls, left, grid = new S.SegmentGrid(), rnd = Math
     police.cars.forEach((c, i) => { const was = me.hit; me.hit = 0; bump(me, c); if (me.hit) pushed = 2; me.hit = max(was, me.hit); for (const o of police.cars.slice(i + 1)) bump(c, o); for (const t of traffic) if (abs(t.x - c.x) + abs(t.z - c.z) < 18) S.collideTraffic(c, t); c.v = c.vx; });
     if ((fresh -= dt) < 0) { fresh = 10; joins[1].clear(); joins[-1].clear(); }
     wait -= dt; risen -= dt; gone = police.cars.some(c => c.sight) ? 0 : police.cars.length ? gone + dt : min(gone, 0);
+    alone = !police.cars.length ? alone + dt : 0;
+    if (alone > 15) { clear(); police.news = 'You got away'; calm = 6; return; }
     police.seen = gone < 1; if (police.seen) { known = first + trail.length - 1; long += dt; } // for a moment they still know which way the player went
     if (long > 30) { long = 0; police.level = min(3, police.level + 1); }
     police.hidden = police.seen ? 0 : min(1, gone / HIDE[police.level - 1]);

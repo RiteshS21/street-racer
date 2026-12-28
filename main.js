@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
 import { loadArt, sea, setLamps, samples, buildWorld, buildSection, dropSection } from './world.js';
-import { loadVehicles, makeView, makeFleet, makePolice } from './models.js';
+import { makeView, makeFleet, makeParkedFleet, makePolice } from './models.js';
 import { makeAudio } from './audio.js';
 import { makeEffects } from './effects.js';
 import { clock, inPuddle, makeClouds, makeGrass } from './nature.js';
@@ -15,6 +15,7 @@ import { daylight, HOURS, look as air, makeFall, STYLES, sunAt, TRAFFIC, tuned, 
 import { createPolice, limitOf } from './police.js';
 import { createLoose, makeLooseView } from './knock.js';
 import { addRun, courseOf, ghostAt, lastEnds, MARK, readRuns } from './best.js';
+import { createPedestrians, makePedestrianView } from './people.js';
 import * as S from './sim.js';
 import * as PICTURES from './pictures.js';
 
@@ -29,7 +30,8 @@ const OVERPASS = 'https://overpass.private.coffee/api/interpreter';
 /* ---------- renderer, sky, sun ---------- */
 const flags = new URLSearchParams(location.search);
 let renderer;
-try { renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: true }); } catch (e) {
+// antialias is off on the default canvas because cinema.js already renders to a 4x MSAA offscreen target.
+try { renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: false }); } catch (e) {
   $('status').textContent = 'This browser can’t show 3D graphics (WebGL). Turn on hardware acceleration in its settings, or try another browser.'; $('status').className = 'bad';
   throw e; // nothing below works without it
 }
@@ -106,7 +108,10 @@ function setWeather(w, time = hour) {
 // Chosen before the race, because changing it while driving makes the scene visibly rebuild itself.
 const LEVELS = [{ ratio: 2, film: true, rich: true }, { ratio: 1.5, film: true, rich: true }, { ratio: 1.5, film: true }, { ratio: 1, film: true }, { ratio: 1 }, { ratio: 0.75, flat: true }], PLAIN = 4; // film: with the effects in cinema.js, rich: with the costly ones too
 const cinema = makeCinema(renderer, sunDir, sea.texture); // `blur` is set from the menu
-let softened = 0, level = 0, best = !cinema ? PLAIN : PHONE ? 2 : 0; // the best level this device may use
+const glCtx = renderer.getContext(), glDebug = glCtx.getExtension('WEBGL_debug_renderer_info');
+const glName = glDebug ? String(glCtx.getParameter(glDebug.UNMASKED_RENDERER_WEBGL)) : '';
+const SOFTWARE = /SwiftShader|llvmpipe|Software/i.test(glName);
+let softened = 0, level = 0, best = !cinema || SOFTWARE ? PLAIN : PHONE ? 2 : 0; // the best level this device may use
 function setQuality(n) {
   level = min(n, LEVELS.length - 1);
   const { ratio, flat, rich } = LEVELS[level];
@@ -123,17 +128,35 @@ function draw() {
   if (level < LEVELS.length - 1) clouds.step(renderer);
   if (film()) cinema.draw(scene, camera); else renderer.render(scene, camera);
 }
+let probing = null;
+function startQualityProbe() {
+  probing = level < LEVELS.length - 1 ? { skip: 1, samples: [] } : null;
+}
 function chooseQuality() {
   setQuality(best); softened = 0;
-  const gl = renderer.getContext(), timed = () => { const t = performance.now(); draw(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)); return performance.now() - t; }; // reading a pixel waits for the graphics card
-  while (true) {
-    timed(); // the first frame also prepares the shaders
-    if (level === LEVELS.length - 1) return;
-    let took = Infinity; for (let i = 0; i < 6 && took >= 20 && !(i > 2 && took > 60); i++) took = min(took, timed()); // the computer may be busy for a moment
-    if (took < 20) return; // waiting for the card makes this up to twice as long as a frame in the race
-    const look = n => { const { ratio, ...rest } = LEVELS[n]; return JSON.stringify([min(devicePixelRatio, ratio), rest]); };
-    let next = min(level + (took > 40 ? 2 : 1), LEVELS.length - 1); while (next < LEVELS.length - 1 && look(next) === look(level)) next++; // on an ordinary screen the first levels are the same
+  startQualityProbe();
+}
+function probeQuality(rawDt) {
+  if (!probing) return;
+  if (probing.skip > 0) { probing.skip--; return; }
+  if (rawDt > 0.2 && level < LEVELS.length - 1) {
+    setQuality(rawDt > 0.45 ? LEVELS.length - 1 : min(PLAIN, level + 2));
+    if (warmed !== kind()) warmUp().catch(console.warn);
+    probing = level < LEVELS.length - 1 ? { skip: 1, samples: [] } : null;
+    return;
+  }
+  probing.samples.push(rawDt);
+  if (probing.samples.length < 6) return;
+  const sorted = probing.samples.sort((a, b) => a - b), mid = sorted[floor(sorted.length / 2)];
+  if (mid > 0.035 && level < LEVELS.length - 1) {
+    const sig = n => { const { ratio, ...rest } = LEVELS[n]; return JSON.stringify([min(devicePixelRatio, ratio), rest]); };
+    let next = min(level + (mid > 0.07 ? 2 : 1), LEVELS.length - 1);
+    while (next < LEVELS.length - 1 && sig(next) === sig(level)) next++;
     setQuality(next);
+    if (warmed !== kind()) warmUp().catch(console.warn);
+    probing = next < LEVELS.length - 1 ? { skip: 1, samples: [] } : null;
+  } else {
+    probing = null;
   }
 }
 // A card that is overloaded or reset by the system loses everything, which shows as a black screen. Rebuild and carry on.
@@ -144,7 +167,7 @@ $('view').addEventListener('webglcontextlost', () => {
   lost = setTimeout(() => text('warn', 'The picture could not be restarted. Reload the page to race again.'), 8000);
 });
 $('view').addEventListener('webglcontextrestored', () => {
-  clearTimeout(lost); darkness = null; warmed = '';
+  clearTimeout(lost); darkness = null; meter = null; warmed = '';
   if (scene.environment) lightFromSky();
   setQuality(level + 1); best = level;
   if (race) { last = performance.now(); renderer.setAnimationLoop(frame); }
@@ -228,16 +251,19 @@ function startAudio() {
   if (audio) return audio.ctx.resume();
   audio = makeAudio(new AudioContext());
 }
+let manualGear = 0; // 0: automatic, 1..gears: manual
 function drivetrain(v, { gears, top, rpm: [idle, most] }) {
   const reach = g => top * 1.08 * ((g + 1.5) / (gears + 0.5)) ** 1.1; // top speed of each gear
-  let g = 0; while (g < gears - 1 && v > reach(g) * 0.96) g++;
+  let g = 0;
+  if (manualGear > 0 && gears > 1) g = S.clamp(manualGear - 1, 0, gears - 1);
+  else while (g < gears - 1 && v > reach(g) * 0.96) g++;
   return { gear: g + 1, rpm: idle + (most - idle) * min(1, v / reach(g)) };
 }
 function sound(dt, c, gas) {
   const { traffic } = town, hoots = traffic.hoots.splice(0);
   if (!audio) return;
   audio.honk(held.horn && race.time > -3 ? c.spec : null);
-  audio.update(dt, c, gas, drivetrain(abs(c.vx), c.spec), !!race.street, [...traffic.all, ...race.rivals], camYaw);
+  audio.update(dt, c, gas, drivetrain(abs(c.vx), c.spec), !!race.street, [...traffic.all, ...race.rivals], camYaw, air.wet.value);
   if (hoots.length) audio.horn(hoots[0], c, camYaw);
   const tick = race.time < 0 ? ceil(-race.time) : 0; // 3, 2, 1, go
   if (tick !== race.beeped) { if (race.beeped !== undefined && tick < 4) audio.count(!tick); race.beeped = tick; }
@@ -252,7 +278,7 @@ function leave(c, slide, loose, v) {
     if (snowy) { town.effects.press(c.tracks[i], x, z, c.yaw, spec.lean ? 0.12 : 0.24, i < spots.length / 2 ? 1 : 0, ground); if (abs(v) > 4 && Math.random() < abs(v) / 40 + much * 0.5) town.effects.spray(x, town.height(x, z), z, sin(c.yaw) * v, cos(c.yaw) * v, side || (i ? 0.1 : -0.1), c.yaw, true); return; } // the front wheels run in the same track
     town.effects.mark(c.tracks[i], x, z, c.yaw, spec.lean ? 0.1 : 0.2, loose ? 0 : much, ground);
     if (i < spots.length / 2 && Math.random() < (loose ? loose * 0.35 : (much - 0.35) * 0.8)) town.effects.puff(x, town.height(x, z), z, sin(c.yaw) * v, cos(c.yaw) * v, !!loose, loose || much);
-    if (!loose && abs(v) > 3 && (inPuddle(x, z) || soaked && Math.random() < 0.3)) town.effects.spray(x, town.height(x, z), z, sin(c.yaw) * v, cos(c.yaw) * v, side || (i ? 0.1 : -0.1), c.yaw);
+    if (!loose && abs(v) > 3 && (air.wet.value > 0 && inPuddle(x, z) || soaked && Math.random() < 0.3)) town.effects.spray(x, town.height(x, z), z, sin(c.yaw) * v, cos(c.yaw) * v, side || (i ? 0.1 : -0.1), c.yaw);
   });
   if (c.hit > 2 || c.hit && abs(v) > 8) { // also while it scrapes along a wall
     town.effects.sparks(c.hitX, town.height(c.x, c.z) + 0.5, c.hitZ, sin(c.yaw) * v, cos(c.yaw) * v, max(0.3, c.hit));
@@ -260,22 +286,88 @@ function leave(c, slide, loose, v) {
   }
 }
 
-/* ---------- input ---------- */
+/* ---------- input & prefs ---------- */
 const KEYS = { ArrowUp: 'gas', KeyW: 'gas', ArrowDown: 'brake', KeyS: 'brake', ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right', Space: 'hand', KeyH: 'horn' };
 const held = {};
+let restartTimer = 0, restartNote = '', paused = false, muteState = false;
+const prefs = { unit: 'kmh', cb: false, vol: 0.7, hudScale: 1, hudAlpha: 0.65 };
+const spdFactor = () => prefs.unit === 'mph' ? 2.23694 : 3.6;
+const spdUnit = () => prefs.unit === 'mph' ? 'mph' : 'km/h';
+function applyPrefs() {
+  document.documentElement.classList.toggle('cb', !!prefs.cb);
+  document.documentElement.style.setProperty('--hud-scale', String(prefs.hudScale));
+  document.documentElement.style.setProperty('--hud-alpha', String(prefs.hudAlpha));
+  if (audio) audio.master.gain.value = muteState ? 0 : prefs.vol;
+  if ($('mute')) $('mute').ariaPressed = String(muteState);
+  if ($('unit')) text('unit', spdUnit());
+  if ($('eye-tag')) text('eye-tag', `C${seat + 1}`);
+  if ($('q-unit')) $('q-unit').value = prefs.unit;
+  if ($('q-cb')) $('q-cb').checked = !!prefs.cb;
+  if ($('q-vol')) $('q-vol').value = String(prefs.vol);
+  if ($('q-scale')) $('q-scale').value = String(prefs.hudScale);
+  if ($('q-alpha')) $('q-alpha').value = String(prefs.hudAlpha);
+}
+function toggleMute() { muteState = !muteState; applyPrefs(); }
+function shiftManual(dir) {
+  if (!race || race.me.spec.gears <= 1) return;
+  const cur = manualGear || drivetrain(abs(race.me.vx), race.me.spec).gear;
+  manualGear = S.clamp(cur + dir, 1, race.me.spec.gears);
+}
+function toggleAuto() { manualGear = 0; }
+function syncQuickSettings() {
+  for (const id of ['weather', 'hour', 'crowd', 'style']) $('q-' + id).value = $(id).value;
+  $('q-blur').checked = $('blur').checked;
+  if ($('q-trans')) $('q-trans').value = manualGear > 0 ? 'man' : 'auto';
+  applyPrefs();
+}
+function applyLiveSettings() {
+  if (!race || !town) return;
+  const weather = picked('weather', WEATHER), crowd = picked('crowd', TRAFFIC), style = picked('style', STYLES);
+  if (town.traffic.chosen !== crowd) { town.traffic.chosen = crowd; town.traffic.share = crowd.share ?? null; town.traffic.busy = crowd.busy ?? busyness(town.here.longitude); town.traffic.all.length = 0; }
+  if (crowd !== TRAFFIC.none) town.fleet.load().catch(console.warn);
+  if (cinema) cinema.blur = $('blur').checked; save('blur', $('blur').checked ? 'on' : 'off');
+  setWeather(weather, picked('hour', HOURS));
+  race.me.spec = tuned(cars.spec, style, weather);
+  race.limiter = race.free && style.limiter;
+  const theirs = tuned(cars.spec, STYLES.normal, weather);
+  for (const a of race.rivals) a.spec = theirs;
+}
+function setPaused(on) {
+  if (!race || !$('result').hidden && on) return;
+  paused = !!on;
+  $('pause').hidden = !paused;
+  cancelRestart();
+  for (const k in held) held[k] = false;
+  if (paused) { syncQuickSettings(); audio?.ctx.suspend(); $('p-resume').focus(); }
+  else { last = performance.now(); audio?.ctx.resume(); }
+}
+const cancelRestart = () => { if (restartTimer) { clearTimeout(restartTimer); restartTimer = 0; } restartNote = ''; };
 addEventListener('keydown', e => {
   if (!race) return;
+  if (e.code === 'Escape' && $('pick').hidden && $('result').hidden && $('start').hidden) { setPaused(!paused); return; }
+  if (paused) return;
   if (e.repeat && e.target === $('again')) e.preventDefault(); // Space, still held from the handbrake at the finish, would press it
   if (KEYS[e.code] && !(e.target instanceof HTMLButtonElement)) { held[KEYS[e.code]] = true; e.preventDefault(); }
   if (e.repeat) return;
   if (e.code === 'KeyR') putBack();
-  if (e.code === 'Backspace' && !race.free && !$('hud').hidden && $('result').hidden) startRace();
+  if (e.code === 'Backspace' && !race.free && !$('hud').hidden && $('result').hidden && !restartTimer) {
+    restartNote = 'Hold Backspace to restart the race…';
+    restartTimer = setTimeout(() => { restartTimer = 0; restartNote = ''; startRace(); }, 700);
+  }
   if (e.code === 'KeyL') switchLights();
   if (e.code === 'KeyC') nextView();
-  if (e.code === 'KeyM' && audio) audio.master.gain.value = audio.master.gain.value ? 0 : 0.7;
+  if (!$('hud').hidden && $('result').hidden && !(e.target instanceof HTMLButtonElement) && race.me.spec.gears > 1) {
+    if (e.code === 'KeyE') shiftManual(1);
+    if (e.code === 'KeyQ') shiftManual(-1);
+    if (e.code === 'KeyT') toggleAuto();
+  }
+  if (e.code === 'KeyM') toggleMute();
 });
-addEventListener('keyup', e => { held[KEYS[e.code]] = false; });
-addEventListener('blur', () => { for (const k in held) held[k] = false; });
+addEventListener('keyup', e => {
+  held[KEYS[e.code]] = false;
+  if (e.code === 'Backspace') cancelRestart();
+});
+addEventListener('blur', () => { for (const k in held) held[k] = false; cancelRestart(); });
 document.querySelectorAll('[data-hold]').forEach(b => {
   b.addEventListener('pointerdown', e => { e.preventDefault(); b.setPointerCapture(e.pointerId); held[b.dataset.hold] = true; });
   for (const t of ['pointerup', 'pointercancel']) b.addEventListener(t, () => { held[b.dataset.hold] = false; });
@@ -283,33 +375,56 @@ document.querySelectorAll('[data-hold]').forEach(b => {
 });
 // Phones: the steering follows the finger from Left (full lock) through the middle to Right, and a thumb can roll from Gas to Brake.
 const [wheel, pedals] = $('pads').children;
+const setTouchTurn = v => { held.turn = v; wheel.style.setProperty('--steer-pct', String(-v)); };
 for (const t of ['pointerdown', 'pointermove']) {
-  wheel.addEventListener(t, e => { if (t === 'pointerdown') { e.preventDefault(); wheel.setPointerCapture(e.pointerId); } else if (!wheel.hasPointerCapture(e.pointerId)) return; const { x, width } = wheel.getBoundingClientRect(); held.turn = S.clamp((x + width / 2 - e.clientX) / (wheel.children[1].offsetLeft - wheel.children[0].offsetLeft) * 2, -1, 1); });
+  wheel.addEventListener(t, e => { if (t === 'pointerdown') { e.preventDefault(); wheel.setPointerCapture(e.pointerId); } else if (!wheel.hasPointerCapture(e.pointerId)) return; const { x, width } = wheel.getBoundingClientRect(); setTouchTurn(S.clamp((x + width / 2 - e.clientX) / (wheel.children[1].offsetLeft - wheel.children[0].offsetLeft) * 2, -1, 1)); });
 }
-for (const t of ['pointerup', 'pointercancel']) wheel.addEventListener(t, () => { held.turn = 0; });
+for (const t of ['pointerup', 'pointercancel']) wheel.addEventListener(t, () => setTouchTurn(0));
 wheel.addEventListener('contextmenu', e => e.preventDefault());
 pedals.addEventListener('pointermove', e => {
-  if (!e.target.hasPointerCapture(e.pointerId)) return;
+  const from = e.target;
+  if (!(from instanceof HTMLButtonElement) || !from.dataset.hold || !from.hasPointerCapture?.(e.pointerId)) return;
   const { x, width } = pedals.getBoundingClientRect(), b = pedals.children[+(e.clientX > x + width / 2)];
-  if (b !== e.target) { held[e.target.dataset.hold] = false; b.setPointerCapture(e.pointerId); held[b.dataset.hold] = true; }
+  if (b && b !== from && b.dataset.hold) { held[from.dataset.hold] = false; b.setPointerCapture(e.pointerId); held[b.dataset.hold] = true; }
 });
-// Gamepad. shortcut: only controllers whose buttons the browser knows, add a mapping screen when someone has a racing wheel.
-const PAD_HELD = { 0: 'hand', 1: 'horn', 14: 'left', 15: 'right' }, PAD_DO = { 3: () => nextView(), 8: () => putBack(), 9: () => { if (!$('result').hidden) $('again').click(); }, 12: () => switchLights() };
-const stick = { turn: 0, gas: 0, brake: 0 }; let padDown = [];
+$('shift-dn').addEventListener('click', () => { shiftManual(-1); $('shift-dn').blur(); });
+$('shift-up').addEventListener('click', () => { shiftManual(1); $('shift-up').blur(); });
+$('gear-btn').addEventListener('click', () => { if (manualGear) toggleAuto(); else if (race?.me.spec.gears > 1) manualGear = drivetrain(abs(race.me.vx), race.me.spec).gear; $('gear-btn').blur(); });
+// Gamepad. Standard mapping: stick steer, triggers gas/brake, A handbrake, B horn, X auto, Y view, LB/RB shift, Back reset, Start pause, Up lights, Down mute.
+const PAD_HELD = { 0: 'hand', 1: 'horn', 14: 'left', 15: 'right' }, PAD_DO = { 2: () => toggleAuto(), 3: () => nextView(), 4: () => shiftManual(-1), 5: () => shiftManual(1), 8: () => putBack(), 12: () => switchLights(), 13: () => toggleMute() };
+const stick = { turn: 0, gas: 0, brake: 0 }; let padDown = [], nextRumble = 0;
+function rumblePad(pad, weak, strong, ms = 120) {
+  const now = performance.now();
+  if (!pad?.vibrationActuator?.playEffect || now < nextRumble) return;
+  nextRumble = now + ms;
+  pad.vibrationActuator.playEffect('dual-rumble', { duration: ms, weakMagnitude: S.clamp(weak, 0, 1), strongMagnitude: S.clamp(strong, 0, 1) }).catch(() => {});
+}
 function readPad() {
   let pads = []; try { pads = navigator.getGamepads(); } catch { /* not allowed on this page */ }
   const usable = [...pads].filter(p => p?.connected && p.mapping === 'standard'), pad = usable.find(p => p.buttons.some(b => b.pressed)) ?? usable.find(p => p.index === padDown.index) ?? usable[0]; if (!pad && !padDown.length) return;
   const down = pad ? pad.buttons.map(b => b.pressed) : [], x = pad?.axes[0] ?? 0, pull = i => { const v = pad?.buttons[i]?.value ?? 0; return v > 0.05 ? v : 0; }; down.index = pad?.index;
   stick.turn = -Math.sign(x) * S.clamp((abs(x) - 0.12) / 0.83, 0, 1) ** 1.4; stick.gas = pull(7); stick.brake = pull(6); // finer near the middle, full lock at the edge
   for (const i in PAD_HELD) if (!!down[i] !== !!padDown[i]) held[PAD_HELD[i]] = !!down[i];
-  for (const i in PAD_DO) if (down[i] && !padDown[i]) PAD_DO[i]();
+  if (down[9] && !padDown[9]) { if (!$('result').hidden) $('again').click(); else if (!$('hud').hidden) setPaused(!paused); }
+  if (!paused && !$('hud').hidden && $('result').hidden) {
+    for (const i in PAD_DO) if (down[i] && !padDown[i]) PAD_DO[i]();
+    if (race) {
+      if (race.me.hit > 3) rumblePad(pad, 0.5, min(1, race.me.hit / 12), 180);
+      else if (race.me.abs) rumblePad(pad, 0.35, 0.15, 90);
+      else if (!race.street && abs(race.me.vx) > 8) rumblePad(pad, 0.12, 0.05, 110);
+    }
+  }
   padDown = down;
 }
 $('reset').addEventListener('click', () => { putBack(); $('reset').blur(); });
 function switchLights() { race.lights = !race.lights; }
 $('lights').addEventListener('click', () => { switchLights(); $('lights').blur(); });
 $('eye').addEventListener('click', () => { nextView(); $('eye').blur(); });
-document.addEventListener('visibilitychange', () => { if (audio) document.hidden ? audio.ctx.suspend() : audio.ctx.resume(); });
+$('mute').addEventListener('click', () => { toggleMute(); $('mute').blur(); });
+$('p-resume').addEventListener('click', () => setPaused(false));
+$('p-restart').addEventListener('click', () => { setPaused(false); startRace(); });
+$('p-exit').addEventListener('click', () => location.reload());
+document.addEventListener('visibilitychange', () => { if (audio) document.hidden || paused ? audio.ctx.suspend() : audio.ctx.resume(); });
 
 /* ---------- race ---------- */
 let race, town, cars;
@@ -319,10 +434,53 @@ const COLORS = [0xb5121b, 0xf2b705, 0x1b4fa8, 0xe9ecef], NAMES = ['You', 'Yellow
 // The physics engine is big, so it comes in its own file and nobody waits for it.
 let engineJob = null;
 const loadRapier = () => engineJob ??= new Promise((ok, no) => document.head.append(Object.assign(document.createElement('script'), { src: 'rapier.js', onload: () => globalThis.RAPIER.init().then(() => ok(globalThis.RAPIER), no), onerror: () => no(new Error('rapier.js did not load')) })));
+function makeGhost() {
+  const g = new THREE.Group();
+  const mat = new THREE.MeshBasicMaterial({ color: 0x7ee08a, transparent: true, opacity: 0.32, depthWrite: false });
+  const body = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.72, 4.1), mat); body.position.y = 0.52; body.renderOrder = 2;
+  const cab = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.52, 2.0), mat); cab.position.set(0, 1.04, -0.2); cab.renderOrder = 2;
+  const edge = new THREE.LineSegments(new THREE.EdgesGeometry(body.geometry), new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.45 }));
+  edge.position.copy(body.position); edge.renderOrder = 2;
+  g.add(body, cab, edge); g.visible = false;
+  return Object.assign(g, { mat });
+}
+const ghostMesh = makeGhost(); scene.add(ghostMesh);
+let comboUntil = 0, comboCount = 0, driftTime = 0, hitCool = 0; const nearCool = new WeakMap();
+function showCombo(msg) { text('combo', msg); $('combo').classList.add('show'); comboUntil = performance.now() + 2200; }
+function updateCombos(dt, me, traffic) {
+  hitCool = max(0, hitCool - dt);
+  if (me.hit > 2.5 && hitCool <= 0) { race.stats.hits++; hitCool = 0.8; comboCount = 0; driftTime = 0; }
+  const v = abs(me.vx);
+  if (!race.free) return;
+  if (me.slip > 0.28 && v > 9) driftTime += dt;
+  else {
+    if (driftTime > 0.8) showCombo(`DRIFT +${Math.round(driftTime * 150)}`);
+    driftTime = 0;
+  }
+  if (v > 14 && me.hit === 0) {
+    const now = performance.now(), fx = sin(me.yaw), fz = cos(me.yaw), rx = cos(me.yaw), rz = -sin(me.yaw);
+    for (const t of traffic) {
+      if (now < (nearCool.get(t) ?? 0)) continue;
+      const dx = t.x - me.x, dz = t.z - me.z, ahead = dx * fx + dz * fz, aside = abs(dx * rx + dz * rz);
+      const minW = (me.spec.wide + t.spec.wide) / 2;
+      if (abs(ahead) < 3.5 && aside > minW && aside < minW + 1.8) {
+        nearCool.set(t, now + 4000);
+        comboCount = min(comboCount + 1, 5);
+        showCombo(`NEAR MISS ×${comboCount} +${comboCount * 100}`);
+      }
+    }
+  }
+}
+
 function startRace() {
+  cancelRestart(); manualGear = 0; paused = false; $('pause').hidden = true;
+  comboCount = 0; driftTime = 0; comboUntil = 0; hitCool = 0;
+  $('combo').classList.remove('show');
   const freely = town.mode === 'free';
   const weather = picked('weather', WEATHER), crowd = picked('crowd', TRAFFIC), style = picked('style', STYLES), { route, traffic, police } = town;
   if (traffic.chosen !== crowd) { traffic.chosen = crowd; traffic.share = crowd.share ?? null; traffic.busy = crowd.busy ?? busyness(town.here.longitude); traffic.all.length = 0; }
+  if (crowd !== TRAFFIC.none) town.fleet.load().catch(console.warn);
+  if (freely) ensurePatrol(town).catch(console.warn);
   if (cinema) cinema.blur = $('blur').checked; save('blur', $('blur').checked ? 'on' : 'off');
   setWeather(weather, picked('hour', HOURS)); police.clear(); held.gas = false;
   const side = traffic.left ? 1.7 : -1.7, spec = tuned(cars.spec, style, weather), theirs = tuned(cars.spec, STYLES.normal, weather), p = S.routeAt(route, 2, side); // starts on the side people drive on
@@ -330,15 +488,18 @@ function startRace() {
     me: S.newCar(p.x, p.z, p.yaw, spec), s: 2, off: false, time: freely ? 0 : -3.5, finish: null,
     free: freely, rivals: freely ? [] : [0.51, 0.57, 0.63].map((skill, i) => S.newRival(9 + spec.long / 2 + (2 - i) * (spec.long / 2 + 4.7), i % 2 ? side : -side, skill, theirs)),
     limiter: freely && style.limiter, caught: false, marks: [], gap: null, chase: 0, note: '', bump: 0, lights: lamps.auto,
+    stats: { topSpeed: 0, speedSum: 0, speedCount: 0, hits: 0, maxHeat: 0 },
   };
   race.key = [town.course, spec.id, ...['weather', 'style', 'crowd'].map(id => $(id).value)].join('|'); race.best = freely ? undefined : readRuns(saved('best')).find(r => r[0] === race.key);
   race.street = S.roadAt(town.roadGrid, p.x, p.z);
   for (const a of race.rivals) S.stepRival(a, route, race.rivals, 0); // puts it in its place, and works out the racing line before the race is on
   const clear = freely ? 60 : 150; traffic.clear(p.x, p.z, clear); traffic.fill(racer(race.me), clear); // nobody drives into the starting grid during the countdown
+  if (town.peds) { town.peds.clear(); town.peds.fill(racer(race.me)); }
   camPos.set(p.x - sin(p.yaw) * 7, 2.4, p.z - cos(p.yaw) * 7);
-  camYaw = eyeYaw = p.yaw; town.effects.clear(); town.loose.reset();
+  camYaw = eyeYaw = p.yaw; town.effects.clear(); town.loose.reset(); ghostMesh.visible = false;
   $('result').hidden = true; $('change').hidden = false; $('choose').append($('setup'));
   $('hud').hidden = false; cars.forEach((c, i) => { c.root.visible = !i || !freely; });
+  applyPrefs();
 }
 // The player as the traffic sees them: speed over the ground, as one number.
 const racer = c => c.v === undefined ? { x: c.x, z: c.z, yaw: c.yaw, v: c.vx, spec: c.spec } : c;
@@ -371,6 +532,7 @@ function tick(DT) {
   const input = done ? { gas: 0, brake: me.vx > 0.6 ? 0.7 : 0, steer: 0, handbrake: false }
     : { gas: held.gas ? 1 : stick.gas, brake: held.brake ? 1 : stick.brake, steer: (held.left ? 1 : 0) - (held.right ? 1 : 0) || held.turn || stick.turn, handbrake: !!held.hand };
   if (race.limiter && race.street && me.vx * 3.6 > limitOf(race.street)) input.gas = 0;
+  if (me.spec.gears > 1 && manualGear > 0 && manualGear < me.spec.gears && me.vx > 0 && drivetrain(abs(me.vx), me.spec).rpm >= me.spec.rpm[1] * 0.995) input.gas = 0;
   race.gas = input.gas; race.braking = input.brake > 0 || input.handbrake;
   if (!input.steer && !race.free) input.steer = S.followStreet(me, route, race.s);
   S.stepCar(me, input, !!race.street, DT, race.slope, race.side);
@@ -378,6 +540,13 @@ function tick(DT) {
   const { hit } = me, quick = hypot(me.vx, me.vy) > 3; me.hit = 0; let other = null;
   for (const t of traffic.all) if (abs(t.x - me.x) + abs(t.z - me.z) < 18) { const was = me.hit; S.collideTraffic(me, t); if (me.hit > was) other = t; }
   const bump = quick && me.ownHit ? me.hit : 0; me.hit = max(hit, me.hit); // an accident is only the player's fault when they drove into the other
+  if (!done) {
+    const vAbs = abs(me.vx);
+    if (vAbs > race.stats.topSpeed) race.stats.topSpeed = vAbs;
+    race.stats.speedSum += vAbs; race.stats.speedCount++;
+    if ((me.heat ?? 0) > race.stats.maxHeat) race.stats.maxHeat = me.heat ?? 0;
+    updateCombos(DT, me, traffic.all);
+  }
   const all = [...rivals, { s: race.s, v: me.vx, lat: lateral(route, me), spec: me.spec, me: true }, ...race.ahead];
   for (const a of rivals) {
     S.stepRival(a, route, all, DT, a.slope);
@@ -410,6 +579,15 @@ function remember() {
 }
 function showResult() {
   $('note').textContent = race.note;
+  const st = race.stats, k = spdFactor(), u = spdUnit(), avg = st.speedCount ? st.speedSum / st.speedCount : 0;
+  const statItem = (label, val) => { const d = document.createElement('div'), b = document.createElement('b'); b.textContent = val; d.append(b, label); return d; };
+  $('stats').hidden = false;
+  $('stats').replaceChildren(
+    statItem('Top speed', `${Math.round(st.topSpeed * k)} ${u}`),
+    statItem('Avg speed', `${Math.round(avg * k)} ${u}`),
+    statItem('Hits', String(st.hits)),
+    statItem('Peak heat', `${Math.round(st.maxHeat * 100)}%`),
+  );
   $('again').textContent = race.caught ? 'Drive on' : 'Race again'; $('new').textContent = race.caught ? 'Menu' : 'New race';
   if (race.caught) {
     $('place').textContent = 'Caught by the police';
@@ -426,9 +604,9 @@ function showResult() {
 }
 
 /* ---------- camera and HUD ---------- */
-const camPos = new THREE.Vector3(), look = new THREE.Vector3(); let camYaw = 0, eyeYaw = 0, camBack = 6, camRise = 1.95, aim = 0, jolt = 0; const still0 = matchMedia('(prefers-reduced-motion: reduce)');
-let seat = 0, lead = 0; // seat: 0 behind the car, 1 further away, 2 from the driver's seat
-function nextView() { seat = (seat + 1) % 3; save('seat', String(seat)); }
+const camPos = new THREE.Vector3(), look = new THREE.Vector3(); let camYaw = 0, eyeYaw = 0, camBack = 6, camRise = 1.95, aim = 0, jolt = 0, camFov = 56, camRoll = 0, camPitch = 0; const still0 = matchMedia('(prefers-reduced-motion: reduce)');
+let seat = 0, lead = 0; // seat: 0 behind the car, 1 further away, 2 cockpit, 3 hood/bumper
+function nextView() { seat = (seat + 1) % 4; save('seat', String(seat)); text('eye-tag', `C${seat + 1}`); }
 function moveCamera(dt) {
   const { me } = race, v = hypot(me.vx, me.vy);
   const heading = v > 3 && me.vx > 0 ? me.yaw + Math.atan2(me.vy, me.vx) * 0.6 : me.yaw;
@@ -449,16 +627,26 @@ function moveCamera(dt) {
   const rise = max((here + behind) / 2 + 1.95 + high, behind + 1.3) - here; // smoothed relative to the car, so it neither lags on a climb nor shakes
   camRise = dt ? S.lerp(camRise, rise, 1 - Math.exp(-6 * dt)) : rise; camPos.y = max(here + camRise, behind + 0.8);
   aim = dt ? S.lerp(aim, ahead - here, 1 - Math.exp(-6 * dt)) : ahead - here;
-  const inside = seat === 2; cars[0].root.visible = !inside;
-  if (inside) camPos.set(me.x + sin(me.yaw) * (long / 2 - 1.1), here + tall * 0.75, me.z + cos(me.yaw) * (long / 2 - 1.1));
+  const inside = seat === 2, hood = seat === 3, first = inside || hood; cars[0].root.visible = !first;
+  const buzz = still0.matches ? 0 : (race.street ? 0.008 : 0.032) * min(1, v / 22);
+  const vibY = buzz * (sin(race.time * 37) * 0.6 + sin(race.time * 61) * 0.4);
+  const wantPitch = still0.matches ? 0 : S.clamp(-me.ax * (first ? 0.008 : 0.0025), -0.09, 0.07);
+  camPitch = dt ? S.lerp(camPitch, wantPitch, 1 - Math.exp(-8 * dt)) : wantPitch;
+  const wantRoll = still0.matches ? 0 : me.spec.lean ? cars[0].tilt.rotation.z * (first ? 0.55 : 0.3) : S.clamp(-me.ay * (first ? 0.0022 : 0.0012), -0.045, 0.045);
+  camRoll = dt ? S.lerp(camRoll, wantRoll, 1 - Math.exp(-7 * dt)) : wantRoll;
+  if (inside) camPos.set(me.x + sin(me.yaw) * (long / 2 - 1.1), here + tall * 0.75 + vibY, me.z + cos(me.yaw) * (long / 2 - 1.1));
+  else if (hood) camPos.set(me.x + sin(me.yaw) * (long / 2 - 0.55), here + tall * 0.62 + vibY, me.z + cos(me.yaw) * (long / 2 - 0.55));
+  else if (buzz > 0.015) camPos.y += vibY * 0.6;
   camera.position.copy(camPos);
   sky.position.copy(camPos); // or you could drive out of it, into black
-  if (inside) camera.lookAt(look.set(camPos.x + sin(eyeYaw + lead) * 6, camPos.y + aim - 0.3, camPos.z + cos(eyeYaw + lead) * 6));
-  else camera.lookAt(look.set(me.x + sin(camYaw + lead * 2) * 6, here + aim * 0.8 + 0.9 + high * 0.6, me.z + cos(camYaw + lead * 2) * 6));
+  if (first) camera.lookAt(look.set(camPos.x + sin(eyeYaw + lead) * 6, camPos.y + aim - (hood ? 0.15 : 0.3) - camPitch * 6, camPos.z + cos(eyeYaw + lead) * 6));
+  else camera.lookAt(look.set(me.x + sin(camYaw + lead * 2) * 6, here + aim * 0.8 + 0.9 + high * 0.6 - camPitch * 4, me.z + cos(camYaw + lead * 2) * 6));
+  if (abs(camRoll) > 1e-4) camera.rotateZ(camRoll);
   jolt = still0.matches ? 0 : max(jolt * Math.exp(-5 * dt), min(1, (me.hit - 1.5) / 12)); // a hit shakes the camera, the harder the more
   if (jolt > 0.02) { const t = race.time * 60; camera.position.y += sin(t * 1.3) * 0.16 * jolt; camera.rotateX(sin(t) * 0.022 * jolt); camera.rotateZ(sin(t * 0.7) * 0.03 * jolt); }
-  const fov = (innerWidth < innerHeight ? 75 : 56) + (still0.matches ? 8 : min(22, v * 0.35));
-  if (abs(camera.fov - fov) > 0.05) { camera.fov = fov; camera.updateProjectionMatrix(); }
+  const targetFov = (innerWidth < innerHeight ? 75 : hood ? 62 : 56) + (still0.matches ? 8 : min(22, v * 0.35));
+  camFov = dt ? S.lerp(camFov, targetFov, 1 - Math.exp(-5 * dt)) : targetFov;
+  if (abs(camera.fov - camFov) > 0.05) { camera.fov = camFov; camera.updateProjectionMatrix(); }
   // Shadows cover the street ahead. Moving the lamp in whole shadow pixels keeps their edges from crawling.
   const grid = 190 / 2048, right = sunRight.dot(look.set(me.x + sin(camYaw) * 55, here, me.z + cos(camYaw) * 55)), up = sunUp.dot(look), depth = sunDir.dot(look);
   sun.target.position.set(0, 0, 0).addScaledVector(sunRight, Math.round(right / grid) * grid).addScaledVector(sunUp, Math.round(up / grid) * grid).addScaledVector(sunDir, depth);
@@ -470,56 +658,133 @@ function inWay(c) { // stands between the camera and the player, where it would 
   for (let d = -0.5; d < l - me.spec.long / 2; d += 0.5) { const x = camPos.x + dx * d / l - c.x, z = camPos.z + dz * d / l - c.z; if (abs(x * sx + z * cx) < c.spec.long / 2 + 0.3 && abs(x * cx - z * sx) < c.spec.wide / 2 + 0.3) return true; }
   return false;
 }
-const mini = $('map'), mg = mini.getContext('2d');
+const mini = $('map'), mg = mini.getContext('2d'), mir = $('mirror'), mrg = mir.getContext('2d');
+function drawMirror() {
+  const show = seat === 2 && $('result').hidden && !paused;
+  const { me } = race, fx = sin(me.yaw), fz = cos(me.yaw), rx = cos(me.yaw), rz = -sin(me.yaw);
+  const behind = [];
+  if (show) {
+    const push = (list, kind) => { for (const c of list) { const dx = c.x - me.x, dz = c.z - me.z, along = dx * fx + dz * fz, aside = dx * rx + dz * rz; if (along < -1.5 && along > -90 && abs(aside) < 16) behind.push({ d: -along, aside, kind }); } };
+    push(town.police.cars, 'cop'); push(race.rivals, 'rival'); push(town.traffic.all, 'car');
+  }
+  const active = show && (town.police.level > 0 || behind.length > 0);
+  mir.hidden = !active;
+  if (!active) return;
+  const w = mir.width, h = mir.height; mrg.clearRect(0, 0, w, h);
+  mrg.fillStyle = '#0f1620'; mrg.fillRect(0, 0, w, h * 0.48);
+  mrg.fillStyle = '#262b33'; mrg.fillRect(0, h * 0.48, w, h * 0.52);
+  mrg.strokeStyle = '#ffffff44'; mrg.lineWidth = 1.5; mrg.beginPath(); mrg.moveTo(w * 0.5, h * 0.48); mrg.lineTo(w * 0.2, h); mrg.moveTo(w * 0.5, h * 0.48); mrg.lineTo(w * 0.8, h); mrg.stroke();
+  behind.sort((a, b) => b.d - a.d);
+  const flash = Math.floor(performance.now() / 160) % 2;
+  for (const b of behind) {
+    const p = S.clamp(1 - b.d / 90, 0.08, 1), cw = 8 + p * 28, ch = 5 + p * 16;
+    const x = w * 0.5 - b.aside * (2.6 + p * 4.2), y = h * 0.48 + p * h * 0.36;
+    mrg.fillStyle = b.kind === 'cop' ? '#1c2430' : b.kind === 'rival' ? '#f2b705' : '#9aa4b2';
+    mrg.fillRect(x - cw / 2, y - ch, cw, ch);
+    mrg.fillStyle = '#fff9'; mrg.fillRect(x - cw * 0.42, y - ch * 0.45, cw * 0.22, ch * 0.24); mrg.fillRect(x + cw * 0.2, y - ch * 0.45, cw * 0.22, ch * 0.24);
+    if (b.kind === 'cop') {
+      mrg.fillStyle = flash ? (prefs.cb ? '#e69f00' : '#ff2e2e') : (prefs.cb ? '#56b4e9' : '#2f6bff');
+      mrg.fillRect(x - cw * 0.3, y - ch - 3, cw * 0.28, 3);
+      mrg.fillStyle = flash ? (prefs.cb ? '#56b4e9' : '#2f6bff') : (prefs.cb ? '#e69f00' : '#ff2e2e');
+      mrg.fillRect(x + cw * 0.02, y - ch - 3, cw * 0.28, 3);
+    }
+  }
+}
 function drawMap() {
-  const n = mini.width, { me } = race, k = n / 420;
+  const n = mini.width, { me } = race, v = abs(me.vx);
+  const viewRange = S.lerp(185, 360, S.clamp(v / 60, 0, 1)), k = n / (viewRange * 2);
   mg.setTransform(1, 0, 0, 1, 0, 0); mg.clearRect(0, 0, n, n);
-  mg.translate(n / 2, n * 0.62); mg.scale(k, k); mg.rotate(me.yaw + PI); mg.translate(-me.x, -me.z);
+  mg.translate(n / 2, n * 0.6); mg.scale(k, k); mg.rotate(me.yaw + PI); mg.translate(-me.x, -me.z);
   mg.lineCap = mg.lineJoin = 'round';
-  mg.lineWidth = 9; mg.strokeStyle = 'rgba(255,255,255,.38)'; for (const s of town.stream.built.values()) if (hypot(s.x - me.x, s.z - me.z) < 520) mg.stroke(s.path);
+  mg.lineWidth = 9; mg.strokeStyle = 'rgba(255,255,255,.38)'; for (const s of town.stream.built.values()) if (hypot(s.x - me.x, s.z - me.z) < viewRange + 260) mg.stroke(s.path);
   if (!race.free) { mg.lineWidth = 11; mg.strokeStyle = '#ffd400'; mg.stroke(town.routePath); }
   const dot = (x, z, r, c) => { mg.beginPath(); mg.arc(x, z, r, 0, 7); mg.fillStyle = c; mg.fill(); mg.lineWidth = 3; mg.strokeStyle = '#111'; mg.stroke(); };
   if (!race.free) dot(...town.route.pts[town.route.line / S.STEP | 0], 14, '#fff');
-  if (race.best && race.time > 0 && race.finish === null) dot(...(({ x, z }) => [x, z])(S.routeAt(town.route, ghostAt(race.best[2], race.time))), 9, '#7ee08a'); // your best run
-  for (const c of town.police.cars) dot(c.x, c.z, 12, town.police.seen ? '#2f6bff' : '#9fb2cc');
-  race.rivals.forEach((a, i) => dot(a.x, a.z, 11, '#' + COLORS[i + 1].toString(16).padStart(6, '0')));
-  dot(me.x, me.z, 14, '#e0202b');
+  if (race.best && race.time > 0 && race.finish === null) dot(...(({ x, z }) => [x, z])(S.routeAt(town.route, ghostAt(race.best[2], race.time))), 9, prefs.cb ? '#56b4e9' : '#7ee08a');
+  for (const c of town.police.cars) {
+    mg.save(); mg.translate(c.x, c.z); mg.rotate(-c.yaw);
+    mg.beginPath(); mg.moveTo(0, 0); mg.lineTo(-42, 110); mg.lineTo(42, 110); mg.closePath();
+    mg.fillStyle = c.sight ? (prefs.cb ? 'rgba(230,159,0,.28)' : 'rgba(255,59,48,.26)') : 'rgba(159,178,204,.16)';
+    mg.fill(); mg.restore();
+    dot(c.x, c.z, 12, town.police.seen ? (prefs.cb ? '#56b4e9' : '#2f6bff') : '#9fb2cc');
+  }
+  const rivalHex = prefs.cb ? ['#f0e442', '#56b4e9', '#ffffff'] : COLORS.slice(1).map(c => '#' + c.toString(16).padStart(6, '0'));
+  race.rivals.forEach((a, i) => dot(a.x, a.z, 11, rivalHex[i] ?? '#fff'));
+  // Directional player chevron in screen-space so heading is unmistakable at any zoom.
+  mg.setTransform(1, 0, 0, 1, n / 2, n * 0.6);
+  mg.beginPath(); mg.moveTo(0, -17); mg.lineTo(13, 14); mg.lineTo(0, 6); mg.lineTo(-13, 14); mg.closePath();
+  mg.fillStyle = prefs.cb ? '#e69f00' : '#e0202b'; mg.fill(); mg.lineWidth = 3; mg.strokeStyle = '#fff'; mg.stroke();
+  // Finish direction rim chevron when outside viewRange.
+  if (!race.free) {
+    const fin = town.route.pts[town.route.line / S.STEP | 0], dx = fin[0] - me.x, dz = fin[1] - me.z, dist = hypot(dx, dz);
+    if (dist > viewRange * 0.85) {
+      const ang = Math.atan2(dx, dz) - me.yaw;
+      mg.setTransform(1, 0, 0, 1, n / 2, n / 2); mg.rotate(-ang);
+      mg.beginPath(); mg.moveTo(0, -n * 0.45); mg.lineTo(9, -n * 0.39); mg.lineTo(-9, -n * 0.39); mg.closePath();
+      mg.fillStyle = '#ffd400'; mg.fill(); mg.lineWidth = 2; mg.strokeStyle = '#111'; mg.stroke();
+    }
+  }
+  // Orbiting North compass badge on the minimap rim.
+  const nw = $('map-wrap').clientWidth || 162, rad = nw * 0.5 - 3, na = me.yaw;
+  $('compass').style.transform = `translate(${(sin(na) * rad).toFixed(1)}px, ${(-cos(na) * rad).toFixed(1)}px)`;
 }
-let shownRevs = -1, shownNews = '', newsUntil = 0;
+const LED_AT = [52, 64, 76, 86, 94], LED_CLS = ['g', 'g', 'y', 'r', 'r'];
+const carLeds = [...document.querySelectorAll('#cockpit-car .led')], bikeLeds = [...document.querySelectorAll('#cockpit-bike .led')];
+let shownRevs = -1, shownHeat = -1, shownNews = '', newsUntil = 0, shownLed = -1, shownSteer = '';
 const text = (id, v) => { if ($(id).textContent !== v) $(id).textContent = v; };
 function drawHud() {
-  const { me, time } = race, v = abs(me.vx);
-  text('speed', String(Math.round(v * 3.6)));
+  const { me, time } = race, v = abs(me.vx), k = spdFactor();
+  text('speed', String(Math.round(v * k)));
   const { gear, rpm } = drivetrain(v, me.spec), revs = Math.round(rpm / me.spec.rpm[1] * 50) * 2;
+  const heat = Math.round((me.heat ?? 0) * 50) * 2;
+  const man = manualGear > 0 && me.spec.gears > 1;
   text('gear', me.vx < -0.5 ? 'R' : v < 0.5 ? 'N' : String(gear));
-  if (revs !== shownRevs) { shownRevs = revs; $('revs').style.setProperty('--revs', revs + '%'); }
+  text('gear-btn', man ? 'MAN' : 'AUTO'); $('gear-btn').classList.toggle('man', man);
+  $('shift-dn').hidden = $('shift-up').hidden = me.spec.gears <= 1;
+  $('abs').hidden = !me.abs;
+  if (revs !== shownRevs) { shownRevs = revs; $('revs').style.setProperty('--revs', revs + '%'); $('revs').classList.toggle('redline', revs >= 90 && gear < me.spec.gears); }
+  if (heat !== shownHeat) { shownHeat = heat; $('heat').style.setProperty('--heat', heat + '%'); }
+  const showPit = seat === 2 && $('result').hidden && !paused;
+  $('cockpit').hidden = !showPit;
+  if (showPit) {
+    const bike = !!me.spec.lean, deg = (-me.steer * (bike ? 52 : 200)).toFixed(1), key = `${bike}:${deg}`, leds = bike ? bikeLeds : carLeds;
+    $('cockpit').classList.toggle('bike', bike);
+    $('cockpit-car').toggleAttribute('hidden', bike); $('cockpit-bike').toggleAttribute('hidden', !bike);
+    if (key !== shownSteer) { shownSteer = key; $(bike ? 'bars-spin' : 'wheel-spin').setAttribute('transform', `rotate(${deg})`); }
+    const mask = LED_AT.reduce((m, at, i) => revs >= at ? m | (1 << i) : m, 0) | (bike ? 32 : 0);
+    if (mask !== shownLed) { shownLed = mask; leds.forEach((el, i) => el.setAttribute('class', revs >= LED_AT[i] ? `led ${LED_CLS[i]}` : 'led')); }
+  }
   text('pos', race.free ? '' : `${place()}/4`);
   text('time', race.free ? '' : S.clock(max(0, race.finish ?? time)));
   text('gap', race.gap !== null ? `${abs(race.gap).toFixed(1)} s ${race.gap < 0 ? 'ahead' : 'behind'}` : race.best ? `best ${S.clock(race.best[1])}` : ''); $('gap').classList.toggle('ahead', race.gap < 0);
   text('left', race.free ? 'Free ride' : `${max(0, Math.round(town.route.line - race.s))} m to go`);
   text('street', race.street?.name || (race.street ? 'Unnamed road' : 'Off road'));
-  text('count', time < 0 ? String(min(3, ceil(-time))) : time < 1 ? 'Go' : '');
+  text('count', race.free ? '' : time < 0 ? String(min(3, ceil(-time))) : time < 1 ? 'Go' : '');
   const { police } = town, limit = race.free && race.street ? limitOf(race.street) : 0;
-  $('limit').hidden = !limit; if (limit) { text('limit', String(limit)); $('limit').classList.toggle('over', v * 3.6 > limit + 10); }
-  $('chase').hidden = race.caught || !police.level && !police.warning && !(police.news && newsUntil > performance.now()); if (police.news !== shownNews) { shownNews = police.news; newsUntil = performance.now() + 5000; }
+  $('limit').hidden = !limit; if (limit) { text('limit', String(prefs.unit === 'mph' ? Math.round(limit * 0.621371 / 5) * 5 : limit)); $('limit').classList.toggle('over', v * 3.6 > limit + 10); }
+  if (police.news !== shownNews) { shownNews = police.news; newsUntil = performance.now() + 5000; }
+  $('chase').hidden = race.caught || !police.level && !police.warning && !(police.news && newsUntil > performance.now());
   $('chase').classList.toggle('on', police.level > 0); $('chase').classList.toggle('lost', !police.seen); $('chase').style.setProperty('--part', `${Math.round((police.hidden || police.held) * 50) * 2}%`);
-  text('chase', !police.level ? police.warning || police.news : !police.seen ? 'They lost sight of you. Stay hidden!' : police.held > 0.15 ? 'You are being caught. Drive on to get away!' : `${'★'.repeat(police.level)}${'☆'.repeat(3 - police.level)} Police! ${police.warning || police.news}. Take a side street out of their sight, or stop.`);
+  const stars = `${'★'.repeat(police.level)}${'☆'.repeat(3 - police.level)}`;
+  text('chase', !police.level ? police.warning || police.news : !police.seen ? `${stars} Police · HIDE` : police.held > 0.15 ? `${stars} Police · BUSTED` : `${stars} Police${police.warning ? ' · ' + police.warning : ''}`);
+  if (comboUntil && performance.now() > comboUntil) { comboUntil = 0; $('combo').classList.remove('show'); }
   text('flow', town.traffic.share !== null ? `Traffic: ${town.traffic.chosen.name.toLowerCase()}, simulated.` : town.traffic.flow?.lines ? 'Traffic: live speeds © TomTom, vehicles simulated.' : `Traffic: simulated${town.traffic.note ? ` (${town.traffic.note})` : ''}, not live.`);
-  text('warn', problem || (!town.stream.ready(me.x, me.z) ? (mapDown ? 'The map ends here for now: the map server does not answer.' : 'Loading the streets ahead…') : ''));
-  drawMap();
+  text('warn', problem || restartNote || (!town.stream.ready(me.x, me.z) ? (mapDown ? 'The map ends here for now: the map server does not answer.' : 'Loading the streets ahead…') : ''));
+  drawMap(); drawMirror();
 }
 
 // If the race still runs slowly for seconds on end, soften the picture a little, twice at most.
 // The computer may just have been busy, so it gets another try while the car stands still: after 1 minute, then 2, 4… while that does not help.
 let slow = 0, still = 0, wait = 60, retry = wait;
-function keepSmooth(dt) {
+function keepSmooth(dt, rawDt = dt) {
+  if (!document.hidden) probeQuality(rawDt);
   still = race.time > 1 && abs(race.me.vx) < 0.5 ? still + dt : 0; retry -= dt;
-  if (still > 2 && retry < 0 && (level > best || softened)) {
-    const was = level; slow = 0; chooseQuality(); last = performance.now();
-    retry = wait = level < was ? 60 : wait * 2; // a slow computer should not freeze for this every minute
+  if (still > 2 && retry < 0 && !probing && (level > best || softened)) {
+    const was = level; slow = 0; setQuality(best); softened = 0; startQualityProbe();
+    retry = wait = level < was ? 60 : wait * 2;
   }
   slow = S.lerp(slow, dt, 0.01);
-  if (race.time < 1 || slow < 1 / 35 || softened === 2) return;
+  if (race.time < 1 || probing || slow < 1 / 35 || softened === 2) return;
   slow = 0; if (cinema?.rich) { cinema.rich = false; sun.shadow.radius = 1; return; } // the costly effects go first, and nobody waits for that
   softened++;
   renderer.setPixelRatio(renderer.getPixelRatio() * 0.8); resize();
@@ -542,14 +807,54 @@ function streamMap(budget) {
     if (s.detail.visible) plain.push(d < 200 ? s.lines : s.detail); // small things further away do not show in water
   }
 }
+async function warmStream(me) {
+  town.land.fetch(me.x, me.z, 4000);
+  const cx = floor(me.x / SECTION), cz = floor(me.z / SECTION);
+  const wanted = [];
+  for (let i = cx - 2; i <= cx + 2; i++) for (let j = cz - 2; j <= cz + 2; j++) {
+    const d = hypot(max(i * SECTION - me.x, 0, me.x - (i + 1) * SECTION), max(j * SECTION - me.z, 0, me.z - (j + 1) * SECTION));
+    if (d <= 400) wanted.push(`${i},${j}`);
+  }
+  const have = () => wanted.filter(k => town.stream.built.has(k)).length;
+  for (let tries = 0; tries < 200; tries++) {
+    streamMap(14);
+    const done = have();
+    say(`Building streets… ${done}/${wanted.length}`);
+    if (town.stream.ready(me.x, me.z) && done >= wanted.length) break;
+    await pause(0);
+  }
+}
 // The next stretches of map are downloaded and decoded in a second thread. WORKER_CODE is worker.js, put in by build.mjs.
 let helper, asked = 0, mapDown = false; const waiting = new Map();
-function askRegion(lat, lon) {
+function getHelper() {
   if (!helper) {
     helper = new Worker(URL.createObjectURL(new Blob([WORKER_CODE], { type: 'text/javascript' })));
-    helper.onmessage = ({ data: { id, sections, error } }) => { const [ok, no] = waiting.get(id); waiting.delete(id); mapDown = !!error; if (error) no(new Error(error)); else ok(sections); };
+    helper.onmessage = ({ data: { id, sections, error } }) => {
+      const entry = waiting.get(id); if (!entry) return;
+      const [ok, no, isMap] = entry; waiting.delete(id);
+      if (isMap) mapDown = !!error;
+      if (error) no(new Error(error)); else ok(sections);
+    };
+    helper.onerror = e => {
+      const err = new Error(e.message || 'Map worker failed');
+      for (const [, no, isMap] of waiting.values()) { if (isMap) mapDown = true; no(err); }
+      waiting.clear(); helper?.terminate(); helper = null;
+    };
   }
-  return (x, z) => new Promise((ok, no) => { waiting.set(++asked, [ok, no]); helper.postMessage({ id: asked, lat, lon, x, z }); });
+  return helper;
+}
+function askRegion(lat, lon) {
+  const w = getHelper();
+  return (x, z) => new Promise((ok, no) => { waiting.set(++asked, [ok, no, true]); w.postMessage({ id: asked, lat, lon, x, z }); });
+}
+async function splitInWorker(map, x, z, size) {
+  try {
+    const w = getHelper();
+    return await new Promise((ok, no) => { waiting.set(++asked, [ok, no, false]); w.postMessage({ id: asked, map, x, z, size }); });
+  } catch (e) {
+    console.warn('Worker split failed, running on main thread:', e);
+    return split(map, x, z, size);
+  }
 }
 
 // Live speeds are asked for again every 3 minutes, or after 500 m.
@@ -569,13 +874,15 @@ let last = 0;
 // The player's headlights, and the vehicles that cinema.js has to know about.
 function shine(me, close) {
   const [, y, z] = me.spec.lamps[0], h = town.height(me.x, me.z) + y, fx = sin(me.yaw), fz = cos(me.yaw);
-  beam.intensity = race.lights ? 240 * (0.15 + 0.85 * air.dark.value) : 0; beam.position.set(me.x + fx * z, h + 0.35, me.z + fz * z); beam.target.position.set(me.x + fx * (z + 14), h - 0.9 + race.slope * 14, me.z + fz * (z + 14));
+  beam.intensity = race.lights ? 240 * (0.15 + 0.85 * air.dark.value) : 0; beam.position.set(me.x + fx * z, h + 0.35, me.z + fz * z); beam.target.position.set(me.x + fx * (z + 14), h - 0.9 + (race.slope - (cars[0]?.tilt.rotation.x ?? 0)) * 14, me.z + fz * (z + 14));
   if ($('lights').ariaPressed !== String(race.lights)) $('lights').ariaPressed = race.lights;
   cinema?.near([me, ...close].slice(0, 4).map(c => ({ x: c.x, y: town.height(c.x, c.z), z: c.z, yaw: c.yaw, slope: slopeOf(town.height, c.x, c.z), spec: c.spec, light: lamps.beam * (c === me ? me.light : town.effects.lamps.front > 0.5 ? 1 : 0) })));
 }
 function frame(now) {
-  const dt = S.clamp((now - last) / 1000, 0, 0.1); last = now; // the first frame can carry a time from before the start
-  race.me.hit = 0; readPad();
+  const rawDt = max(0, (now - last) / 1000), dt = S.clamp(rawDt, 0, 0.1); last = now; // the first frame can carry a time from before the start
+  readPad();
+  if (paused) { drawHud(); return; }
+  race.me.hit = 0;
   // Whole steps per frame: leftover time would make the car judder against the road.
   const [sx, sz] = slopeOf(town.height, race.me.x, race.me.z); race.slope = sx * sin(race.me.yaw) + sz * cos(race.me.yaw); race.side = sx * cos(race.me.yaw) - sz * sin(race.me.yaw);
   for (const a of race.rivals) { const [ax, az] = slopeOf(town.height, a.x, a.z); a.slope = ax * sin(a.yaw) + az * cos(a.yaw); }
@@ -583,7 +890,7 @@ function frame(now) {
   race.ahead = S.onRoute(town.route, race.rivals, town.traffic.all);
   const steps = max(1, ceil(dt / DT - 0.01));
   for (let i = 0; i < steps; i++) tick(dt / steps);
-  keepSmooth(dt);
+  keepSmooth(dt, rawDt);
   if (!Number.isFinite(race.me.x + race.me.z + race.me.yaw + race.me.vx)) { // a broken position would blank the picture and stop the game
     const p = S.routeAt(town.route, race.s); renew(p);
   }
@@ -595,12 +902,25 @@ function frame(now) {
     const view = cars[i + 1], turn = dt ? S.wrap(a.yaw - (view.yaw ?? a.yaw)) / dt : 0; view.yaw = a.yaw; view.steer = S.lerp(view.steer ?? 0, S.clamp(Math.atan((a.spec.a + a.spec.b) * turn / max(a.v, 2)), -0.5, 0.5), min(1, dt * 8)); placeCar(view, a, a.v, view.steer, dt);
     if (a.spec.lean) a.tip = view.tilt.rotation.z = S.lerp(view.tilt.rotation.z, -Math.atan(a.v * turn / S.G) * 0.75, min(1, dt * 6));
   });
+  const showGhost = !race.free && race.best && race.time > 0 && race.finish === null;
+  ghostMesh.visible = !!showGhost;
+  if (showGhost) {
+    const gp = S.routeAt(town.route, ghostAt(race.best[2], race.time));
+    ghostMesh.position.set(gp.x, town.height(gp.x, gp.z) + 0.05, gp.z);
+    ghostMesh.rotation.set(0, gp.yaw, 0);
+    ghostMesh.mat.color.setHex(prefs.cb ? 0x56b4e9 : 0x7ee08a);
+  }
   const drawn = c => !inWay(c), cops = town.police.cars.filter(drawn), crowd = town.traffic.all.filter(drawn);
   town.patrol.forEach((view, i) => { const c = cops[i]; view.root.visible = !!c; if (c) { placeCar(view, c, c.vx, c.steer, dt); view.tilt.rotation.z = -c.ay * 0.0035; } });
   const kg = town.loose.step(dt, town.stream.built.values(), [me, ...town.police.cars, ...race.rivals, ...town.traffic.all], me);
   if (kg) { audio?.knock(kg, abs(me.vx)); me.vx *= me.spec.mass / (me.spec.mass + kg); }
   town.looseView.draw(town.loose.known);
-  town.fleet.draw(crowd, ground, camPos, camYaw); followFlow(now); clock.value += dt;
+  town.fleet.draw(crowd, ground, camPos, camYaw, town.traffic.left); followFlow(now); clock.value += dt;
+  if (town.parkedView) town.parkedView.draw(town.parked, camPos, camYaw);
+  if (town.peds) {
+    town.peds.step(dt, me, [{ ...racer(me), horn: held.horn }, ...race.rivals, ...town.police.cars, ...town.traffic.all]);
+    town.pedView.draw(town.peds.all, ground, camPos, camYaw, air.wet.value);
+  }
   town.grass.mesh.material.visible = !air.snow.value; town.grass.update(me.x + sin(camYaw) * 12, me.z + cos(camYaw) * 12, town.grows);
   const v = abs(me.vx), launch = race.gas && v > 0.5 && v < 7 && me.spec.power / me.spec.mass > 200 ? 0.8 : 0, loose = race.street ? 0 : min(1, v / 14);
   leave(me, max(launch, S.clamp((me.slip - 0.1) * 5, 0, 1)), loose > 0.15 ? loose : 0, me.vx);
@@ -611,7 +931,15 @@ function frame(now) {
   town.effects.draw(dt, [me, ...cops, ...race.rivals, ...crowd], camera, ground);
   streamMap(race.time < 0 ? 12 : 4);
   moveCamera(dt); fall.update(camera, dt); drawHud(); sound(dt, me, race.gas ?? 0);
-  audio?.rain(air.wet.value === 1 ? 1 : 0); audio?.siren(race.caught ? Infinity : min(Infinity, ...town.police.cars.map(c => hypot(c.x - me.x, c.z - me.z))));
+  audio?.rain(air.wet.value === 1 ? 1 : 0);
+  {
+    let copD = Infinity, copClose = 0;
+    if (!race.caught) for (const c of town.police.cars) {
+      const dx = c.x - me.x, dz = c.z - me.z, d = hypot(dx, dz);
+      if (d < copD) { copD = d; const k = 1 / max(d, 1); copClose = ((sin(me.yaw) * me.vx - sin(c.yaw) * c.vx) * dx + (cos(me.yaw) * me.vx - cos(c.yaw) * c.vx) * dz) * k; }
+    }
+    audio?.siren(copD, copClose);
+  }
   if (cinema) cinema.dt = dt;
   draw(); checkPicture(now); globalThis.game?.record(now);
 }
@@ -648,11 +976,12 @@ async function fetchMap(query) {
 
 // Makes the player's and the rivals' vehicles, all of the chosen type.
 async function chooseCars() {
-  const spec = vehicle(chosen());
-  if (cars?.spec === spec) return;
-  const made = await Promise.all(COLORS.map(c => makeView(spec, c)));
+  const spec = vehicle(chosen()), left = !!town?.traffic?.left;
+  if (cars?.spec === spec && cars.left === left) return;
+  manualGear = 0;
+  const made = await Promise.all(COLORS.map((c, i) => makeView(spec, c, { left, seed: i * 0.27 + 0.13 })));
   for (const c of cars ?? []) scene.remove(c.root);
-  cars = Object.assign(made, { spec }); scene.add(...cars.map(c => c.root));
+  cars = Object.assign(made, { spec, left }); scene.add(...cars.map(c => c.root));
 }
 // The choice of vehicle and the traffic key stay in this browser. It may refuse to store them, in private windows for example.
 const saved = name => { try { return localStorage.getItem(name) ?? ''; } catch { return ''; } }, save = (name, v) => { try { if (v) localStorage.setItem(name, v); else localStorage.removeItem(name); } catch { /* not kept */ } };
@@ -668,15 +997,52 @@ for (const [id, from] of [['weather', WEATHER], ['hour', HOURS], ['crowd', TRAFF
 $('blur').checked = saved('blur') ? saved('blur') === 'on' : !matchMedia('(prefers-reduced-motion: reduce)').matches;
 for (const m of $('modes').querySelectorAll('input')) { m.checked = m.value === (saved('mode') || 'race'); m.addEventListener('change', () => save('mode', m.value)); }
 $('garage').addEventListener('change', () => save('vehicle', chosen()));
-seat = +saved('seat') % 3 || 0; $('key').value = saved('tomtom'); $('key').addEventListener('change', () => save('tomtom', key()));
+seat = +saved('seat') % 4 || 0; $('key').value = saved('tomtom'); $('key').addEventListener('change', () => save('tomtom', key()));
+prefs.unit = saved('unit') || 'kmh'; prefs.cb = saved('cb') === 'on'; prefs.vol = saved('vol') !== '' ? +saved('vol') : 0.7; prefs.hudScale = saved('hudScale') !== '' ? +saved('hudScale') : 1; prefs.hudAlpha = saved('hudAlpha') !== '' ? +saved('hudAlpha') : 0.65;
+for (const [id, from] of [['weather', WEATHER], ['hour', HOURS], ['crowd', TRAFFIC], ['style', STYLES]]) {
+  $('q-' + id).append(...Object.entries(from).map(([value, { name }]) => new Option(name, value)));
+  $('q-' + id).addEventListener('change', () => { $(id).value = $('q-' + id).value; save(id, $(id).value); applyLiveSettings(); });
+}
+$('q-blur').addEventListener('change', () => { $('blur').checked = $('q-blur').checked; applyLiveSettings(); });
+$('q-unit').addEventListener('change', () => { prefs.unit = $('q-unit').value; save('unit', prefs.unit); applyPrefs(); });
+$('q-trans').addEventListener('change', () => { if ($('q-trans').value === 'auto') toggleAuto(); else if (race?.me.spec.gears > 1) manualGear = drivetrain(abs(race.me.vx), race.me.spec).gear; });
+$('q-cb').addEventListener('change', () => { prefs.cb = $('q-cb').checked; save('cb', prefs.cb ? 'on' : 'off'); applyPrefs(); });
+$('q-vol').addEventListener('input', () => { prefs.vol = +$('q-vol').value; muteState = false; save('vol', String(prefs.vol)); applyPrefs(); });
+$('q-scale').addEventListener('input', () => { prefs.hudScale = +$('q-scale').value; save('hudScale', String(prefs.hudScale)); applyPrefs(); });
+$('q-alpha').addEventListener('input', () => { prefs.hudAlpha = +$('q-alpha').value; save('hudAlpha', String(prefs.hudAlpha)); applyPrefs(); });
+applyPrefs();
 
 // The player taps the start and the finish on a plan of the streets; both jump to the nearest street that can be raced on.
+function routeStats(r, land) {
+  let gain = 0, drop = 0, turns = 0, lastTurn = -100, prev = null;
+  const endI = min(r.pts.length - 1, (r.line / S.STEP | 0) + 1);
+  for (let i = 0; i <= endI; i++) {
+    const h = land.raw(...r.pts[i]);
+    if (prev !== null && Number.isFinite(h)) { const d = h - prev; if (d > 0.3) gain += d; else if (d < -0.3) drop -= d; }
+    if (Number.isFinite(h)) prev = h;
+    if (i >= 4 && i - lastTurn >= 12) {
+      const turn = abs(S.wrap(r.yaw[i] - r.yaw[i - 4]));
+      if (turn > 0.4) { turns++; lastTurn = i; }
+    }
+  }
+  const dist = prefs.unit === 'mph' ? `${(r.line / 1609.34).toFixed(2)} mi` : `${(r.line / 1000).toFixed(2)} km`;
+  const elev = gain + drop > 2 ? ` · +${Math.round(gain)}m / −${Math.round(drop)}m` : '';
+  return `${dist} · ${turns} ${turns === 1 ? 'turn' : 'turns'}${elev}`;
+}
 function pickRoute(map, net, suggested, land, last) {
-  const plan = $('plan'), g = plan.getContext('2d'); $('pick').hidden = false; let ends = [], route = null;
+  const plan = $('plan'), g = plan.getContext('2d'); $('pick').hidden = false;
+  let ends = [], endIds = [], route = null, zoom = 1, panX = 0, panZ = 0, dragging = null, moved = false;
   const trace = pts => { g.beginPath(); pts.forEach((p, i) => g[i ? 'lineTo' : 'moveTo'](...p)); };
+  const worldAt = (ox, oy) => {
+    const s = plan.clientWidth || 1, half = RADIUS / zoom;
+    return [panX + (ox / s * 2 - 1) * half, panZ + (oy / s * 2 - 1) * half];
+  };
+  function clampPan() { const lim = RADIUS * (1 - 1 / zoom); panX = S.clamp(panX, -lim, lim); panZ = S.clamp(panZ, -lim, lim); }
   function paint() {
-    const size = plan.clientWidth, n = plan.width = plan.height = Math.round(size * min(devicePixelRatio, 2)), px = 2 * RADIUS / size; // metres in one pixel of the page
-    g.setTransform(n / 2 / RADIUS, 0, 0, n / 2 / RADIUS, n / 2, n / 2); g.lineCap = g.lineJoin = 'round';
+    clampPan();
+    const size = plan.clientWidth, n = plan.width = plan.height = Math.round(size * min(devicePixelRatio, 2)), px = (2 * RADIUS / zoom) / size; // metres in one pixel
+    g.setTransform(1, 0, 0, 1, 0, 0); g.fillStyle = '#dfe5da'; g.fillRect(0, 0, n, n);
+    g.setTransform(n * zoom / 2 / RADIUS, 0, 0, n * zoom / 2 / RADIUS, n / 2 - panX * n * zoom / 2 / RADIUS, n / 2 - panZ * n * zoom / 2 / RADIUS); g.lineCap = g.lineJoin = 'round';
     g.fillStyle = '#9cc3dc'; for (const rings of map.sea) { g.beginPath(); for (const r of rings) { r.forEach(([x, z], i) => i ? g.lineTo(x, z) : g.moveTo(x, z)); g.closePath(); } g.fill('evenodd'); }
     if (!map.sea.length) for (let x = -RADIUS; x < RADIUS; x += 15) for (let z = -RADIUS; z < RADIUS; z += 15) if (land.sea(x + 7, z + 7, land.raw(x + 7, z + 7))) g.fillRect(x, z, 15.5, 15.5); // the backup map has no sea, so go by the height
     for (const a of map.areas) { trace(a.pts); g.fillStyle = a.water ? '#9cc3dc' : '#c3d6ae'; g.fill(); }
@@ -689,7 +1055,7 @@ function pickRoute(map, net, suggested, land, last) {
     const best = new Map(), placed = [];
     for (const r of map.roads) if (r.name && open(r)) for (let i = 1; i < r.pts.length; i++) {
       const [ax, az] = r.pts[i - 1], [bx, bz] = r.pts[i], x = (ax + bx) / 2, z = (az + bz) / 2, l = hypot(bx - ax, bz - az);
-      if (max(abs(x), abs(z)) < RADIUS * 0.9 && !(best.get(r.name)?.l >= l)) best.set(r.name, { x, z, l, w: r.w, turn: Math.atan((bz - az) / (bx - ax || 1e-9)) });
+      if (max(abs(x - panX), abs(z - panZ)) < RADIUS / zoom * 0.95 && !(best.get(r.name)?.l >= l)) best.set(r.name, { x, z, l, w: r.w, turn: Math.atan((bz - az) / (bx - ax || 1e-9)) });
     }
     g.font = `600 ${11 * px}px Arial, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineWidth = 3 * px; g.strokeStyle = '#fff'; g.fillStyle = '#23272b';
     for (const [name, { x, z, turn }] of [...best].sort((a, b) => b[1].w - a[1].w || b[1].l - a[1].l)) {
@@ -701,34 +1067,72 @@ function pickRoute(map, net, suggested, land, last) {
     dot([0, 0], 6, '#1a73e8', ''); if (ends[0]) dot(ends[0], 13, '#0a7d3c', 'S'); if (ends[1]) dot(ends[1], 13, '#d4000f', 'F');
   }
   function show(note = '') {
-    $('ask').textContent = route ? 'Ready to race' : ends[0] ? 'Now tap the finish' : 'Tap the start of your race'; $('begin').disabled = !route;
-    $('about').textContent = note || (route ? `${(route.line / 1000).toFixed(1)} km. Tap again to choose a new start.` : 'The blue dot is you. Races run on the wide streets, not on the thin ones.'); paint();
+    $('ask').textContent = route ? 'Ready to race' : ends[0] ? 'Now tap the finish' : 'Tap the start of your race';
+    $('begin').disabled = !route;
+    $('swap-ends').disabled = !route;
+    $('clear-ends').disabled = !ends.length;
+    $('pick-stats').textContent = route ? routeStats(route, land) : '';
+    $('about').textContent = note || (route ? 'Tap again for a new start, or drag to pan.' : 'The blue dot is you. Races run on the wide streets, not on the thin ones.');
+    paint();
   }
-  plan.onclick = e => {
-    const at = v => (v / plan.clientWidth * 2 - 1) * RADIUS, id = S.nearestPoint(net, at(e.offsetX), at(e.offsetY)), spot = net.pos.get(id);
-    if (!ends[0] || route) { ends = [spot]; ends.id = id; route = null; show(); return; }
-    const found = S.routeBetween(net, ends.id, id);
-    if (!found) { show(`That is too close. Pick a finish at least ${S.SHORTEST} m away along the streets.`); return; }
-    route = found; ends[1] = route.pts[route.line / S.STEP | 0]; show(); $('begin').focus();
+  plan.onpointerdown = e => { dragging = { x: e.clientX, y: e.clientY, px: panX, pz: panZ }; moved = false; };
+  plan.onpointermove = e => {
+    if (!dragging || zoom <= 1) return;
+    const dx = e.clientX - dragging.x, dy = e.clientY - dragging.y;
+    if (hypot(dx, dy) > 5) moved = true;
+    if (moved) { const mpp = (2 * RADIUS / zoom) / (plan.clientWidth || 1); panX = dragging.px - dx * mpp; panZ = dragging.pz - dy * mpp; paint(); }
   };
-  const take = r => { route = r; ends = [route.pts[0], route.pts[route.line / S.STEP | 0]]; show(); $('begin').focus(); };
+  plan.onpointerup = plan.onpointercancel = () => { dragging = null; };
+  plan.onwheel = e => { e.preventDefault(); zoom = S.clamp(zoom * (e.deltaY < 0 ? 1.25 : 0.8), 1, 4); paint(); };
+  plan.onclick = e => {
+    if (moved) { moved = false; return; }
+    const [wx, wz] = worldAt(e.offsetX, e.offsetY), id = S.nearestPoint(net, wx, wz), spot = net.pos.get(id);
+    if (!ends[0] || route) { ends = [spot]; endIds = [id]; route = null; show(); return; }
+    const found = S.routeBetween(net, endIds[0], id);
+    if (!found) { show(`That is too close. Pick a finish at least ${S.SHORTEST} m away along the streets.`); return; }
+    route = found; endIds[1] = id; ends[1] = route.pts[route.line / S.STEP | 0]; show(); $('begin').focus();
+  };
+  const take = r => { route = r; ends = [route.pts[0], route.pts[route.line / S.STEP | 0]]; endIds = [S.nearestPoint(net, ...ends[0]), S.nearestPoint(net, ...ends[1])]; show(); $('begin').focus(); };
+  $('zoom-in').onclick = () => { zoom = S.clamp(zoom * 1.4, 1, 4); paint(); };
+  $('zoom-out').onclick = () => { zoom = S.clamp(zoom / 1.4, 1, 4); paint(); };
+  $('zoom-fit').onclick = () => { zoom = 1; panX = panZ = 0; paint(); };
+  $('swap-ends').onclick = () => {
+    if (endIds.length < 2) return;
+    const rev = S.routeBetween(net, endIds[1], endIds[0]);
+    if (rev) { endIds = [endIds[1], endIds[0]]; route = rev; ends = [route.pts[0], route.pts[route.line / S.STEP | 0]]; show(); }
+  };
+  $('clear-ends').onclick = () => { ends = []; endIds = []; route = null; show(); };
   $('any').onclick = () => take(suggested); $('same').hidden = !last; $('same').onclick = () => take(last);
   addEventListener('resize', paint); show();
-  return new Promise(ok => { $('begin').onclick = () => { removeEventListener('resize', paint); $('pick').hidden = true; ok(route); }; });
+  return new Promise(ok => {
+    const close = result => { removeEventListener('resize', paint); removeEventListener('keydown', onKey); $('pick').hidden = true; ok(result); };
+    const onKey = e => { if (e.key === 'Escape') close(null); };
+    addEventListener('keydown', onKey);
+    $('begin').onclick = () => close(route);
+    $('back').onclick = () => close(null);
+  });
 }
 
-// Everything that does not depend on the place is made while the player is still choosing or the map is on its way: models, shaders, textures.
+// World art and shaders that do not depend on the vehicle or location.
 const pause = ms => new Promise(r => setTimeout(r, ms));
-let gear = null, warmed; // warmed: which kind of picture the shaders were prepared for
+let gear = null, patrolJob = null, warmed; // warmed: which kind of picture the shaders were prepared for
 const kind = () => [!!film(), sun.castShadow, !!scene.environment].join();
 const makeGear = () => gear ??= (async () => {
-  await Promise.all([loadArt(), loadVehicles()]);
-  const made = { fleet: await makeFleet(PHONE ? 20 : 40), effects: makeEffects(PHONE ? 32 : 70), patrol: await Promise.all([0, 1, 2].map(() => makePolice(vehicle('suv')))), grass: makeGrass(PHONE ? 22 : 38), looseView: makeLooseView() };
-  for (const { root } of made.patrol) { root.visible = false; scene.add(root); }
-  scene.add(made.fleet.group, made.effects.group, made.grass.mesh, made.looseView.group); await chooseCars();
+  await loadArt();
+  const made = { fleet: makeFleet(PHONE ? 20 : 40), parkedView: makeParkedFleet(PHONE ? 36 : 64), pedView: makePedestrianView(PHONE ? 56 : 110), effects: makeEffects(PHONE ? 32 : 70), patrol: [], grass: makeGrass(PHONE ? 22 : 38), looseView: makeLooseView() };
+  scene.add(made.fleet.group, made.parkedView.group, made.pedView.group, made.effects.group, made.grass.mesh, made.looseView.group);
   lightFromSky(); await warmUp();
   return made;
-})();
+})().catch(e => { gear = null; throw e; });
+function ensurePatrol(target) {
+  if (target.patrol.length) return Promise.resolve(target.patrol);
+  const left = !!target.traffic?.left;
+  return patrolJob ??= Promise.all([0, 1, 2].map(() => makePolice(vehicle('suv'), left))).then(made => {
+    for (const { root } of made) { root.visible = false; scene.add(root); }
+    target.patrol = made;
+    return made;
+  }).catch(e => { patrolJob = null; throw e; });
+}
 // All shaders go to the graphics card first, which works on many together. Drawing would ask for them one by one and wait for each.
 // It happens in short pieces, so that the start screen stays quick.
 async function warmUp() {
@@ -745,6 +1149,7 @@ async function warmUp() {
 }
 
 async function play(getPlace) {
+  stopAmbient();
   const buttons = document.querySelectorAll('#start button');
   buttons.forEach(b => { b.disabled = true; });
   startAudio();
@@ -752,6 +1157,11 @@ async function play(getPlace) {
     say('Finding where you are…');
     let here;
     try { here = await getPlace(); } catch (e) { throw new Error(GEO_ERRORS[e.code] ?? GEO_ERRORS[2]); }
+    if (!saved('unit')) {
+      const { latitude: lat, longitude: lon } = here;
+      const imperial = (lat > 24 && lat < 50 && lon > -126 && lon < -66) || (lat > 49.8 && lat < 60.9 && lon > -8.6 && lon < 1.8);
+      if (imperial) { prefs.unit = 'mph'; applyPrefs(); }
+    }
     say(here.accuracy > 1000 ? `Your device only knows your location to within ${Math.round(here.accuracy / 1000)} km. Loading streets…` : 'Loading your streets…');
     const spot = [+here.latitude.toFixed(3), +here.longitude.toFixed(3), KNOWN + RIM + 60]; // rounded by up to 56 m: no server gets your exact position
     let osm, backup = false;
@@ -765,30 +1175,37 @@ async function play(getPlace) {
     const land = createLand(here.latitude, here.longitude);
     await land.fetch(0, 0, KNOWN);
     if (!land.ready(0, 0, KNOWN)) land.goFlat(); // no heights, so no hills this time
-    if (mode === 'race') { const ends = lastEnds(readRuns(saved('best')), net, here); route = await pickRoute(map, net, route, land, ends && S.routeBetween(net, ...ends)); say('Building your race…'); await new Promise(r => setTimeout(r, 50)); }
+    if (mode === 'race') {
+      const ends = lastEnds(readRuns(saved('best')), net, here);
+      route = await pickRoute(map, net, route, land, ends && S.routeBetween(net, ...ends));
+      if (!route) { say(''); buttons.forEach(b => { b.disabled = false; }); return; }
+      say('Building your race…'); await pause(50);
+    }
     map.buildings = S.clearRoute(map.buildings, route);
     if (backup || S.inView(map.buildings, route).length < 100) map.buildings.push(...S.inventBuildings(map, route));
     const routePath = new Path2D();
     route.pts.forEach((p, i) => routePath[i ? 'lineTo' : 'moveTo'](...p));
     town = { mode, route, routePath, here, course: courseOf(route, net, here), ...await buildWorld(land), ...made };
-    const sections = split(map, -KNOWN, -KNOWN, 2 * KNOWN), racing = mode === 'race'; S.widenRoute(route, sections.flatMap(s => s.roads), sections.flatMap(s => s.buildings));
+    const sections = await splitInWorker(map, -KNOWN, -KNOWN, 2 * KNOWN), racing = mode === 'race'; S.widenRoute(route, sections.flatMap(s => s.roads), sections.flatMap(s => s.buildings));
     town.stream = createStream(sections, {
       ask: askRegion(here.latitude, here.longitude), build: s => buildSection(s, town, racing ? route : null), drop: s => dropSection(s, town),
       ready: s => land.ready((s.i + 0.5) * SECTION, (s.j + 0.5) * SECTION, SECTION / 2 + REACH) });
     town.traffic = createTraffic(town.roadGrid, { left: drivesLeft(here.latitude, here.longitude), count: racing ? 14 : PHONE ? 20 : 40, busy: busyness(here.longitude), bothWays: racing,
       open: s => !racing || [0, 0.5, 1].every(k => S.onCourse(route, S.lerp(s.ax, s.bx, k), S.lerp(s.az, s.bz, k), -2)) }); // a race closes the side streets
+    town.peds = createPedestrians(town.roadGrid, town.walls, { count: PHONE ? 56 : 110, racing, route });
     town.loose = createLoose(town.height, town.walls);
     town.police = createPolice(town.walls, () => town.traffic.left, town.roadGrid);
     scene.add(town.world);
     await chooseCars();
-    say('Matching the picture to your graphics card…');
-    await new Promise(r => setTimeout(r, 50));
+    say('Building streets…');
+    await pause(0);
     startRace(); $('hud').hidden = true;
-    streamMap(Infinity);
-    town.traffic.fill(racer(race.me), race.free ? 60 : 150); town.fleet.draw(town.traffic.all, ground); // the streets exist only now
+    await warmStream(race.me);
+    town.traffic.fill(racer(race.me), race.free ? 60 : 150); town.fleet.draw(town.traffic.all, ground, undefined, 0, town.traffic.left); // the streets exist only now
+    town.parkedView.load().catch(console.warn); town.parkedView.draw(town.parked, undefined, 0);
+    town.peds.fill(racer(race.me)); town.pedView.draw(town.peds.all, ground, undefined, 0, air.wet.value);
     race.rivals.forEach((a, i) => placeCar(cars[i + 1], a, 0, 0, 0)); placeCar(cars[0], race.me, 0, 0, 0); moveCamera(0); race.slope = 0; race.me.light = 0; shine(race.me, []);
     chooseQuality();
-    for (let i = 0; i < 2 && isBlack(); i++) { saferPicture(); draw(); }
     if (warmed !== kind()) await warmUp(); // the picture is simpler than expected, which needs other shaders
     $('start').hidden = true; $('hud').hidden = false;
     loadRapier().then(r => town.loose.start(r)).catch(e => console.warn('Cones, bins and signs stay where they are:', e));
@@ -802,16 +1219,60 @@ async function play(getPlace) {
 }
 // For finding faults on someone else's computer: add ?debug to the address, then read `game` in the browser console.
 if (flags.has('debug')) {
-  globalThis.game = { draw, frame, clouds, cinema, HOURS, renderer, scene, camera, sky, sun, isBlack, setQuality, setWeather, WEATHER, plainPicture, lost: 0, log: [], record, view: dt => { placeCar(cars[0], race.me, 0, 0, dt); moveCamera(dt); }, get race() { return race; }, get town() { return town; }, get cars() { return cars; }, startRace, get level() { return level; }, get seat() { return seat; } };
+  globalThis.game = { draw, frame, clouds, cinema, HOURS, renderer, scene, camera, sky, sun, isBlack, setQuality, setWeather, WEATHER, plainPicture, lost: 0, log: [], record, view: dt => { placeCar(cars[0], race.me, 0, 0, dt); moveCamera(dt); }, get race() { return race; }, get town() { return town; }, get cars() { return cars; }, startRace, setPaused, prefs, toggleMute, ghostMesh, get level() { return level; }, get seat() { return seat; } };
   $('view').addEventListener('webglcontextlost', () => { game.lost++; });
 }
-function record(now) { // average brightness of the drawn picture (0-255) every 5 seconds, for the last ten minutes. Each reading costs a slow frame.
+let meter = null;
+function record(now) { // average brightness of the drawn picture (0-255) every 5 seconds, for the last ten minutes, via non-blocking PBO + fenceSync.
+  const gl = renderer.getContext();
+  if (gl.isContextLost()) return;
+  if (meter?.sync) {
+    const status = gl.getSyncParameter(meter.sync, gl.SYNC_STATUS);
+    if (status === gl.UNSIGNALED) return;
+    gl.deleteSync(meter.sync); meter.sync = null;
+    if (status === gl.SIGNALED) {
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, meter.pbo);
+      gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, meter.buf);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      let sum = 0; const { buf, w } = meter;
+      for (let i = 0; i < buf.length; i += 4) sum += max(buf[i], buf[i + 1], buf[i + 2]);
+      game.log.push(Math.round(sum / w / 4)); if (game.log.length > 120) game.log.shift();
+    }
+    return;
+  }
   if (now < (game.next ?? 0)) return;
+  const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight; if (!w || !h) return;
   game.next = now + 5000;
-  const gl = renderer.getContext(), w = gl.drawingBufferWidth, row = new Uint8Array(w * 4); let sum = 0;
-  for (const y of [0.2, 0.4, 0.6, 0.8]) { gl.readPixels(0, floor(gl.drawingBufferHeight * y), w, 1, gl.RGBA, gl.UNSIGNED_BYTE, row); for (let i = 0; i < row.length; i += 4) sum += max(row[i], row[i + 1], row[i + 2]); }
-  game.log.push(Math.round(sum / w / 4)); if (game.log.length > 120) game.log.shift();
+  if (!meter) meter = { pbo: gl.createBuffer(), sync: null, w: 0, buf: null };
+  gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+  gl.bindBuffer(gl.PIXEL_PACK_BUFFER, meter.pbo);
+  if (meter.w !== w) { meter.w = w; meter.buf = new Uint8Array(w * 4 * 4); }
+  gl.bufferData(gl.PIXEL_PACK_BUFFER, meter.buf.byteLength, gl.STREAM_READ);
+  gl.pixelStorei(gl.PACK_ROW_LENGTH, 0);
+  const rows = [0.2, 0.4, 0.6, 0.8];
+  rows.forEach((y, i) => gl.readPixels(0, floor(h * y), w, 1, gl.RGBA, gl.UNSIGNED_BYTE, i * w * 4));
+  gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+  meter.sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  gl.flush();
+  renderer.resetState();
 }
+// Live ambient sky backdrop behind #start so the landing screen feels alive without downloading map assets.
+let ambientRaf = 0;
+function stopAmbient() { if (ambientRaf) { cancelAnimationFrame(ambientRaf); ambientRaf = 0; } }
+function startAmbient() {
+  if (race) return;
+  camera.position.set(0, 18, 0); sky.position.set(0, 0, 0);
+  const tickSky = t => {
+    if (race || $('start').hidden) { ambientRaf = 0; return; }
+    const a = (t || 0) * 0.00008;
+    camera.lookAt(sin(a) * 100, 26, cos(a) * 100);
+    if (!SOFTWARE && level < LEVELS.length - 1) clouds.step(renderer);
+    renderer.render(scene, camera);
+    if (!SOFTWARE && !still0.matches) ambientRaf = requestAnimationFrame(tickSky);
+  };
+  tickSky(0);
+}
+startAmbient();
 // Unpacked while the player is still choosing. If it fails, play() meets the same error and shows it.
 setTimeout(() => makeGear().catch(console.warn), 100);
 $('go').addEventListener('click', () => play(locate));
@@ -819,5 +1280,5 @@ say(''); $('choose').hidden = false; for (const id of ['go', 'demo']) $(id).disa
 $('demo').addEventListener('click', () => play(async () => MONACO));
 $('again').addEventListener('click', async () => { $('again').disabled = true; try { const at = race.caught && race.me; await chooseCars(); startRace(); if (at) renew(at); } finally { $('again').disabled = false; } });
 $('change').addEventListener('click', () => { $('change').hidden = true; $('swap').append($('setup')); $('garage').querySelector(':checked').focus(); });
-// shortcut: loads the page afresh, which also takes down the old course. The browser still has the map in its cache.
-for (const id of ['menu', 'new']) $(id).addEventListener('click', () => location.reload());
+$('menu').addEventListener('click', () => { setPaused(true); $('menu').blur(); });
+$('new').addEventListener('click', () => location.reload());

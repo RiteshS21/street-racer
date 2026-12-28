@@ -14,6 +14,7 @@ import { createTraffic, drivesLeft, fetchFlow, flowAt } from './traffic.js';
 import { createLand, cutToGround, shapeGround, slopeOf } from './land.js';
 import { inPuddle, ridges, seaWaves } from './nature.js';
 import { clipArea, createStream, split, REGION, SECTION } from './stream.js';
+import { createPedestrians, SEATS, seatSeed } from './people.js';
 
 const [car] = VEHICLES, DT = 1 / 120, idle = { gas: 0, brake: 0, steer: 0, handbrake: false };
 const run = (c, input, secs) => { for (let i = 0; i < secs * 120; i++) S.stepCar(c, { ...idle, ...input }, true, DT); return c; };
@@ -397,4 +398,33 @@ console.log(`ok  route ${Math.round(route.line)} m, driver ${t.toFixed(1)} s, ri
   const after = (skill, me) => { const b = S.newRival(100, 0, skill, car); for (let i = 0; i < 1200; i++) S.stepRival(b, route, me == null ? [b] : [b, { s: b.s - me, lat: 9, v: b.v, spec: car, me: true }], DT); return b.s - 100; };
   const [slow, fast] = [0.51, 0.63].map(k => after(k, 100) / after(k)); assert(slow < fast && fast < 1 && slow > 0.75 && after(0.63, 100) > after(0.51, 100), `easing off: ${slow}, ${fast}`);
   console.log(`ok  rivals go round what is in the way, ${t.toFixed(0)} s`);
+}
+{ // Pedestrians stay on pavements (never teleporting across the road when reversing), dodge fast cars, and every vehicle has seated occupants.
+  for (const v of VEHICLES) {
+    const seats = SEATS[v.id]; assert(seats?.length >= 1, `${v.id} has seats`);
+    if (!['rickshaw', 'scooter', 'motorcycle'].includes(v.id)) assert(seats.some(s => s.role === 'driver'), `${v.id} has a driver`);
+    assert(seatSeed(0.37, 1) === seatSeed(0.37, 1) && seatSeed(0.37, 1) >= 0 && seatSeed(0.37, 1) < 1);
+  }
+  const pg = new S.SegmentGrid(), pw = new S.SegmentGrid();
+  pg.add([0, -40], [0, 40], { w: 7, type: 'residential', tunnel: false });
+  let rs = 12345; const rnd = () => ((rs = Math.imul(rs, 1664525) + 1013904223 >>> 0) / 4294967296);
+  const peds = createPedestrians(pg, pw, { count: 16, rnd });
+  const me = { x: 0, z: 0, yaw: 0, v: 0, spec: car };
+  peds.fill(me); assert(peds.all.length >= 6, `spawned ${peds.all.length} pedestrians`);
+  const signs = peds.all.map(p => Math.sign(p.x));
+  for (let i = 0; i < 600; i++) peds.step(1 / 30, me, []);
+  // Dead-end reversals must preserve which side of the road each pedestrian walks on.
+  for (let i = 0; i < peds.all.length; i++) {
+    assert(Math.abs(peds.all[i].x) > 4.0 && Math.abs(peds.all[i].x) < 6.0, `ped ${i} off pavement at x=${peds.all[i].x}`);
+    assert.equal(Math.sign(peds.all[i].x), signs[i], `ped ${i} crossed road on reverse`);
+  }
+  // A fast car passing near a walker makes them flee/dodge outward.
+  const target = peds.all[0], x0 = Math.abs(target.x);
+  peds.step(0.2, { x: target.x, z: target.z - 2, yaw: 0, v: 18, spec: car }, [{ x: target.x, z: target.z - 2, yaw: 0, v: 18, spec: car }]);
+  assert(target.flee > 0 && Math.abs(target.x) >= x0, `pedestrian dodges car: flee=${target.flee}, x=${target.x}`);
+  // Race mode places spectators outside the course edge.
+  const rpeds = createPedestrians(pg, pw, { count: 12, racing: true, route, rnd });
+  rpeds.fill({ x: route.pts[10][0], z: route.pts[10][1], yaw: 0, v: 0, spec: car });
+  assert(rpeds.all.some(p => p.mode === 'spectate'), 'race spawns spectators');
+  console.log(`ok  pedestrians (${peds.all.length} walkers, ${rpeds.all.filter(p => p.mode === 'spectate').length} spectators) and vehicle seats`);
 }

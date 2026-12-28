@@ -1,49 +1,51 @@
 // Turns parsed map data into the 3D scene: ground, roads, buildings, trees, street furniture.
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { mergeGeometries, toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import * as S from './sim.js';
 import { clock, makeWaves, PUDDLE, ridges, WAVE_SLOPE } from './nature.js';
 import { look } from './conditions.js';
 import { SECTION, clipArea } from './stream.js';
 import { CELL, cutToGround, shapeGround, SKIRT, slopeOf } from './land.js';
-import treesGlb from './assets/trees.glb';
-import parked1 from './assets/parked-car.glb';
-import parked2 from './assets/parked-car_hatchback.glb';
-import asphalt from './assets/asphalt.webp';
-import asphaltN from './assets/asphalt-n.webp';
-import paving from './assets/paving.webp';
-import pavingN from './assets/paving-n.webp';
-import grass from './assets/grass.webp';
-import grassN from './assets/grass-n.webp';
-import slate from './assets/slate.webp';
-import slateN from './assets/slate-n.webp';
-import tiles from './assets/tiles.webp';
-import tilesN from './assets/tiles-n.webp';
-import concrete from './assets/concrete.webp';
-import plaster from './assets/plaster.webp';
-import plasterN from './assets/plaster-n.webp';
-import plasterM from './assets/plaster-m.webp';
-import brick from './assets/brick.webp';
-import brickN from './assets/brick-n.webp';
-import brickM from './assets/brick-m.webp';
-import block from './assets/block.webp';
-import blockN from './assets/block-n.webp';
-import blockM from './assets/block-m.webp';
-import door from './assets/door.webp';
-import manhole from './assets/manhole.webp';
+const treesGlb = 'assets/trees.glb';
+const asphalt = 'assets/asphalt.webp';
+const asphaltN = 'assets/asphalt-n.webp';
+const paving = 'assets/paving.webp';
+const pavingN = 'assets/paving-n.webp';
+const grass = 'assets/grass.webp';
+const grassN = 'assets/grass-n.webp';
+const slate = 'assets/slate.webp';
+const slateN = 'assets/slate-n.webp';
+const tiles = 'assets/tiles.webp';
+const tilesN = 'assets/tiles-n.webp';
+const concrete = 'assets/concrete.webp';
+const plaster = 'assets/plaster.webp';
+const plasterN = 'assets/plaster-n.webp';
+const plasterM = 'assets/plaster-m.webp';
+const brick = 'assets/brick.webp';
+const brickN = 'assets/brick-n.webp';
+const brickM = 'assets/brick-m.webp';
+const block = 'assets/block.webp';
+const blockN = 'assets/block-n.webp';
+const blockM = 'assets/block-m.webp';
+const door = 'assets/door.webp';
+const manhole = 'assets/manhole.webp';
 
 const { hypot, sin, cos, min, max, abs, PI, floor } = Math;
 
 export const sea = makeWaves();
-export const loadModel = async bytes => (await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)
-  .parseAsync(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), '')).scene;
+export const loadModel = async src => {
+  const buf = typeof src === 'string'
+    ? await fetch(src).then(r => { if (!r.ok) throw new Error(`Failed to load ${src}: ${r.status}`); return r.arrayBuffer(); })
+    : src.buffer.slice(src.byteOffset, src.byteOffset + src.byteLength);
+  return (await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(buf, '')).scene;
+};
 
 const images = { asphalt, paving, grass, slate, tiles, concrete, plaster, brick, block, door, manhole };
 const data = { asphaltN, pavingN, grassN, slateN, tilesN, plasterN, plasterM, brickN, brickM, blockN, blockM };
 let art, artJob; // textures and models, loaded once
-export const loadArt = () => artJob ??= readArt();
+export const loadArt = () => artJob ??= readArt().catch(e => { artJob = null; throw e; });
 async function readArt() {
   const loader = new THREE.TextureLoader();
   const load = async ([name, url]) => {
@@ -52,9 +54,9 @@ async function readArt() {
     if (name in images) t.colorSpace = THREE.SRGBColorSpace;
     return [name, t];
   };
-  const [textures, trees, ...parked] = await Promise.all([
-    Promise.all(Object.entries({ ...images, ...data }).map(load)), loadModel(treesGlb), loadModel(parked1), loadModel(parked2)]);
-  return { ...Object.fromEntries(textures), trees, parked };
+  const [textures, trees] = await Promise.all([
+    Promise.all(Object.entries({ ...images, ...data }).map(load)), loadModel(treesGlb)]);
+  return { ...Object.fromEntries(textures), trees };
 }
 
 /* ---------- geometry ---------- */
@@ -229,7 +231,7 @@ function puddled(mat) {
   mat.onBeforeCompile = s => {
     before(s); s.uniforms.wet = look.wet;
     s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nuniform float wet; ${PUDDLE}`)
-      .replace('#include <color_fragment>', '#include <color_fragment>\nfloat ice = snow > 0.0 ? snow * vLevel * smoothstep(0.60, 0.70, drift(vOn * 0.7 + 40.0)) * (1.0 - 0.7 * cover) : 0.0, pool = max(puddle(vOn, wet) * vLevel * (1.0 - snow), ice); diffuseColor.rgb = mix(diffuseColor.rgb * (1.0 - 0.6 * pool) * (1.0 - 0.35 * wet), vec3(0.20, 0.29, 0.36), 0.7 * ice);')
+      .replace('#include <color_fragment>', '#include <color_fragment>\nfloat ice = snow > 0.0 ? snow * vLevel * smoothstep(0.60, 0.70, drift(vOn * 0.7 + 40.0)) * (1.0 - 0.7 * cover) : 0.0, pool = max(puddle(vOn, wet) * smoothstep(0.0, 0.15, wet) * vLevel * (1.0 - snow), ice); diffuseColor.rgb = mix(diffuseColor.rgb * (1.0 - 0.6 * pool) * (1.0 - 0.35 * wet), vec3(0.20, 0.29, 0.36), 0.7 * ice);')
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor * (1.0 - 0.5 * wet), 0.04, pool);')
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = normalize(mix(normal, nonPerturbedNormal, pool));')
       .replace('#include <opaque_fragment>', '#include <opaque_fragment>\ngl_FragColor.a = 1.0 - max(0.5 * pool, 0.16 * wet);');
@@ -357,15 +359,6 @@ function prepare() {
   const lightTrees = trees.map(parts => parts.map(p => p.material.alphaTest ? { ...p, geometry: fewerLeaves(p.geometry) }
     : { ...p, geometry: new THREE.CylinderGeometry(1.2, 2.6, 45, 5).translate(0, 22, 0), matrix: new THREE.Matrix4() }));
   const bushes = lightTrees.map(parts => parts.filter(p => p.material.alphaTest));
-  const parked = art.parked.map(model => {
-    const parts = partsOf(model);
-    for (const p of parts) {
-      p.geometry = toCreasedNormals(p.geometry, 0.45); // crisp panel edges
-      if (p.material.name === 'body') { p.tinted = true; p.material = new THREE.MeshPhysicalMaterial({ metalness: 0.35, roughness: 0.4, clearcoat: 1, clearcoatRoughness: 0.05 }); }
-      if (p.material.name === 'windows') p.material = std({ color: 0x0a0d10, roughness: 0.05, metalness: 0.3 });
-    }
-    return [...parts.filter(p => p.tinted), fuse(parts.filter(p => !p.tinted))];
-  });
   const steel = std({ color: 0x3b4044, roughness: 0.5, metalness: 0.7 }), lens = std({ color: 0xf5efdc, roughness: 0.3, emissive: 0xffc27a }), still = new THREE.Matrix4();
   const lamp = [fuse([
     { geometry: new THREE.CylinderGeometry(0.06, 0.1, 7, 8).translate(0, 3.5, 0), material: steel, matrix: still },
@@ -374,7 +367,7 @@ function prepare() {
   ]),
     { geometry: new THREE.BoxGeometry(0.2, 0.03, 0.56).translate(0, 7.12, 1.9), material: lens, matrix: still, shaded: true },
   ];
-  props = { trees, lightTrees, bushes, parked, lamp };
+  props = { trees, lightTrees, bushes, lamp };
 }
 // Parts of one model that differ only in plain colour and gloss become one part: one drawing call instead of several.
 function fuse(parts) {
@@ -427,7 +420,7 @@ export async function samples() {
   const all = new THREE.Group(), tri = new Soup(), white = new THREE.Color(1, 1, 1);
   tri.tri(tri.vert(0, 0, 0, 0, 0, white), tri.vert(1, 0, 0, 1, 0, white), tri.vert(0, 0, 1, 0, 1, white));
   for (const m of Object.values(mats)) all.add(tri.mesh(m));
-  for (const parts of [...props.trees, ...props.parked, props.lamp]) scatter(all, parts, [{ x: 0, z: 0, yaw: 0, color: white }]);
+  for (const parts of [...props.trees, props.lamp]) scatter(all, parts, [{ x: 0, z: 0, yaw: 0, color: white }]);
   for (const o of all.children) { o.frustumCulled = false; o.castShadow = true; }
   return { all, textures: Object.values(art).filter(t => t.isTexture), drop() { all.removeFromParent(); dispose(all); } };
 }
@@ -436,7 +429,7 @@ export async function buildWorld(land) {
   art ??= await loadArt();
   if (!mats) prepare();
   const world = new THREE.Group(); world.matrixAutoUpdate = false;
-  const roadGrid = new S.SegmentGrid(), walls = new S.SegmentGrid(), grounds = new Map();
+  const roadGrid = new S.SegmentGrid(), walls = new S.SegmentGrid(), grounds = new Map(), parked = new Map();
   // One wide sheet, fine in the middle and coarse far out. It dips under the detailed sections and shows as hills in the haze beyond.
   const N = 161, shape = new THREE.PlaneGeometry(1, 1, N - 1, N - 1).rotateX(-PI / 2), far = new THREE.Mesh(shape, mats.far);
   far.renderOrder = -11; far.frustumCulled = false; far.matrixAutoUpdate = false; world.add(far);
@@ -479,7 +472,7 @@ export async function buildWorld(land) {
     for (const s of walls.near(x, z, 1)) if (S.distToSegment(x, z, s) < 0.5) return null;
     return ground.grassy(x, z) ? ground.height(x, z) : null;
   };
-  return { world, land, grounds, height, grows, follow, roadGrid, walls };
+  return { world, land, grounds, height, grows, follow, roadGrid, walls, parked };
 }
 function dispose(group) { // materials, and the shapes that instances copy, are shared and stay
   group.traverse(o => { if (o.userData.own) { o.material.map.dispose(); o.material.dispose(); } if (o.isInstancedMesh) o.dispose(); else if (o.isMesh) o.geometry.dispose(); });
@@ -495,7 +488,7 @@ function* squares(pts, x, z, size) {
 const SMALL = new Set(['barrier', 'guard', 'doors', 'slabs', 'rails']), LINES = new Set(['covers', 'paint', 'kerb', 'tracks']); // these, lamps and parked cars are only drawn nearby. LINES too, and they are not worth mirroring
 // Builds one section of the map a little at a time: every `yield` is a chance to go and draw a frame.
 // route: the race course, null in a free ride.
-export function* buildSection(section, { world, land, grounds, roadGrid, walls }, route) {
+export function* buildSection(section, { world, land, grounds, roadGrid, walls, parked }, route) {
   seed = 1 + abs(section.i * 7919 + section.j * 104729) % 2147483646;
   const group = new THREE.Group(), detail = new THREE.Group(), trees = new THREE.Group(), lightTrees = new THREE.Group(), lines = new THREE.Group(), segments = [], path = new Path2D();
   const x0 = section.i * SECTION, z0 = section.j * SECTION, covered = section.buildings.reduce((sum, { pts }) => sum + abs(THREE.ShapeUtils.area(pts.map(([x, y]) => ({ x, y })))), 0) / SECTION ** 2;
@@ -564,7 +557,9 @@ export function* buildSection(section, { world, land, grounds, roadGrid, walls }
   route?.pts.forEach(([x, z], k) => { if (x > x0 - 20 && x < x0 + SECTION + 20 && z > z0 - 20 && z < z0 + SECTION + 20) { here.pts.push([x, z]); here.half.push(route.half[k]); } });
   yield* addBuildings(section, put, near, wall, height);
   yield* addTrees({ ...section, roads: streets }, m => add(trees, m), m => add(lightTrees, m), m => add(detail, m), near, local, wall, urban, height, course);
-  yield* addStreetFurniture({ ...section, roads: streets }, m => add(detail, m), put, course, near, local, wall, urban, height);
+  const parkedSpots = [];
+  yield* addStreetFurniture({ ...section, roads: streets }, m => add(detail, m), put, course, near, local, wall, urban, height, parkedSpots);
+  parked?.set(section.key, parkedSpots);
   yield* addNameSigns(section, put, m => add(detail, [m]), near, walls, wall, height, course);
   yield* addGuardRails(section, put, near, wall, urban, height);
   const loose = findLoose(streets, near, local, course, urban);
@@ -653,8 +648,8 @@ function* addNameSigns({ roads }, put, add, near, walls, wall, height, course) {
   put(poles, 'guard');
   yield;
 }
-export function dropSection({ key, group, segments }, { grounds }) {
-  grounds.delete(key);
+export function dropSection({ key, group, segments }, { grounds, parked }) {
+  grounds.delete(key); parked?.delete(key);
   group.removeFromParent(); dispose(group);
   for (const [grid, s] of segments) grid.remove(s);
 }
@@ -876,29 +871,38 @@ function* place(add, parts, spots, far) {
   add(group.children.slice());
 }
 
-function* addStreetFurniture({ roads }, add, put, course, near, local, wall, urban, height) {
-  const parked = [], lamps = [], covers = new Flat(height);
-  const paints = ['#d9dbdc', '#1a1c1f', '#7d8287', '#8e1f1c', '#23395c', '#b9b4a6', '#f1f1ee', '#3c4a3f'].map(c => new THREE.Color(c));
+const PARKED_TYPES = ['hatchback', 'hatchback', 'sedan', 'sedan', 'suv', 'van', 'scooter', 'motorcycle'];
+function* addStreetFurniture({ roads }, add, put, course, near, local, wall, urban, height, parked = []) {
+  const lamps = [], covers = new Flat(height);
+  const paints = ['#e9ecef', '#d0d4d8', '#7d848b', '#1e2125', '#8f1218', '#1c3f7a', '#5b4636', '#2f5d4a', '#b8b2a6', '#a8422b'].map(c => new THREE.Color(c));
   // Free of walls, and clear of the race course.
-  const open = ([x, z], r) => { for (const _ of local.near(x, z, r)) return false; return !course(x, z, r * 0.6); };
+  const open = ([x, z], r) => { for (const _ of local.near(x, z, r)) return false; return !course(x, z, r * 0.7); };
   for (const r of roads) {
     let along = 0, nextCar = 10, nextLamp = 14, nextCover = 25, flip = 1;
     for (let i = 1; i < r.pts.length; i++) {
       const a = r.pts[i - 1], b = r.pts[i], d = dir(a, b), len = hypot(b[0] - a[0], b[1] - a[1]);
       if (!d) continue;
       const at = (t, o) => [a[0] + d[0] * (t - along) - d[1] * o, a[1] + d[1] * (t - along) + d[0] * o];
-      for (; nextCar < along + len; nextCar += 7) for (const side of [-1, 1]) {
-        // Half on the pavement, so the road stays wide enough to race.
-        const p = at(nextCar, side * (r.w / 2 + 0.95));
-        if (rnd() > 0.2 * urban || parked.length === 16 || !/residential|living|tertiary|unclassified/.test(r.type) || !clearOfOthers(near, r.id, p, 6, 0.6) || !open(p, 1.6)) continue;
-        const [sx, sz] = slopeOf(height, ...p);
-        parked.push({ x: p[0], y: height(...p), z: p[1], normal: new THREE.Vector3(-sx, 1, -sz).normalize(), yaw: Math.atan2(d[0], d[1]) + (side > 0 ? PI : 0), color: paints[floor(rnd() * paints.length)] });
-        wall([p[0] - d[0] * 1.6, p[1] - d[1] * 1.6], [p[0] + d[0] * 1.6, p[1] + d[1] * 1.6], { low: true });
+      for (; nextCar < along + len; nextCar += 7.5) for (const side of [-1, 1]) {
+        if (rnd() > 0.22 * urban || parked.length === 18 || !/residential|living|tertiary|unclassified/.test(r.type)) continue;
+        const type = PARKED_TYPES[floor(rnd() * PARKED_TYPES.length)], bike = type === 'scooter' || type === 'motorcycle';
+        // Cars hug the kerb; bikes park tucked onto the pavement with a slight kickstand lean.
+        const p = at(nextCar, side * (r.w / 2 + (bike ? 1.12 : 0.72)));
+        if (!clearOfOthers(near, r.id, p, 6, 0.55) || !open(p, bike ? 1.0 : 1.65) || course(...p, bike ? 0.6 : 1.1)) continue;
+        const [sx, sz] = slopeOf(height, ...p), halfL = bike ? 0.85 : 2.0;
+        const yaw = Math.atan2(d[0], d[1]) + (side > 0 ? PI : 0) + (bike ? (rnd() - 0.5) * 0.22 : 0);
+        parked.push({
+          type, x: p[0], y: height(...p), z: p[1],
+          normal: new THREE.Vector3(-sx, 1, -sz).normalize(),
+          yaw, roll: bike ? (rnd() < 0.5 ? 0.11 : -0.11) : 0,
+          color: paints[floor(rnd() * paints.length)],
+        });
+        wall([p[0] - d[0] * halfL, p[1] - d[1] * halfL], [p[0] + d[0] * halfL, p[1] + d[1] * halfL], { low: true });
       }
       for (; nextLamp < along + len; nextLamp += 32, flip = -flip) {
         let o = r.w / 2 + 0.7; while (o < r.w / 2 + 5 && course(...at(nextLamp, flip * o), 0.5)) o += 0.4; // behind the edge of a race course
         const p = at(nextLamp, flip * o);
-        if (urban < 0.25 || !clearOfOthers(near, r.id, p, 1, 0.4) || !open(p, 0.8)) continue; // country roads are not lit
+        if (urban < 0.25 || !clearOfOthers(near, r.id, p, 1, 0.4) || !open(p, 1.5)) continue; // keep poles clear of parked bumpers
         lamps.push({ x: p[0], y: height(...p) - 0.1, z: p[1], yaw: Math.atan2(d[1] * flip, -d[0] * flip) }); // the arm reaches over the road
         wall(p, p);
       }
@@ -910,7 +914,6 @@ function* addStreetFurniture({ roads }, add, put, course, near, local, wall, urb
     }
     yield;
   }
-  for (const [i, parts] of props.parked.entries()) { yield* place(add, parts, parked.filter((_, k) => k % 2 === i)); }
   yield* place(add, props.lamp, lamps);
   const pools = new Flat(height);
   for (const { x, z, yaw } of lamps) { const a = x + sin(yaw) * 1.9, b = z + cos(yaw) * 1.9; pools.face(Array.from({ length: 20 }, (_, i) => { const u = cos(i / 10 * PI), v = -sin(i / 10 * PI); return [a + u * 10, b + v * 10, 0.5 + u / 2, 0.5 + v / 2]; })); yield; }

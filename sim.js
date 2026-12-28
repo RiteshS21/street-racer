@@ -244,7 +244,7 @@ export function keepOnCourse(c, route, s, turn = 0, steer = 0) { // turn: how fa
     for (let i = max(1, i0 - 15); i <= min(route.pts.length - 1, i0 + 25); i++) {
       const [ax, az] = route.pts[i - 1], [bx, bz] = route.pts[i], t = clamp(((x - ax) * (bx - ax) + (z - az) * (bz - az)) / (STEP * STEP), 0, 1);
       const dx = lerp(ax, bx, t) - x, dz = lerp(az, bz, t) - z, d = hypot(dx, dz), out = d + r - route.half[i];
-      if (out < over) { over = out; nx = dx / d; nz = dz / d; }
+      if (out < over && d > 1e-6) { over = out; nx = dx / d; nz = dz / d; }
     }
     if (over > 0 && over < Infinity) { resolve(c, o, nx, nz, over); touches = true; }
     if (slow && over > -0.1 && over < Infinity) { touches = true; if (o > 0 && nx * sin(c.yaw) + nz * cos(c.yaw) < -0.25) nose = true; } // it trembles against the edge: near counts as touching
@@ -345,7 +345,7 @@ const EASE = 7, STIFF = 24, TIP = 0.17; // TIP: height of the centre of mass ove
 const tyre = alpha => sin(1.4 * atan(STIFF * alpha));
 
 // spec: one of VEHICLES in vehicles.js
-export const newCar = (x, z, yaw, spec) => ({ spec, x, z, yaw, vx: 0, vy: 0, r: 0, steer: 0, ax: 0, ay: 0, slip: 0, hit: 0 });
+export const newCar = (x, z, yaw, spec) => ({ spec, x, z, yaw, vx: 0, vy: 0, r: 0, steer: 0, ax: 0, ay: 0, slip: 0, hit: 0, heat: 0, abs: false, absT: 0 });
 
 // With no steering key held, gently line the car up with the street ahead, as a driver's hands would.
 export function followStreet(c, route, s) {
@@ -356,7 +356,7 @@ export function followStreet(c, route, s) {
 // slope, side: how steeply the ground rises ahead of the car and to its left, 0.1 is 10%.
 // input: { gas 0..1, brake 0..1, steer -1..1 (left positive), handbrake bool }
 export function stepCar(c, input, onRoad, dt, slope = 0, side = 0) {
-  const { mass: M, inertia: IZ, a: A, b: B, power: POWER, drag: DRAG, grip, quick, loose = 0 } = c.spec, L = A + B, light = 0.034 * M * G;
+  const { mass: M, inertia: IZ, a: A, b: B, power: POWER, drag: DRAG, grip, quick, loose = 0, down: aero = 0 } = c.spec, L = A + B, light = 0.034 * M * G;
   const v = hypot(c.vx, c.vy), mu = onRoad ? grip : grip * 0.65;
   // Steering lock shrinks with speed to roughly what the front tyres can use.
   const lock = min(0.6, atan(L * mu * G / max(v * v, 1)) + 0.02), goal = input.steer * lock;
@@ -364,8 +364,9 @@ export function stepCar(c, input, onRoad, dt, slope = 0, side = 0) {
   const rate = lock * (abs(goal) < abs(c.steer) || goal * c.steer < 0 ? 8 : quick) * dt;
   c.steer += clamp(goal - c.steer, -rate, rate);
 
-  const shift = M * c.ax * TIP;
-  const gf = mu * max(M * G * B / L - shift, light), gr = mu * 1.06 * max(M * G * A / L + shift, light);
+  const shift = M * c.ax * TIP, df = aero * v * v, h = c.heat ?? 0;
+  const warm = 1 + 0.03 * min(h, 0.35) / 0.35 - 0.13 * max(0, h - 0.35) / 0.65; // slight peak when warm, falloff when overheated
+  const gf = mu * warm * max(M * G * B / L - shift + 0.42 * df, light), gr = mu * warm * 1.06 * max(M * G * A / L + shift + 0.58 * df, light);
   const u = max(abs(c.vx), 2), dir = c.vx < -0.5 ? -1 : 1;
   const af = dir * c.steer - atan2(c.vy + A * c.r, u), ar = -atan2(c.vy - B * c.r, u);
   let fyf = gf * tyre(af), fyr = gr * tyre(ar);
@@ -379,10 +380,17 @@ export function stepCar(c, input, onRoad, dt, slope = 0, side = 0) {
   const reversing = input.brake > 0 && c.vx < 0.5;
   if (input.gas > 0 && c.vx < -0.5 && !input.handbrake) { fxf += input.gas * spare(gf, fyf); fxr += input.gas * 0.9 * spare(gr, fyr); } // rolling backwards: the brakes first
   else if (input.gas > 0 && !input.handbrake) fxr += input.gas * min(POWER / max(v, 6), 0.65 * M * G, 0.92 * spare(gr, fyr));
-  if (reversing) fxr -= c.vx > -9 ? input.brake * 3.4 * M : 0;
-  else if (input.brake > 0) { fxf -= input.brake * spare(gf, fyf); fxr -= input.brake * 0.9 * spare(gr, fyr); }
+  if (reversing) { fxr -= c.vx > -9 ? input.brake * 3.4 * M : 0; c.abs = false; c.absT = 0; }
+  else if (input.brake > 0) {
+    let bf = -input.brake * spare(gf, fyf), br = -input.brake * 0.9 * spare(gr, fyr);
+    if (input.brake > 0.5 && !input.handbrake && v > 3 && (mu < 1.6 || !onRoad)) {
+      c.abs = true; c.absT = ((c.absT ?? 0) + dt) % 1;
+      const pulse = 0.88 + 0.12 * sin(c.absT * 52); bf *= pulse; br *= pulse;
+    } else { c.abs = false; c.absT = 0; }
+    fxf += bf; fxr += br;
+  } else { c.abs = false; c.absT = 0; }
   if (input.handbrake) { fxr -= sign(c.vx) * min(1, abs(c.vx)) * gr * 0.7; fyr *= 0.4; }
-  const roll = (onRoad ? 0.015 : 0.05) * M * G * clamp(c.vx, -1, 1);
+  const roll = (onRoad ? 0.015 : 0.08) * M * G * clamp(c.vx, -1, 1) + (!onRoad ? 0.006 * M * c.vx : 0) + (!input.gas && !input.brake && !input.handbrake && c.vx > 1.5 ? 0.03 * M * G * clamp((c.vx - 1.5) / 10, 0, 1) : 0);
 
   // Holding a turn at a speed the tyres cannot manage makes the car slow itself until it can, instead of ploughing wide.
   c.held = abs(c.steer) > 0.9 * lock ? (c.held ?? 0) + dt : 0;
@@ -394,7 +402,7 @@ export function stepCar(c, input, onRoad, dt, slope = 0, side = 0) {
   const steep = hypot(slope, side), bank = !onRoad && steep > 0.6; // too steep to hold on to: the car slides down
   const parked = v < 0.6 && !input.gas && !input.brake && !bank; // the handbrake of a car left standing
   c.vx += (c.ax + c.r * c.vy - (parked ? 0 : G * slope / hypot(1, slope))) * dt;
-  c.vy += (c.ay - c.r * c.vx) * dt;
+  c.vy += (c.ay - c.r * c.vx - (parked ? 0 : G * side / hypot(1, side))) * dt;
   c.r += (A * fyf * cos(c.steer) - B * fyr) / IZ * dt;
   // Stability control: steer the rotation towards what the wheels ask for and the tyres can hold. Off while drifting.
   const hold = 0.95 * mu * G / max(v, 3);
@@ -411,6 +419,7 @@ export function stepCar(c, input, onRoad, dt, slope = 0, side = 0) {
   c.vy = lerp(c.r * B, c.vy, t);
   if (v < 0.3 && !input.gas && !input.brake) c.vx *= 0.9;
   c.slip = v > 4 ? max(abs(ar), abs(af) - 0.05, input.handbrake ? 0.3 : 0) : 0;
+  c.heat = clamp(h + (c.slip > 0.25 ? 0.18 * c.slip : -0.12) * dt, 0, 1);
 
   c.slide = bank ? min(12, (c.slide ?? 0) + G * (steep - 0.5) * dt) : max(0, (c.slide ?? 0) - 15 * dt);
   // Only sideways: along the car, gravity is already in vx.
@@ -468,10 +477,10 @@ export function collideTraffic(c, t) {
   const hit = contact(c, t);
   if (!hit) return;
   const { nx, nz, depth, o, p } = hit, share = t.spec.mass / (t.spec.mass + c.spec.mass);
-  const j = resolve(c, o, nx, nz, depth * share, sin(t.yaw) * t.v + t.kx, cos(t.yaw) * t.v + t.kz, t.spec.mass);
+  const j = resolve(c, o, nx, nz, depth * share, sin(t.yaw) * t.v + (t.kx ?? 0), cos(t.yaw) * t.v + (t.kz ?? 0), t.spec.mass);
   t.x -= nx * depth * (1 - share); t.z -= nz * depth * (1 - share);
-  t.kx -= nx * j / t.spec.mass; t.kz -= nz * j / t.spec.mass;
-  t.kr = clamp(t.kr - (nx * cos(t.yaw) - nz * sin(t.yaw)) * p * j / t.spec.inertia, -3, 3);
+  t.kx = (t.kx ?? 0) - nx * j / t.spec.mass; t.kz = (t.kz ?? 0) - nz * j / t.spec.mass;
+  t.kr = clamp((t.kr ?? 0) - (nx * cos(t.yaw) - nz * sin(t.yaw)) * p * j / t.spec.inertia, -3, 3);
 }
 
 /* ---------- rivals: drive the racing line on the same tyres and engine as the player, go round what is in the way ---------- */

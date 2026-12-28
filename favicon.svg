@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <clipPath id="sign-clip">
+      <rect x="44" y="44" width="424" height="424" rx="76"/>
+    </clipPath>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0b67be"/>
+      <stop offset="1" stop-color="#004485"/>
+    </linearGradient>
+    <linearGradient id="road" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#363b42"/>
+      <stop offset="1" stop-color="#1e2227"/>
+    </linearGradient>
+    <linearGradient id="car" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ff3b42"/>
+      <stop offset="0.5" stop-color="#d4141e"/>
+      <stop offset="1" stop-color="#9e0c14"/>
+    </linearGradient>
+    <linearGradient id="glow" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0" stop-color="#fff8d6" stop-opacity="0.72"/>
+      <stop offset="1" stop-color="#fff8d6" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Outer sign plate -->
+  <rect width="512" height="512" rx="108" fill="url(#bg)"/>
+  <!-- White highway-sign inner border -->
+  <rect x="26" y="26" width="460" height="460" rx="88" fill="none" stroke="#ffffff" stroke-width="20"/>
+
+  <!-- Scene clipped cleanly inside sign -->
+  <g clip-path="url(#sign-clip)">
+    <!-- Subtle horizon band -->
+    <rect x="44" y="44" width="424" height="72" fill="#2a86dc" opacity="0.45"/>
+
+    <!-- Perspective road -->
+    <polygon points="196,92 316,92 436,482 76,482" fill="url(#road)"/>
+    <!-- Crisp white road edge lines -->
+    <polygon points="200,92 212,92 104,482 88,482" fill="#eef2f6"/>
+    <polygon points="300,92 312,92 424,482 408,482" fill="#eef2f6"/>
+
+    <!-- Checkered finish strip -->
+    <g transform="translate(194,92)">
+      <rect x="0" y="0" width="31" height="18" fill="#ffffff"/>
+      <rect x="31" y="0" width="31" height="18" fill="#181c20"/>
+      <rect x="62" y="0" width="31" height="18" fill="#ffffff"/>
+      <rect x="93" y="0" width="31" height="18" fill="#181c20"/>
+      <rect x="-4" y="18" width="33" height="18" fill="#181c20"/>
+      <rect x="29" y="18" width="33" height="18" fill="#ffffff"/>
+      <rect x="62" y="18" width="33" height="18" fill="#181c20"/>
+      <rect x="95" y="18" width="33" height="18" fill="#ffffff"/>
+    </g>
+
+    <!-- Bold yellow road center dashes -->
+    <polygon points="249,144 263,144 266,184 246,184" fill="#ffd400"/>
+    <polygon points="244,412 268,412 272,468 240,468" fill="#ffd400"/>
+
+    <!-- Headlight cones -->
+    <polygon points="213,214 192,134 228,134 226,214" fill="url(#glow)"/>
+    <polygon points="299,214 284,134 320,134 286,214" fill="url(#glow)"/>
+
+    <!-- Ground shadow under car -->
+    <ellipse cx="256" cy="306" rx="76" ry="118" fill="#000000" opacity="0.45"/>
+
+    <!-- Wheels -->
+    <rect x="180" y="218" width="22" height="44" rx="7" fill="#111418"/>
+    <rect x="310" y="218" width="22" height="44" rx="7" fill="#111418"/>
+    <rect x="176" y="328" width="24" height="48" rx="7" fill="#111418"/>
+    <rect x="312" y="328" width="24" height="48" rx="7" fill="#111418"/>
+
+    <!-- Car body (top-down sleek racer silhouette) -->
+    <path d="M256,178 C294,178 318,200 322,238 L326,348 C326,382 308,402 256,402 C204,402 186,382 186,348 L190,238 C194,200 218,178 256,178 Z" fill="url(#car)"/>
+    <!-- Subtle specular hood edge -->
+    <path d="M256,184 C284,184 304,200 308,228 L204,228 C208,200 228,184 256,184 Z" fill="#ffffff" opacity="0.16"/>
+
+    <!-- Twin racing stripes -->
+    <rect x="242" y="180" width="10" height="220" fill="#ffffff" opacity="0.9"/>
+    <rect x="260" y="180" width="10" height="220" fill="#ffd400"/>
+
+    <!-- Cabin glass & roof -->
+    <path d="M210,256 C214,236 232,226 256,226 C280,226 298,236 302,256 L298,328 C294,344 278,354 256,354 C234,354 218,344 214,328 Z" fill="#152230"/>
+    <!-- Roof panel -->
+    <rect x="223" y="274" width="66" height="54" rx="14" fill="#c9121c"/>
+    <rect x="244" y="274" width="8" height="54" fill="#ffffff" opacity="0.9"/>
+    <rect x="260" y="274" width="8" height="54" fill="#ffd400"/>
+    <!-- Windshield highlight -->
+    <path d="M218,255 C223,240 237,232 256,232 C275,232 289,240 294,255 L286,268 C276,264 266,262 256,262 C246,262 236,264 226,268 Z" fill="#69a5dc" opacity="0.52"/>
+
+    <!-- Headlights & taillights -->
+    <rect x="200" y="192" width="26" height="10" rx="5" fill="#fff7c2"/>
+    <rect x="286" y="192" width="26" height="10" rx="5" fill="#fff7c2"/>
+    <rect x="198" y="388" width="28" height="9" rx="4" fill="#ff5a4f"/>
+    <rect x="286" y="388" width="28" height="9" rx="4" fill="#ff5a4f"/>
+
+    <!-- Rear wing -->
+    <rect x="180" y="378" width="152" height="14" rx="6" fill="#15191e"/>
+    <rect x="186" y="381" width="140" height="4" rx="2" fill="#ffd400" opacity="0.85"/>
+  </g>
+</svg>

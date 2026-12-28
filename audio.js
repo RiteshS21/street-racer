@@ -1,9 +1,9 @@
 // Recordings (engine, tyres, crash) on top of sound that is made here: engines, tyres, wind, bumps, other vehicles and their horns.
 import { clamp } from './sim.js';
-import car from './assets/sounds/engine.mp3';
-import bike from './assets/sounds/engine-motorcycle.mp3';
-import tyres from './assets/sounds/skid.mp3';
-import crash from './assets/sounds/impact.mp3';
+const car = 'assets/sounds/engine.mp3';
+const bike = 'assets/sounds/engine-motorcycle.mp3';
+const tyres = 'assets/sounds/skid.mp3';
+const crash = 'assets/sounds/impact.mp3';
 
 const { abs, min, max, floor, hypot, sin, cos, tanh } = Math;
 const VOICES = 4; // the nearest vehicles in traffic that can be heard
@@ -38,9 +38,13 @@ export function makeAudio(ctx) {
 
   // The recordings. Until they are decoded, or where a browser cannot, the sound made above does the whole job.
   const tapes = {};
-  const decode = bytes => ctx.decodeAudioData(bytes.slice().buffer);
-  async function tape(name, bytes) { // goes round without a click: its end fades into its start
-    const b = await decode(bytes), d = b.getChannelData(0), n = d.length, skip = floor(ctx.sampleRate * 0.06), f = floor(ctx.sampleRate * 0.3), g = gain(out), low = filter(g, 'lowpass', 6000), s = ctx.createBufferSource();
+  const decode = async url => {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`Failed to load ${url}: ${r.status}`);
+    return ctx.decodeAudioData(await r.arrayBuffer());
+  };
+  async function tape(name, url) { // goes round without a click: its end fades into its start
+    const b = await decode(url), d = b.getChannelData(0), n = d.length, skip = floor(ctx.sampleRate * 0.06), f = floor(ctx.sampleRate * 0.3), g = gain(out), low = filter(g, 'lowpass', 6000), s = ctx.createBufferSource();
     for (let i = 0; i < f; i++) { const k = i / f; d[skip + i] = d[skip + i] * Math.sqrt(k) + d[n - skip - f + i] * Math.sqrt(1 - k); }
     Object.assign(s, { buffer: b, loop: true, loopStart: skip / b.sampleRate, loopEnd: (n - skip - f) / b.sampleRate }); s.connect(low); s.start(0, s.loopStart); tapes[name] = { g: g.gain, f: low.frequency, rate: s.playbackRate };
   }
@@ -53,7 +57,10 @@ export function makeAudio(ctx) {
     ctx, master, ready,
     knock(kg, v) { if (tapes.crash) hitSound(min(0.8, 0.1 + v * 0.02 + kg * 0.006), kg < 5 ? 2.1 : 1.5); }, // a cone sounds lighter than a bin
     rain(loud) { set(drops.g, loud * 0.07, 0.5); },
-    siren(d) { set(siren.gain, d < 400 ? 0.16 / (1 + (d / 45) ** 1.5) : 0, 0.15); }, // d: metres to the nearest police car
+    siren(d, closing = 0) { // d: metres to the nearest police car; closing: relative speed towards it (m/s)
+      set(siren.gain, d < 400 ? 0.16 / (1 + (d / 45) ** 1.5) : 0, 0.15);
+      set(wail.frequency, 1000 * (1 + clamp(closing, -60, 60) / 340), 0.08);
+    },
     count: go => beep(go ? 1046 : 523, go ? 0.7 : 0.22, 0.22),
     finish: won => (won ? [523, 659, 784, 1046] : [523, 494, 440]).forEach((f, i) => beep(f, i === 3 ? 0.7 : 0.2, 0.16, i * 0.15, 'triangle')),
     horn(t, me, yaw) {
@@ -69,11 +76,19 @@ export function makeAudio(ctx) {
       const g = gain(out), low = filter(g, 'lowpass', 2600), notes = HORNS[spec.id] ?? [415, 520]; g.gain.setTargetAtTime(0.26 / notes.length, ctx.currentTime, 0.01);
       honking = { g, all: notes.map(f => { const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = f; o.connect(low); o.start(); return o; }) };
     },
-    // drive: { gear, rpm } from drivetrain(); near: traffic and rivals as { x, z, yaw, v, spec }
-    update(dt, c, gas, drive, onRoad, near, yaw) {
+    // drive: { gear, rpm } from drivetrain(); near: traffic and rivals as { x, z, yaw, v, spec }; wet: 0..1 road wetness
+    update(dt, c, gas, drive, onRoad, near, yaw, wet = 0) {
       const { spec } = c, v = abs(c.vx), [idle, most] = spec.rpm;
       if (kind !== spec.cylinders) { kind = spec.cylinders; osc.setPeriodicWave(wave(kind)); }
-      if (drive.gear !== gear) { dip = drive.gear > gear ? 0.16 : 0.08; gear = drive.gear; } // the driver lifts off to change gear
+      if (drive.gear !== gear) {
+        const up = drive.gear > gear;
+        dip = up ? 0.16 : 0.08;
+        if (up && gas > 0.6 && (pitch - idle) / (most - idle) > 0.72 && spec.mass < 3000) {
+          const t = ctx.currentTime; crunch.g.cancelScheduledValues(t); crunch.g.setValueAtTime(0.09, t); crunch.g.setTargetAtTime(0, t, 0.045);
+          thud.g.cancelScheduledValues(t); thud.g.setValueAtTime(0.18, t); thud.g.setTargetAtTime(0, t, 0.05);
+        }
+        gear = drive.gear;
+      } // the driver lifts off to change gear
       dip = max(0, dip - dt); load += ((dip ? 0 : gas) - load) * min(1, dt * 12);
       const slipping = gas && v < 3 ? idle + (most - idle) * 0.35 : drive.rpm; pitch += (slipping - pitch) * min(1, dt * 11);
       const high = (pitch - idle) / (most - idle);
@@ -83,7 +98,7 @@ export function makeAudio(ctx) {
       set(engine.gain, (0.13 + 0.1 * load + 0.07 * high) * (real ? 0.4 : 1) * (spec.cylinders < 3 ? 1.25 : 1)); set(air.frequency, 500 + 1500 * high); set(intake.gain, 0.25 * load * high);
       const slide = clamp((c.slip - 0.13) * 2.5, 0, 0.5); const synth = tapes.tyres ? 0.15 : 1; if (tapes.tyres) { set(tapes.tyres.g, onRoad ? slide * 1.4 : 0); set(tapes.tyres.rate, 0.8 + min(0.45, v * 0.01)); }
       set(skid.g, onRoad ? slide * 0.9 * synth : 0); set(squeal.g, onRoad ? slide * synth * 0.5 * (spec.lean ? 0.5 : 1) : 0); set(squeal.f, 1300 + v * 12 + slide * 300);
-      set(wind.g, min(0.3, v * v / 7000) * (spec.lean ? 1.5 : 1)); set(wind.f, 350 + v * 14); set(road.g, onRoad ? min(0.3, v * 0.011) : 0); set(gravel.g, onRoad ? 0 : min(0.45, v * 0.035)); set(town.g, 0.05);
+      set(wind.g, min(0.3, v * v / 7000) * (spec.lean ? 1.5 : 1)); set(wind.f, 350 + v * 14); set(road.g, onRoad ? min(0.34, v * (0.011 + 0.007 * wet)) : 0); set(road.f, 220 + 680 * wet + min(300, v * 8 * wet)); set(gravel.g, onRoad ? 0 : min(0.45, v * 0.035)); set(town.g, 0.05);
       if (c.hit > 1.5 && tapes.crash && ctx.currentTime > hitAt + 0.15) { hitAt = ctx.currentTime; hitSound(min(1.1, c.hit * 0.12), 0.85 + Math.random() * 0.3); }
       if (c.hit > 1.5) for (const [n, loud, fade] of [[thud, 0.25, 0.09], [crunch, 0.06, 0.12]]) { const t = ctx.currentTime; n.g.cancelScheduledValues(t); n.g.setValueAtTime(min(1.2, c.hit * loud), t); n.g.setTargetAtTime(0, t, fade); }
 

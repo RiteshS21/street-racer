@@ -92,7 +92,8 @@ export function createTraffic(grid, { left, count, busy, open = () => true, both
     let i = 0, along = t.along + d;
     while (i < t.path.length - 1 && along > t.path[i].long) along -= t.path[i++].long;
     const p = t.path[i], k = min(along, p.long) * p.dir, sx = p.dir > 0 ? p.s.ax : p.s.bx, sz = p.dir > 0 ? p.s.az : p.s.bz, mid = lane(t, p.s), edge = max(abs(mid), p.s.w / 2 - t.spec.wide / 2 + 0.2 + t.tight), o = S.clamp(mid + t.off, -edge, edge);
-    return { i, along: min(along, p.long), x: sx + (p.s.bx - p.s.ax) / p.long * k + cos(p.yaw) * o, z: sz + (p.s.bz - p.s.az) / p.long * k - sin(p.yaw) * o, yaw: p.yaw, o, mid, edge };
+    const inv = p.long > 1e-6 ? 1 / p.long : 0;
+    return { i, along: min(along, p.long), x: sx + (p.s.bx - p.s.ax) * inv * k + cos(p.yaw) * o, z: sz + (p.s.bz - p.s.az) * inv * k - sin(p.yaw) * o, yaw: p.yaw, o, mid, edge };
   }
   function spawn(me, near, now) {
     const a = rnd() * 2 * PI, r = near + rnd() * (FAR - near), x = me.x + sin(a) * r, z = me.z + cos(a) * r; let s = null, best = 25;
@@ -125,7 +126,7 @@ export function createTraffic(grid, { left, count, busy, open = () => true, both
       const dx = o.x - t.x, dz = o.z - t.z; if (abs(dx) + abs(dz) > 70) continue;
       const ahead = dx * sin(t.yaw) + dz * cos(t.yaw), same = cos(o.yaw - t.yaw), wide = (t.spec.wide + abs(same) * o.spec.wide + (1 - abs(same)) * o.spec.long) / 2, close = (t.spec.long + o.spec.long) / 2;
       if (ahead < 0 && !(round && ahead > -close - 1 && abs(o.v) < 1)) { // still beside the one it goes round: stays out
-        if ((o.horn || o.beacon) && ahead > -30 && same > 0.7 && abs(dx * cos(t.yaw) - dz * sin(t.yaw)) < 3.5) { const at = lanePoint(t, 0); goal = Math.sign(at.mid) * at.edge - at.mid; t.calm = max(3, speed(t) * 0.6); }
+        if ((o.horn || o.beacon) && ahead > (o.beacon ? -45 : -30) && same > 0.7 && abs(dx * cos(t.yaw) - dz * sin(t.yaw)) < 3.5) { const at = lanePoint(t, 0); goal = Math.sign(at.mid) * at.edge - at.mid; t.calm = max(3, speed(t) * 0.6); }
         continue;
       }
       if (ahead > 45) continue;
@@ -201,7 +202,7 @@ export function createTraffic(grid, { left, count, busy, open = () => true, both
       t.dazed = max(0, (t.dazed ?? 0) - dt); if (hypot(t.kx, t.kz) > 1.5) t.dazed = 2.5; if (t.dazed) want = 0;
 
       t.v = max(0, t.v + S.clamp(want - t.v, -7 * dt, min(2.6, t.spec.power * 0.5 / t.spec.mass / max(2, t.v)) * dt));
-      const turn = S.clamp(2 * sin(S.clamp(bend, -1.5, 1.5)) / gap, -1 / (t.spec.long * 0.95), 1 / (t.spec.long * 0.95)); t.turn = turn * t.v;
+      const turn = S.clamp(2 * sin(S.clamp(bend, -1.5, 1.5)) / max(gap, 0.5), -1 / (t.spec.long * 0.95), 1 / (t.spec.long * 0.95)); t.turn = turn * t.v;
       t.yaw += (t.turn + t.kr) * dt;
       t.x += (sin(t.yaw) * t.v + t.kx) * dt; t.z += (cos(t.yaw) * t.v + t.kz) * dt; t.spin += t.v * dt;
       const fade = exp(-2.2 * dt); t.kx *= fade; t.kz *= fade; t.kr *= fade;
