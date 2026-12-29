@@ -56,6 +56,11 @@ export function makeAudio(ctx) {
   return {
     ctx, master, ready,
     knock(kg, v) { if (tapes.crash) hitSound(min(0.8, 0.1 + v * 0.02 + kg * 0.006), kg < 5 ? 2.1 : 1.5); }, // a cone sounds lighter than a bin
+    slam(loud = 0.6) { // landing thud or vehicle door yank/slam
+      const t = ctx.currentTime;
+      thud.g.cancelScheduledValues(t); thud.g.setValueAtTime(min(1.5, loud), t); thud.g.setTargetAtTime(0, t, 0.055);
+      if (tapes.crash && loud > 0.62) hitSound(min(0.45, loud * 0.25), 0.72);
+    },
     rain(loud) { set(drops.g, loud * 0.07, 0.5); },
     siren(d, closing = 0) { // d: metres to the nearest police car; closing: relative speed towards it (m/s)
       set(siren.gain, d < 400 ? 0.16 / (1 + (d / 45) ** 1.5) : 0, 0.15);

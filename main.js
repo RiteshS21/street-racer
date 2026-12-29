@@ -15,7 +15,7 @@ import { daylight, HOURS, look as air, makeFall, STYLES, sunAt, TRAFFIC, tuned, 
 import { createPolice, limitOf } from './police.js';
 import { createLoose, makeLooseView } from './knock.js';
 import { addRun, courseOf, ghostAt, lastEnds, MARK, readRuns } from './best.js';
-import { createPedestrians, makePedestrianView, makePlayerAvatar } from './people.js';
+import { createPedestrians, makePedestrianView, makePlayerAvatar, makeEjectedDriver, driverLook } from './people.js';
 import * as S from './sim.js';
 import * as PICTURES from './pictures.js';
 
@@ -431,7 +431,7 @@ document.addEventListener('visibilitychange', () => { if (audio) document.hidden
 /* ---------- race ---------- */
 let race, town, cars;
 const FOOT_SPEC = { id: 'foot', name: 'On foot', long: 0.6, wide: 0.6, tall: 1.75, r: 0.42, hull: [0], a: 0.25, b: 0.25, mass: 90, inertia: 60, power: 9000, grip: 1.7, top: 45, rpm: [900, 6500], cylinders: 4, gears: 1, lamps: [[0, 1, 0.5], [0, 1, -0.5]] };
-let onFoot = null, leftVehicles = [], avatar = null, swapping = false, actNote = '', actNoteUntil = 0, nearVeh = null;
+let onFoot = null, leftVehicles = [], avatar = null, ejectedNpc = null, ejected = null, action = null, vehicleKick = 0, swapping = false, actNote = '', actNoteUntil = 0, nearVeh = null;
 const COLORS = [0xb5121b, 0xf2b705, 0x1b4fa8, 0xe9ecef], NAMES = ['You', 'Yellow', 'Blue', 'White'];
 
 // mode: 'race' on a closed course from start to finish, or 'free'.
@@ -509,7 +509,7 @@ function startRace() {
 const racer = c => c.v === undefined ? { x: c.x, z: c.z, yaw: c.yaw, v: c.vx, spec: c.spec } : c;
 function renew(p) { race.me = S.newCar(p.x, p.z, p.yaw, race.me.spec); camYaw = eyeYaw = p.yaw; town.traffic.clear(p.x, p.z, 12); }
 function putBack() {
-  if (!race || race.time < 0 || race.finish || race.caught) return;
+  if (!race || race.time < 0 || race.finish || race.caught || action) return;
   if (onFoot) {
     const p = nearestStreet(onFoot);
     onFoot.x = p.x; onFoot.z = p.z; onFoot.yaw = p.yaw; onFoot.speed = onFoot.vx = 0;
@@ -534,13 +534,21 @@ function nearestStreet(at = race.me) {
 }
 
 /* ---------- on foot & snatching vehicles ---------- */
+const easeOut = t => 1 - (1 - t) * (1 - t);
+const lerpAng = (a, b, t) => a + S.wrap(b - a) * t;
+function spawnDust(x, z, n = 4, spread = 1.8) {
+  const y = town.height(x, z) + 0.08;
+  for (let i = 0; i < n; i++) town.effects.puff(x + (Math.random() - 0.5) * 0.45, y, z + (Math.random() - 0.5) * 0.45, (Math.random() - 0.5) * spread, (Math.random() - 0.5) * spread, true, 0.72);
+}
 function ensureAvatar() {
   if (!avatar) { avatar = makePlayerAvatar(); scene.add(avatar.group); }
+  if (!ejectedNpc) { ejectedNpc = makeEjectedDriver(); scene.add(ejectedNpc.group); }
   return avatar;
 }
 function clearFootState() {
-  onFoot = null; nearVeh = null; swapping = false; actNote = ''; actNoteUntil = 0;
+  onFoot = null; nearVeh = null; action = null; ejected = null; vehicleKick = 0; swapping = false; actNote = ''; actNoteUntil = 0;
   avatar?.update(null, 0);
+  ejectedNpc?.update(null, 0);
   if (cars?.[0]?.occupants) cars[0].occupants.visible = true;
   for (const lv of leftVehicles) scene.remove(lv.view.root);
   leftVehicles.length = 0;
@@ -558,8 +566,18 @@ function gapToVehicle(px, pz, vx, vz, vyaw, spec) {
   }
   return best;
 }
+function doorAnchor(vx, vz, vyaw, spec, side = town.traffic.left ? -1 : 1) {
+  const fx = sin(vyaw), fz = cos(vyaw), rx = cos(vyaw), rz = -sin(vyaw);
+  return {
+    side, fx, fz, rx, rz,
+    seatX: vx + rx * side * spec.wide * 0.22,
+    seatZ: vz + rz * side * spec.wide * 0.22,
+    doorX: vx + rx * side * (spec.wide / 2 + 0.64),
+    doorZ: vz + rz * side * (spec.wide / 2 + 0.64),
+  };
+}
 function findNearbyVehicle() {
-  if (!onFoot || !race || !town) return null;
+  if (!onFoot || !race || !town || action) return null;
   const reach = 2.6, { x, z } = onFoot;
   let best = null, bestScore = Infinity;
   const consider = (cand, vx, vz, vyaw, spec, bias = 0) => {
@@ -579,83 +597,234 @@ function findNearbyVehicle() {
   return best;
 }
 function exitVehicle() {
-  if (!race || !race.free || race.caught || onFoot) return;
+  if (!race || !race.free || race.caught || onFoot || action) return;
   const { me } = race, spec = cars.spec;
-  me.vx = 0; me.vy = 0; me.r = 0; me.ax = 0; me.ay = 0; me.slip = 0;
+  const exitSpeed = S.clamp(me.vx, -6, 20), moving = abs(exitSpeed) > 3;
+  me.vy = 0; me.r = 0; me.ax = 0; me.ay = 0; me.slip = 0;
+  if (!moving) me.vx = 0;
   race.gas = 0; race.braking = false; held.gas = held.brake = held.hand = false;
-  const fx = sin(me.yaw), fz = cos(me.yaw), rx = cos(me.yaw), rz = -sin(me.yaw);
-  const doorSide = town.traffic.left ? -1 : 1, sideOff = spec.wide / 2 + 0.78;
+  const d = doorAnchor(me.x, me.z, me.yaw, spec), carry = moving ? S.clamp(exitSpeed * 0.42, -1.2, 4.2) : 0;
   const spots = [
-    [me.x + rx * doorSide * sideOff, me.z + rz * doorSide * sideOff],
-    [me.x - rx * doorSide * sideOff, me.z - rz * doorSide * sideOff],
-    [me.x - fx * (spec.long / 2 + 0.8), me.z - fz * (spec.long / 2 + 0.8)],
-    [me.x + fx * (spec.long / 2 + 0.8), me.z + fz * (spec.long / 2 + 0.8)],
+    [me.x + d.rx * d.side * (spec.wide / 2 + 1.48) + d.fx * carry, me.z + d.rz * d.side * (spec.wide / 2 + 1.48) + d.fz * carry, d.side],
+    [me.x + d.rx * d.side * (spec.wide / 2 + 0.90) + d.fx * (carry * 0.5), me.z + d.rz * d.side * (spec.wide / 2 + 0.90) + d.fz * (carry * 0.5), d.side],
+    [me.x - d.rx * d.side * (spec.wide / 2 + 1.45) + d.fx * carry, me.z - d.rz * d.side * (spec.wide / 2 + 1.45) + d.fz * carry, -d.side],
+    [me.x - d.fx * (spec.long / 2 + 1.15), me.z - d.fz * (spec.long / 2 + 1.15), d.side],
+    [me.x + d.fx * (spec.long / 2 + 1.15), me.z + d.fz * (spec.long / 2 + 1.15), d.side],
   ];
-  const [x, z] = spots.find(([px, pz]) => wallFree(px, pz, 0.36)) ?? spots[0];
-  onFoot = { x, z, yaw: me.yaw, vx: 0, vy: 0, speed: 0, phase: 0, sprinting: false };
+  const [x1, z1, side] = spots.find(([px, pz]) => wallFree(px, pz, 0.36)) ?? spots[1];
+  const x0 = me.x + d.rx * side * (spec.wide * 0.25), z0 = me.z + d.rz * side * (spec.wide * 0.25);
+  const y0 = max(0.24, spec.tall * 0.28), doorYaw = Math.atan2(x1 - x0, z1 - z0);
+  onFoot = { x: x0, z: z0, yaw: doorYaw, vx: 0, vy: 0, speed: 0, phase: 0, sprinting: false, yOffset: y0, pose: 'jump', poseAmt: 0, scale: 1, tiltX: 0, tiltZ: 0 };
+  action = {
+    type: 'exit', t: 0, dur: moving ? 0.68 : 0.56,
+    x0, z0, y0, x1, z1, side, doorYaw, landYaw: me.yaw,
+    peak: moving ? 0.48 : 0.36, moving, landed: false,
+  };
+  nearVeh = null;
   cars[0].root.visible = true;
   if (cars[0].occupants) cars[0].occupants.visible = false;
-  ensureAvatar().update(onFoot, town.height(x, z));
-  camYaw = eyeYaw = onFoot.yaw;
-  nearVeh = findNearbyVehicle();
+  vehicleKick = side * 0.055;
+  audio?.slam(0.42);
+  ensureAvatar().update(onFoot, town.height(x0, z0));
+  camYaw = eyeYaw = me.yaw;
 }
-async function enterOrSnatch(target) {
-  if (swapping || !race || !onFoot || !town || town.mode !== 'free' || race.caught) return;
+function finishEnterOrSnatch(act) {
+  const { target, newView, newSpec, isPolice, carX, carZ, carYaw, side } = act;
   if (target.kind === 'own') {
-    onFoot = null; nearVeh = null; avatar?.update(null, 0);
+    onFoot = null; nearVeh = null; action = null; avatar?.update(null, 0);
     camYaw = eyeYaw = race.me.yaw; cars[0].root.visible = true;
     if (cars[0].occupants) cars[0].occupants.visible = true;
+    vehicleKick = side * 0.048; audio?.slam(0.56);
+    if (!still0.matches) jolt = max(jolt, 0.14);
     return;
   }
-  swapping = true;
-  try {
-    let newView, newSpec, isPolice = false, pose;
-    if (target.kind === 'left') {
-      ({ view: newView, spec: newSpec, x: pose, isPolice } = { ...target.lv, x: { x: target.lv.x, z: target.lv.z, yaw: target.lv.yaw } });
-    } else if (target.kind === 'police') {
-      newSpec = vehicle('suv'); isPolice = true;
-      await loadVehicle(newSpec);
-      newView = await makePolice(newSpec, town.traffic.left);
-      pose = { x: target.car.x, z: target.car.z, yaw: target.car.yaw };
-    } else if (target.kind === 'traffic') {
-      newSpec = target.car.spec;
-      await loadVehicle(newSpec);
-      newView = await makeView(newSpec, trafficColor(newSpec, target.car.look), { left: town.traffic.left, racer: false, seed: target.car.look });
-      pose = { x: target.car.x, z: target.car.z, yaw: target.car.yaw };
-    } else {
-      newSpec = vehicle(target.entry.type);
-      await loadVehicle(newSpec);
-      newView = await makeView(newSpec, target.entry.color.getHex(), { left: town.traffic.left, racer: false, seed: Math.abs((target.entry.x * 0.13 + target.entry.z * 0.07) % 1) });
-      pose = { x: target.entry.x, z: target.entry.z, yaw: target.entry.yaw };
-    }
-    if (!race || !onFoot || town.mode !== 'free' || race.caught) return;
-    if (target.kind === 'left') {
-      const i = leftVehicles.indexOf(target.lv); if (i >= 0) leftVehicles.splice(i, 1);
-    } else if (target.kind === 'police') {
-      const i = town.police.cars.indexOf(target.car); if (i >= 0) town.police.cars.splice(i, 1);
-    } else if (target.kind === 'traffic') {
-      const i = town.traffic.all.indexOf(target.car); if (i >= 0) town.traffic.all.splice(i, 1);
-    } else if (target.kind === 'parked') {
-      const i = target.list.indexOf(target.entry); if (i >= 0) target.list.splice(i, 1);
-      if (target.entry.wall) town.walls.remove(target.entry.wall);
-    }
-    placeCar(cars[0], race.me, 0, 0, 0);
-    if (cars[0].occupants) cars[0].occupants.visible = false;
-    leftVehicles.push({ view: cars[0], x: race.me.x, z: race.me.z, yaw: race.me.yaw, spec: cars.spec, isPolice: !!cars.isPolice });
-    while (leftVehicles.length > 4) scene.remove(leftVehicles.shift().view.root);
-    cars[0] = newView; cars.spec = newSpec; cars.isPolice = isPolice; cars.snatched = true;
-    newView.root.visible = true; if (newView.occupants) newView.occupants.visible = true; scene.add(newView.root);
-    race.me = S.newCar(pose.x, pose.z, pose.yaw, tuned(newSpec, picked('style', STYLES), picked('weather', WEATHER)));
-    manualGear = 0; onFoot = null; nearVeh = null; avatar?.update(null, 0);
-    camYaw = eyeYaw = pose.yaw;
-    placeCar(cars[0], race.me, 0, 0, 0);
-    if (target.kind !== 'left') town.police.report('hijack', isPolice ? 'You stole a police SUV' : `You snatched a ${newSpec.name.toLowerCase()}`);
-  } finally {
-    swapping = false;
+  if (target.kind === 'left') {
+    const i = leftVehicles.indexOf(target.lv); if (i >= 0) leftVehicles.splice(i, 1);
+  } else if (target.kind === 'police') {
+    const i = town.police.cars.indexOf(target.car); if (i >= 0) town.police.cars.splice(i, 1);
+  } else if (target.kind === 'traffic') {
+    const i = town.traffic.all.indexOf(target.car); if (i >= 0) town.traffic.all.splice(i, 1);
+  } else if (target.kind === 'parked') {
+    const i = target.list.indexOf(target.entry); if (i >= 0) target.list.splice(i, 1);
+    if (target.entry.wall) town.walls.remove(target.entry.wall);
   }
+  placeCar(cars[0], race.me, 0, 0, 0);
+  if (cars[0].occupants) cars[0].occupants.visible = false;
+  leftVehicles.push({ view: cars[0], x: race.me.x, z: race.me.z, yaw: race.me.yaw, spec: cars.spec, isPolice: !!cars.isPolice });
+  while (leftVehicles.length > 4) scene.remove(leftVehicles.shift().view.root);
+  cars[0] = newView; cars.spec = newSpec; cars.isPolice = isPolice; cars.snatched = true;
+  newView.root.visible = true; if (newView.occupants) newView.occupants.visible = true; scene.add(newView.root);
+  race.me = S.newCar(carX, carZ, carYaw, tuned(newSpec, picked('style', STYLES), picked('weather', WEATHER)));
+  manualGear = 0; onFoot = null; nearVeh = null; action = null; avatar?.update(null, 0);
+  camYaw = eyeYaw = carYaw;
+  placeCar(cars[0], race.me, 0, 0, 0);
+  vehicleKick = side * (act.type === 'snatch' ? 0.088 : 0.048);
+  audio?.slam(act.type === 'snatch' ? 0.92 : 0.56);
+  if (act.type === 'snatch') spawnDust(act.doorX, act.doorZ, 4, 1.4);
+  if (!still0.matches) jolt = max(jolt, act.type === 'snatch' ? 0.34 : 0.14);
+  if (target.kind !== 'left') town.police.report('hijack', isPolice ? 'You stole a police SUV' : `You snatched a ${newSpec.name.toLowerCase()}`);
+}
+async function enterOrSnatch(target) {
+  if (swapping || action || !race || !onFoot || !town || town.mode !== 'free' || race.caught) return;
+  const isOwn = target.kind === 'own' || target.kind === 'left';
+  const hasDriver = target.kind === 'traffic' || target.kind === 'police';
+  let newView = null, newSpec = target.spec, isPolice = false, seed = 0.42;
+  if (target.kind === 'own') {
+    newView = cars[0]; newSpec = cars.spec; isPolice = !!cars.isPolice;
+  } else {
+    swapping = true;
+    try {
+      if (target.kind === 'left') {
+        newView = target.lv.view; newSpec = target.lv.spec; isPolice = !!target.lv.isPolice;
+      } else if (target.kind === 'police') {
+        newSpec = vehicle('suv'); isPolice = true; seed = 0.1;
+        await loadVehicle(newSpec);
+        newView = await makePolice(newSpec, town.traffic.left);
+      } else if (target.kind === 'traffic') {
+        newSpec = target.car.spec; seed = target.car.look;
+        await loadVehicle(newSpec);
+        newView = await makeView(newSpec, trafficColor(newSpec, target.car.look), { left: town.traffic.left, racer: false, seed });
+      } else {
+        newSpec = vehicle(target.entry.type); seed = Math.abs((target.entry.x * 0.13 + target.entry.z * 0.07) % 1);
+        await loadVehicle(newSpec);
+        newView = await makeView(newSpec, target.entry.color.getHex(), { left: town.traffic.left, racer: false, seed });
+      }
+    } finally {
+      swapping = false;
+    }
+  }
+  if (!race || !onFoot || action || town.mode !== 'free' || race.caught) return;
+  const pose = target.kind === 'own' ? race.me : target.kind === 'left' ? target.lv : target.kind === 'parked' ? target.entry : target.car;
+  const carX = pose.x, carZ = pose.z, carYaw = pose.yaw;
+  if (target.kind === 'traffic') { target.car.v = 0; }
+  else if (target.kind === 'police') { target.car.vx = 0; target.car.vy = 0; target.car.r = 0; }
+  const d = doorAnchor(carX, carZ, carYaw, newSpec);
+  const doorYaw = Math.atan2(carX - d.doorX, carZ - d.doorZ);
+  held.gas = held.brake = held.hand = held.sprint = false;
+  action = {
+    type: isOwn ? 'enter' : 'snatch', target, newView, newSpec, isPolice, hasDriver, seed,
+    t: 0, dur: isOwn ? 0.46 : hasDriver ? 0.92 : 0.56,
+    pGrab: hasDriver ? 0.28 : 0.38, pVault: hasDriver ? 0.62 : 0.38,
+    startX: onFoot.x, startZ: onFoot.z, startYaw: onFoot.yaw,
+    carX, carZ, carYaw, side: d.side, rx: d.rx, rz: d.rz, fx: d.fx, fz: d.fz,
+    doorX: d.doorX, doorZ: d.doorZ, seatX: d.seatX, seatZ: d.seatZ, doorYaw, yanked: false,
+  };
+  nearVeh = null;
+}
+function stepAction(dt) {
+  if (!action || !onFoot) return;
+  race.time += dt;
+  const act = action; act.t += dt;
+  const u = S.clamp(act.t / act.dur, 0, 1);
+  if (act.type === 'exit') {
+    const { me } = race;
+    if (act.moving) {
+      me.vx *= Math.exp(-3.6 * dt);
+      me.x += sin(me.yaw) * me.vx * dt; me.z += cos(me.yaw) * me.vx * dt;
+      S.collideWalls(me, town.walls);
+    }
+    if (u < 0.70) {
+      const a = u / 0.70, k = easeOut(a);
+      const nx = S.lerp(act.x0, act.x1, k), nz = S.lerp(act.z0, act.z1, k);
+      if (wallFree(nx, nz, 0.34)) { onFoot.x = nx; onFoot.z = nz; }
+      onFoot.yOffset = S.lerp(act.y0, 0, a) + 4 * a * (1 - a) * act.peak;
+      onFoot.yaw = lerpAng(act.doorYaw, act.landYaw, S.clamp(a * 1.15, 0, 1));
+      onFoot.pose = 'jump'; onFoot.poseAmt = a; onFoot.scale = 1;
+      onFoot.tiltX = sin(a * PI) * (act.moving ? 0.52 : 0.20);
+      onFoot.tiltZ = -act.side * sin(a * PI) * 0.26;
+      onFoot.speed = act.moving ? 4 : 2; onFoot.sprinting = false;
+    } else {
+      if (!act.landed) {
+        act.landed = true;
+        spawnDust(onFoot.x, onFoot.z, 5, 2.0);
+        audio?.slam(0.50);
+        if (!still0.matches) jolt = max(jolt, act.moving ? 0.28 : 0.16);
+      }
+      const b = (u - 0.70) / 0.30;
+      onFoot.yOffset = 0; onFoot.yaw = act.landYaw; onFoot.tiltX = 0; onFoot.tiltZ = 0;
+      onFoot.pose = 'land'; onFoot.poseAmt = sin(b * PI); onFoot.speed = 0;
+    }
+    onFoot.vx = onFoot.speed; onFoot.vy = 0;
+    if (u >= 1) {
+      Object.assign(onFoot, { yOffset: 0, pose: 'walk', poseAmt: 0, scale: 1, tiltX: 0, tiltZ: 0, speed: 0, vx: 0 });
+      action = null;
+      nearVeh = findNearbyVehicle();
+    }
+    return;
+  }
+  // Keep moving traffic/police vehicle halted under the avatar's hand during snatch.
+  if (act.target.kind === 'traffic') {
+    act.target.car.x = act.carX; act.target.car.z = act.carZ; act.target.car.yaw = act.carYaw; act.target.car.v = 0;
+  } else if (act.target.kind === 'police') {
+    Object.assign(act.target.car, { x: act.carX, z: act.carZ, yaw: act.carYaw, vx: 0, vy: 0, r: 0 });
+  }
+  if (u < act.pGrab) {
+    const a = u / act.pGrab, k = easeOut(a);
+    onFoot.x = S.lerp(act.startX, act.doorX, k);
+    onFoot.z = S.lerp(act.startZ, act.doorZ, k);
+    const moveYaw = hypot(act.doorX - act.startX, act.doorZ - act.startZ) > 0.15 ? Math.atan2(act.doorX - act.startX, act.doorZ - act.startZ) : act.doorYaw;
+    onFoot.yaw = lerpAng(act.startYaw, moveYaw, S.clamp(a * 1.4, 0, 1));
+    onFoot.pose = 'walk'; onFoot.sprinting = true; onFoot.speed = 5.2; onFoot.phase += dt * 11;
+    onFoot.yOffset = 0; onFoot.scale = 1; onFoot.tiltX = onFoot.tiltZ = 0;
+  } else if (act.hasDriver && u < act.pVault) {
+    if (!act.yanked) {
+      act.yanked = true;
+      audio?.slam(0.70);
+      if (!still0.matches) jolt = max(jolt, 0.28);
+      spawnDust(act.doorX, act.doorZ, 3, 1.3);
+      const look = driverLook(act.seed, act.isPolice);
+      ensureAvatar();
+      ejectedNpc.setLook(look);
+      ejected = {
+        x: act.doorX + act.rx * act.side * 0.28, z: act.doorZ + act.rz * act.side * 0.28,
+        vx: act.rx * act.side * 3.4 - act.fx * 0.6, vz: act.rz * act.side * 3.4 - act.fz * 0.6,
+        yaw: Math.atan2(act.rx * act.side, act.rz * act.side), t: 0, dur: 2.3, phase: 0, landed: false,
+        yOffset: 0.24, pose: 'stumble', poseAmt: 0, scale: 1, tiltX: 0, tiltZ: 0, speed: 3.4, sprinting: false,
+      };
+    }
+    const a = (u - act.pGrab) / (act.pVault - act.pGrab);
+    onFoot.x = act.doorX; onFoot.z = act.doorZ;
+    onFoot.yaw = act.doorYaw;
+    onFoot.pose = 'grab'; onFoot.poseAmt = a; onFoot.side = act.side;
+    onFoot.yOffset = 0; onFoot.scale = 1; onFoot.speed = 0; onFoot.tiltX = onFoot.tiltZ = 0;
+  } else {
+    const a = (u - act.pVault) / max(0.01, 1 - act.pVault);
+    onFoot.x = S.lerp(act.doorX, act.seatX, easeOut(a));
+    onFoot.z = S.lerp(act.doorZ, act.seatZ, easeOut(a));
+    onFoot.yOffset = sin(a * PI) * (act.type === 'snatch' ? 0.40 : 0.32);
+    onFoot.yaw = lerpAng(act.doorYaw, act.carYaw, a);
+    onFoot.pose = 'jump'; onFoot.poseAmt = a;
+    onFoot.scale = 1 - Math.pow(a, 2.2) * 0.48;
+    onFoot.tiltX = sin(a * PI) * 0.28; onFoot.tiltZ = 0; onFoot.speed = 0;
+  }
+  onFoot.vx = onFoot.speed; onFoot.vy = 0;
+  if (u >= 1) finishEnterOrSnatch(act);
+}
+function stepEjected(dt) {
+  if (!ejected || !ejectedNpc) return;
+  ejected.t += dt;
+  if (ejected.t >= ejected.dur) { ejected = null; ejectedNpc.update(null, 0); return; }
+  if (ejected.t < 0.62) {
+    const a = S.clamp(ejected.t / 0.44, 0, 1);
+    const nx = ejected.x + ejected.vx * dt, nz = ejected.z + ejected.vz * dt;
+    if (wallFree(nx, nz, 0.34)) { ejected.x = nx; ejected.z = nz; }
+    ejected.vx *= Math.exp(-3.2 * dt); ejected.vz *= Math.exp(-3.2 * dt);
+    ejected.yOffset = sin(a * PI) * 0.30;
+    if (ejected.t >= 0.44 && !ejected.landed) { ejected.landed = true; spawnDust(ejected.x, ejected.z, 3, 1.4); }
+    ejected.pose = 'stumble'; ejected.poseAmt = ejected.t / 0.62; ejected.phase += dt * 7;
+    ejected.tiltX = -sin(a * PI) * 0.36;
+  } else {
+    const fleeSpeed = 3.8, nx = ejected.x + sin(ejected.yaw) * fleeSpeed * dt, nz = ejected.z + cos(ejected.yaw) * fleeSpeed * dt;
+    if (wallFree(nx, nz, 0.34)) { ejected.x = nx; ejected.z = nz; }
+    else ejected.yaw += 2.2 * dt;
+    ejected.yOffset = 0; ejected.tiltX = 0;
+    ejected.pose = 'walk'; ejected.sprinting = true; ejected.speed = fleeSpeed; ejected.phase += dt * 9.5;
+    if (ejected.t > ejected.dur - 0.35) ejected.scale = max(0.05, (ejected.dur - ejected.t) / 0.35);
+  }
+  ejectedNpc.update(ejected, town.height(ejected.x, ejected.z));
 }
 function interactVehicle() {
-  if (!race || paused || !$('result').hidden || $('hud').hidden || race.caught || swapping) return;
+  if (!race || paused || !$('result').hidden || $('hud').hidden || race.caught || swapping || action) return;
   if (!race.free) { actNote = 'Step out & snatch works in Free roam'; actNoteUntil = performance.now() + 2500; return; }
   if (!onFoot) { exitVehicle(); return; }
   const target = findNearbyVehicle();
@@ -815,30 +984,35 @@ let seat = 0, lead = 0; // seat: 0 behind the car, 1 further away, 2 cockpit, 3 
 function nextView() { seat = (seat + 1) % 4; save('seat', String(seat)); text('eye-tag', `C${seat + 1}`); }
 function moveFootCamera(dt) {
   cars[0].root.visible = true;
-  const far = seat % 2 === 1, turn = (from, to, quick) => from + S.clamp(S.wrap(to - from) * (1 - Math.exp(-quick * dt)), -4 * dt, 4 * dt);
-  camYaw = dt ? turn(camYaw, onFoot.yaw, 7) : onFoot.yaw;
+  const far = seat % 2 === 1, turn = (from, to, quick) => from + S.clamp(S.wrap(to - from) * (1 - Math.exp(-quick * dt)), -4.5 * dt, 4.5 * dt);
+  const snatchCam = action?.type === 'snatch' && !still0.matches;
+  const exitCam = action?.type === 'exit' && !still0.matches;
+  const wantYaw = snatchCam ? action.carYaw - action.side * 1.25 : exitCam ? action.landYaw : onFoot.yaw;
+  camYaw = dt ? turn(camYaw, wantYaw, snatchCam ? 8 : 7) : wantYaw;
   eyeYaw = camYaw;
-  let back = far ? 6.0 : 3.9;
+  let back = snatchCam ? 4.35 : exitCam ? 4.85 : far ? 6.0 : 3.9;
+  const fx = snatchCam ? action.doorX : onFoot.x, fz = snatchCam ? action.doorZ : onFoot.z;
   for (let d = 1.2; d < back; d += 0.4) {
     let blocked = false;
-    for (const s of town.walls.near(onFoot.x - sin(camYaw) * d, onFoot.z - cos(camYaw) * d, 0.45)) if (!s.low && (s.ax !== s.bx || s.az !== s.bz)) { blocked = true; break; }
+    for (const s of town.walls.near(fx - sin(camYaw) * d, fz - cos(camYaw) * d, 0.45)) if (!s.low && (s.ax !== s.bx || s.az !== s.bz)) { blocked = true; break; }
     if (blocked) { back = max(1.1, d - 0.4); break; }
   }
-  camBack = back < camBack ? back : dt ? S.lerp(camBack, back, 1 - Math.exp(-4 * dt)) : back;
-  const here = town.height(onFoot.x, onFoot.z);
-  camPos.set(onFoot.x - sin(camYaw) * camBack, 0, onFoot.z - cos(camYaw) * camBack);
+  camBack = back < camBack ? back : dt ? S.lerp(camBack, back, 1 - Math.exp(-5 * dt)) : back;
+  const here = town.height(fx, fz);
+  camPos.set(fx - sin(camYaw) * camBack, 0, fz - cos(camYaw) * camBack);
   const behind = town.height(camPos.x, camPos.z);
-  const rise = max((here + behind) / 2 + (far ? 2.4 : 1.85), behind + 1.15) - here;
+  const rise = max((here + behind) / 2 + (snatchCam ? 1.62 : exitCam ? 2.15 : far ? 2.4 : 1.85), behind + 1.15) - here;
   camRise = dt ? S.lerp(camRise, rise, 1 - Math.exp(-7 * dt)) : rise;
   camPos.y = max(here + camRise, behind + 0.75);
   camera.position.copy(camPos);
   sky.position.copy(camPos);
-  camera.lookAt(look.set(onFoot.x + sin(camYaw) * 2.4, here + 1.28, onFoot.z + cos(camYaw) * 2.4));
+  if (snatchCam) camera.lookAt(look.set(action.doorX, here + 1.05, action.doorZ));
+  else camera.lookAt(look.set(onFoot.x + sin(camYaw) * 2.4, here + 1.28 + (exitCam ? (onFoot.yOffset ?? 0) * 0.35 : 0), onFoot.z + cos(camYaw) * 2.4));
   camPitch = camRoll = 0;
   const targetFov = innerWidth < innerHeight ? 68 : 56;
   camFov = dt ? S.lerp(camFov, targetFov, 1 - Math.exp(-5 * dt)) : targetFov;
   if (abs(camera.fov - camFov) > 0.05) { camera.fov = camFov; camera.updateProjectionMatrix(); }
-  const grid = 190 / 2048, right = sunRight.dot(look.set(onFoot.x + sin(camYaw) * 45, here, onFoot.z + cos(camYaw) * 45)), up = sunUp.dot(look), depth = sunDir.dot(look);
+  const grid = 190 / 2048, right = sunRight.dot(look.set(fx + sin(camYaw) * 45, here, fz + cos(camYaw) * 45)), up = sunUp.dot(look), depth = sunDir.dot(look);
   sun.target.position.set(0, 0, 0).addScaledVector(sunRight, Math.round(right / grid) * grid).addScaledVector(sunUp, Math.round(up / grid) * grid).addScaledVector(sunDir, depth);
   sun.position.copy(sun.target.position).addScaledVector(sunDir, 250);
 }
@@ -977,7 +1151,7 @@ function drawHud() {
   const { time } = race, me = onFoot ?? race.me, v = abs(me.vx), k = spdFactor();
   text('speed', String(Math.round(v * k)));
   if (onFoot) {
-    text('gear', onFoot.sprinting ? 'RUN' : 'WALK');
+    text('gear', action ? (action.type === 'exit' ? 'JUMP' : action.type === 'snatch' ? 'SNATCH' : 'ENTER') : (onFoot.sprinting ? 'RUN' : 'WALK'));
     $('gear-btn').hidden = true; $('shift-dn').hidden = $('shift-up').hidden = true; $('abs').hidden = true;
     const revs = Math.round(S.clamp(v / 6.8, 0, 1) * 50) * 2;
     if (revs !== shownRevs) { shownRevs = revs; $('revs').style.setProperty('--revs', revs + '%'); $('revs').classList.remove('redline'); }
@@ -1018,7 +1192,7 @@ function drawHud() {
   $('chase').classList.toggle('on', police.level > 0); $('chase').classList.toggle('lost', !police.seen); $('chase').style.setProperty('--part', `${Math.round((police.hidden || police.held) * 50) * 2}%`);
   const stars = `${'★'.repeat(police.level)}${'☆'.repeat(3 - police.level)}`;
   text('chase', !police.level ? police.warning || police.news : !police.seen ? `${stars} Police · HIDE` : police.held > 0.15 ? `${stars} Police · BUSTED` : `${stars} Police${police.warning ? ' · ' + police.warning : ''}`);
-  const actBtn = $('act-btn'), showAct = race.free && !race.caught && !paused && $('result').hidden && !$('hud').hidden && (!onFoot || !!nearVeh);
+  const actBtn = $('act-btn'), showAct = race.free && !race.caught && !paused && !action && $('result').hidden && !$('hud').hidden && (!onFoot || !!nearVeh);
   actBtn.hidden = !showAct;
   if (showAct) {
     actBtn.classList.toggle('near', !!(onFoot && nearVeh));
@@ -1141,7 +1315,7 @@ function frame(now) {
   const rawDt = max(0, (now - last) / 1000), dt = S.clamp(rawDt, 0, 0.1); last = now; // the first frame can carry a time from before the start
   readPad();
   if (paused) { drawHud(); return; }
-  const { me } = race;
+  let { me } = race;
   me.hit = 0;
   // Whole steps per frame: leftover time would make the car judder against the road.
   const [sx, sz] = slopeOf(town.height, me.x, me.z); race.slope = sx * sin(me.yaw) + sz * cos(me.yaw); race.side = sx * cos(me.yaw) - sz * sin(me.yaw);
@@ -1151,9 +1325,11 @@ function frame(now) {
   if (race.time > -3) town.traffic.step(dt, actor, onFoot ? [{ ...actor, horn: false }, { ...racer(me), horn: false }, ...parkedBlock, ...race.rivals, ...town.police.cars] : [{ ...racer(me), horn: held.horn }, ...parkedBlock, ...race.rivals, ...town.police.cars]);
   race.ahead = S.onRoute(town.route, race.rivals, town.traffic.all);
   if (onFoot) {
-    stepOnFoot(dt);
-    ensureAvatar().update(onFoot, town.height(onFoot.x, onFoot.z));
-    placeCar(cars[0], me, 0, 0, 0);
+    if (action) stepAction(dt);
+    else stepOnFoot(dt);
+    me = race.me;
+    if (onFoot) ensureAvatar().update(onFoot, town.height(onFoot.x, onFoot.z));
+    placeCar(cars[0], me, action?.type === 'exit' ? me.vx : 0, 0, action?.type === 'exit' ? dt : 0);
   } else {
     const steps = max(1, ceil(dt / DT - 0.01));
     for (let i = 0; i < steps; i++) tick(dt / steps);
@@ -1164,6 +1340,15 @@ function frame(now) {
     cars[0].tilt.rotation.z = S.lerp(cars[0].tilt.rotation.z, me.spec.lean ? -Math.atan(me.ay / S.G) * 0.75 : -me.ay * 0.0035, min(1, dt * 8));
     cars[0].tilt.rotation.x = S.lerp(cars[0].tilt.rotation.x, -me.ax * 0.0025, min(1, dt * 8));
   }
+  if (vehicleKick) {
+    cars[0].tilt.rotation.z += vehicleKick * cos(race.time * 28);
+    vehicleKick *= Math.exp(-7.5 * dt);
+    if (abs(vehicleKick) < 0.001) vehicleKick = 0;
+  } else if (onFoot) {
+    cars[0].tilt.rotation.z = S.lerp(cars[0].tilt.rotation.z, 0, min(1, dt * 8));
+    cars[0].tilt.rotation.x = S.lerp(cars[0].tilt.rotation.x, 0, min(1, dt * 8));
+  }
+  stepEjected(dt);
   keepSmooth(dt, rawDt);
   race.rivals.forEach((a, i) => {
     const view = cars[i + 1], turn = dt ? S.wrap(a.yaw - (view.yaw ?? a.yaw)) / dt : 0; view.yaw = a.yaw; view.steer = S.lerp(view.steer ?? 0, S.clamp(Math.atan((a.spec.a + a.spec.b) * turn / max(a.v, 2)), -0.5, 0.5), min(1, dt * 8)); placeCar(view, a, a.v, view.steer, dt);
@@ -1492,7 +1677,7 @@ async function play(getPlace) {
 }
 // For finding faults on someone else's computer: add ?debug to the address, then read `game` in the browser console.
 if (flags.has('debug')) {
-  globalThis.game = { draw, frame, clouds, cinema, HOURS, renderer, scene, camera, sky, sun, isBlack, setQuality, setWeather, WEATHER, plainPicture, lost: 0, log: [], record, view: dt => { placeCar(cars[0], race.me, 0, 0, dt); moveCamera(dt); }, get race() { return race; }, get town() { return town; }, get cars() { return cars; }, get onFoot() { return onFoot; }, get leftVehicles() { return leftVehicles; }, get nearVeh() { return nearVeh; }, get avatar() { return avatar; }, held, interactVehicle, findNearbyVehicle, startRace, setPaused, prefs, toggleMute, ghostMesh, get level() { return level; }, get seat() { return seat; } };
+  globalThis.game = { draw, frame, clouds, cinema, HOURS, renderer, scene, camera, sky, sun, isBlack, setQuality, setWeather, WEATHER, plainPicture, lost: 0, log: [], record, view: dt => { placeCar(cars[0], race.me, 0, 0, dt); moveCamera(dt); }, get race() { return race; }, get town() { return town; }, get cars() { return cars; }, get onFoot() { return onFoot; }, get action() { return action; }, get ejected() { return ejected; }, get ejectedNpc() { return ejectedNpc; }, get leftVehicles() { return leftVehicles; }, get nearVeh() { return nearVeh; }, get avatar() { return avatar; }, held, interactVehicle, findNearbyVehicle, startRace, setPaused, prefs, toggleMute, ghostMesh, get level() { return level; }, get seat() { return seat; } };
   $('view').addEventListener('webglcontextlost', () => { game.lost++; });
 }
 let meter = null;

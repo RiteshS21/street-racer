@@ -1521,19 +1521,14 @@ export function makePedestrianView(maxCount) {
   return { group, draw };
 }
 
-// Single articulated street-racer avatar for deboarding, walking/sprinting on foot, and snatching vehicles.
-export function makePlayerAvatar() {
+function buildHumanRig(opts = {}) {
   const g = getGeos(), m = getMats(), group = new THREE.Group();
   group.visible = false;
-  const jacket = m.cloth(); jacket.color.setHex(0x2e3542);
-  const trim = m.solid(0xc81e24);
-  const white = m.solid(0xe4e8ee);
-  const beltMat = m.solid(0x1b1e23);
-  const zipMat = m.metal();
-  const jeans = m.cloth(); jeans.color.setHex(0x2a3b52);
-  const skin = m.skin(); skin.color.setHex(0xdca57c);
-  const face = m.face(); face.color.setHex(0xdca57c);
-  const hair = m.hair(); hair.color.setHex(0x1f1814);
+  const jacket = m.cloth(); jacket.color.setHex(opts.shirt ?? 0x2e3542);
+  const jeans = m.cloth(); jeans.color.setHex(opts.pants ?? 0x2a3b52);
+  const skin = m.skin(); skin.color.setHex(opts.skin ?? 0xdca57c);
+  const face = m.face(); face.color.setHex(opts.skin ?? 0xdca57c);
+  const hair = m.hair(); hair.color.setHex(opts.hair ?? 0x1f1814);
   const shoeMat = m.shoe(); shoeMat.color.setHex(0x202328);
 
   const shadow = new THREE.Mesh(g.shadow, m.shadow());
@@ -1541,28 +1536,44 @@ export function makePlayerAvatar() {
   const rig = new THREE.Group();
   const body = new THREE.Group();
   const torso = new THREE.Mesh(g.torsoM, jacket); torso.castShadow = torso.receiveShadow = true;
-  // Crisp bomber jacket stripes, zipper, collar, and upper-back yoke proud of torsoM surface.
-  const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.34, 0.022), trim);
-  stripe.position.set(0.095, 0.285, 0.130); stripe.rotation.x = -0.07;
-  const stripeW = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.34, 0.022), white);
-  stripeW.position.set(0.119, 0.285, 0.128); stripeW.rotation.x = -0.07;
-  const zipper = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.41, 0.022), zipMat);
-  zipper.position.set(0, 0.275, 0.134); zipper.rotation.x = -0.07;
-  const stripeB = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.35, 0.022), trim);
-  stripeB.position.set(0.095, 0.285, -0.126); stripeB.rotation.x = 0.05;
-  const backYoke = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.036, 0.024), trim);
-  backYoke.position.set(0, 0.398, -0.133);
-  const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.088, 0.046, 14), trim);
-  collar.position.set(0, 0.514, 0);
-  const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.155, 0.158, 0.034, 14), beltMat);
-  belt.position.set(0, 0.048, 0); belt.scale.set(1.04, 1, 0.72);
   const pelvis = new THREE.Mesh(g.pelvisM, jeans); pelvis.castShadow = pelvis.receiveShadow = true;
 
   const headPivot = new THREE.Group(); headPivot.position.set(0, 0.495, 0);
   const head = new THREE.Mesh(g.head, face); head.castShadow = head.receiveShadow = true;
   const topHair = new THREE.Mesh(g.shortHair, hair);
   headPivot.add(head, topHair);
-  body.add(torso, stripe, stripeW, zipper, stripeB, backYoke, collar, belt, headPivot);
+  body.add(torso, headPivot);
+
+  let policeCap = null, policeBadge = null, collarW = null, tie = null;
+  if (opts.playerTrim) {
+    const trim = m.solid(0xc81e24), white = m.solid(0xe4e8ee), beltMat = m.solid(0x1b1e23), zipMat = m.metal();
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.34, 0.022), trim);
+    stripe.position.set(0.095, 0.285, 0.130); stripe.rotation.x = -0.07;
+    const stripeW = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.34, 0.022), white);
+    stripeW.position.set(0.119, 0.285, 0.128); stripeW.rotation.x = -0.07;
+    const zipper = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.41, 0.022), zipMat);
+    zipper.position.set(0, 0.275, 0.134); zipper.rotation.x = -0.07;
+    const stripeB = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.35, 0.022), trim);
+    stripeB.position.set(0.095, 0.285, -0.126); stripeB.rotation.x = 0.05;
+    const backYoke = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.036, 0.024), trim);
+    backYoke.position.set(0, 0.398, -0.133);
+    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.088, 0.046, 14), trim);
+    collar.position.set(0, 0.514, 0);
+    const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.155, 0.158, 0.034, 14), beltMat);
+    belt.position.set(0, 0.048, 0); belt.scale.set(1.04, 1, 0.72);
+    body.add(stripe, stripeW, zipper, stripeB, backYoke, collar, belt);
+  } else {
+    const whiteMat = m.solid(0xebeef2), tieMat = m.solid(0x12151a), metalMat = m.metal();
+    collarW = new THREE.Mesh(new THREE.BoxGeometry(0.096, 0.042, 0.024), whiteMat);
+    collarW.position.set(0, 0.495, 0.072); collarW.visible = false;
+    tie = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.22, 0.018), tieMat);
+    tie.position.set(0, 0.37, 0.130); tie.rotation.x = -0.07; tie.visible = false;
+    policeCap = new THREE.Mesh(g.policeCap, jacket); policeCap.visible = false;
+    policeBadge = new THREE.Mesh(g.policeBadge, metalMat);
+    policeBadge.position.set(0, 0.24, 0.118); policeBadge.rotation.x = -0.14; policeBadge.visible = false;
+    headPivot.add(policeCap, policeBadge);
+    body.add(collarW, tie);
+  }
 
   const makeArm = side => {
     const sh = new THREE.Group(); sh.position.set(side * 0.186, 0.422, 0);
@@ -1589,34 +1600,102 @@ export function makePlayerAvatar() {
   group.add(shadow, rig);
 
   const footDrop = (hRx, kRx) => 0.41 * cos(hRx) + 0.42 * cos(hRx + kRx) + 0.09;
+  function setLook({ shirt, pants, skinCol, hairCol, police = false }) {
+    jacket.color.setHex(shirt); jeans.color.setHex(pants);
+    skin.color.setHex(skinCol); face.color.setHex(skinCol); hair.color.setHex(hairCol);
+    topHair.visible = !police;
+    if (policeCap) policeCap.visible = policeBadge.visible = collarW.visible = tie.visible = police;
+  }
   function update(st, yGround) {
     if (!st) { group.visible = false; return; }
     group.visible = true;
+    const pose = st.pose ?? 'walk', amt = max(0, min(1, st.poseAmt ?? 0));
+    const yOff = st.yOffset ?? 0, sc = st.scale ?? 1;
     const spd = st.speed ?? 0, moving = spd > 0.12, sprint = st.sprinting && moving;
     const ph = st.phase ?? 0, sA = sin(ph), cA = cos(ph);
-    const amp = sprint ? 0.64 : moving ? 0.44 : 0;
-    const lHip = -sA * amp, rHip = sA * amp;
-    const lKnee = moving ? max(0.05, (cA > 0 ? cA * (sprint ? 1.15 : 0.72) : -cA * 0.14) + (sprint ? 0.22 : 0.04)) : 0.05;
-    const rKnee = moving ? max(0.05, (-cA > 0 ? -cA * (sprint ? 1.15 : 0.72) : cA * 0.14) + (sprint ? 0.22 : 0.04)) : 0.04;
-    const lAnk = moving ? clampStep(-lHip * 0.35 - lKnee * 0.32, 0.32) : 0;
-    const rAnk = moving ? clampStep(-rHip * 0.35 - rKnee * 0.32, 0.32) : 0;
+
+    let lHip, rHip, lKnee, rKnee, lAnk, rAnk;
+    let alShX, alShZ, alElX, arShX, arShZ, arElX;
+    let bodyX = 0, bodyY = 0, bodyZ = 0, headY = 0, dropAdj = 0;
+
+    if (pose === 'jump') {
+      // Airborne tuck-and-balance pose when leaping out of or vaulting into a vehicle.
+      lHip = -0.62; rHip = -0.96; lKnee = 0.96; rKnee = 1.24; lAnk = 0.24; rAnk = 0.26;
+      alShX = -1.18; alShZ = 0.56; alElX = -0.58;
+      arShX = -0.78; arShZ = -0.56; arElX = -0.62;
+      bodyX = 0.28; bodyY = -0.10;
+      dropAdj = -0.06;
+    } else if (pose === 'land') {
+      // Athletic crouch absorbing landing impact (amt: 0 -> 1 -> 0).
+      lHip = -0.64 * amt; rHip = -0.58 * amt;
+      lKnee = 0.06 + 1.08 * amt; rKnee = 0.06 + 1.02 * amt;
+      lAnk = -0.32 * amt; rAnk = -0.30 * amt;
+      alShX = -0.72 * amt; alShZ = 0.12 + 0.34 * amt; alElX = -0.52 * amt;
+      arShX = -0.64 * amt; arShZ = -0.12 - 0.34 * amt; arElX = -0.52 * amt;
+      bodyX = 0.42 * amt;
+      dropAdj = -0.03;
+    } else if (pose === 'grab') {
+      // Reaches in to yank the door/driver, twists shoulders back forcefully.
+      const side = st.side ?? 1, pull = sin(amt * PI);
+      lHip = -0.26; rHip = 0.24; lKnee = 0.34; rKnee = 0.16; lAnk = -0.08; rAnk = -0.06;
+      alShX = -1.48 + amt * 0.58; alShZ = 0.18 * side; alElX = -0.18 - amt * 1.05;
+      arShX = -0.95 + pull * 0.35; arShZ = -0.32 * side; arElX = -0.45 - pull * 0.5;
+      bodyX = 0.24; bodyY = (0.36 - amt * 0.78) * side;
+      headY = -bodyY * 0.45;
+    } else if (pose === 'stumble') {
+      // Pulled-out driver flailing sideways and catching their balance.
+      const fl = sin(ph * 2.2) * (1 - amt * 0.5);
+      lHip = -0.38 - fl * 0.35; rHip = 0.26 + fl * 0.35;
+      lKnee = 0.58 + max(0, -fl) * 0.45; rKnee = 0.42 + max(0, fl) * 0.45;
+      lAnk = 0.08; rAnk = 0.06;
+      alShX = -1.65 + fl * 0.45; alShZ = 0.58; alElX = -0.42;
+      arShX = -1.45 - fl * 0.45; arShZ = -0.58; arElX = -0.48;
+      bodyX = -0.26 + amt * 0.48; bodyZ = fl * 0.20;
+    } else {
+      const amp = sprint ? 0.64 : moving ? 0.44 : 0;
+      lHip = -sA * amp; rHip = sA * amp;
+      lKnee = moving ? max(0.05, (cA > 0 ? cA * (sprint ? 1.15 : 0.72) : -cA * 0.14) + (sprint ? 0.22 : 0.04)) : 0.05;
+      rKnee = moving ? max(0.05, (-cA > 0 ? -cA * (sprint ? 1.15 : 0.72) : cA * 0.14) + (sprint ? 0.22 : 0.04)) : 0.04;
+      lAnk = moving ? clampStep(-lHip * 0.35 - lKnee * 0.32, 0.32) : 0;
+      rAnk = moving ? clampStep(-rHip * 0.35 - rKnee * 0.32, 0.32) : 0;
+      const armAmp = sprint ? 0.72 : moving ? 0.40 : 0;
+      alShX = sA * armAmp; alShZ = 0.07; alElX = sprint ? -1.25 - max(0, sA) * 0.25 : moving ? -0.34 - max(0, -sA) * 0.26 : -0.26;
+      arShX = -sA * armAmp; arShZ = -0.07; arElX = sprint ? -1.25 - max(0, -sA) * 0.25 : moving ? -0.34 - max(0, sA) * 0.26 : -0.28;
+      bodyX = sprint ? 0.16 : moving ? 0.04 : 0;
+      bodyY = moving ? -sA * (sprint ? 0.18 : 0.10) : 0;
+      headY = moving ? 0 : sin(ph * 0.5) * 0.16;
+    }
 
     legL.hip.rotation.set(lHip, 0, 0.01); legL.kn.rotation.set(lKnee, 0, 0); legL.ak.rotation.set(lAnk, 0.05, 0);
     legR.hip.rotation.set(rHip, 0, -0.01); legR.kn.rotation.set(rKnee, 0, 0); legR.ak.rotation.set(rAnk, -0.05, 0);
-
-    const armAmp = sprint ? 0.72 : moving ? 0.40 : 0;
-    armL.sh.rotation.set(sA * armAmp, 0, 0.07);
-    armR.sh.rotation.set(-sA * armAmp, 0, -0.07);
-    armL.el.rotation.set(sprint ? -1.25 - max(0, sA) * 0.25 : moving ? -0.34 - max(0, -sA) * 0.26 : -0.26, 0, 0);
-    armR.el.rotation.set(sprint ? -1.25 - max(0, -sA) * 0.25 : moving ? -0.34 - max(0, sA) * 0.26 : -0.28, 0, 0);
+    armL.sh.rotation.set(alShX, 0, alShZ); armL.el.rotation.set(alElX, 0, 0);
+    armR.sh.rotation.set(arShX, 0, arShZ); armR.el.rotation.set(arElX, 0, 0);
 
     const drop = max(footDrop(lHip, lKnee), footDrop(rHip, rKnee));
-    group.position.set(st.x, yGround, st.z);
-    group.rotation.y = st.yaw;
-    rig.position.y = drop - 0.002;
-    body.rotation.set(sprint ? 0.16 : moving ? 0.04 : 0, moving ? -sA * (sprint ? 0.18 : 0.10) : 0, 0);
-    headPivot.rotation.set(0, moving ? 0 : sin(ph * 0.5) * 0.16, 0);
-    shadow.scale.set(sprint ? 1.18 : 1.0, 1, moving ? 1.2 : 1.0);
+    group.position.set(st.x, yGround + yOff, st.z);
+    group.rotation.set(0, st.yaw, 0);
+    rig.scale.setScalar(sc);
+    rig.position.y = (drop + dropAdj - 0.002) * sc;
+    rig.rotation.set(st.tiltX ?? 0, 0, st.tiltZ ?? 0);
+    body.rotation.set(bodyX, bodyY, bodyZ);
+    headPivot.rotation.set(0, headY, 0);
+    shadow.position.y = -yOff + 0.016;
+    const airScale = max(0.45, 1 - yOff * 0.42);
+    shadow.scale.set((sprint ? 1.18 : 1.0) * airScale, 1, (moving ? 1.2 : 1.0) * airScale);
   }
-  return { group, update };
+  return { group, update, setLook };
+}
+
+// Single articulated street-racer avatar for deboarding, jumping, walking/sprinting, and snatching vehicles.
+export const makePlayerAvatar = () => buildHumanRig({ playerTrim: true });
+// Reusable articulated NPC driver pulled onto the street during vehicle snatching.
+export const makeEjectedDriver = () => buildHumanRig({ playerTrim: false, shirt: 0x4c6078, pants: 0x2a2f38 });
+export function driverLook(seed = 0.42, police = false) {
+  return {
+    shirt: police ? 0x1a2c4a : SHIRTS[floor(seatSeed(seed + 0.17, 0) * SHIRTS.length)].getHex(),
+    pants: police ? 0x142033 : PANTS[floor(seatSeed(seed + 0.41, 0) * PANTS.length)].getHex(),
+    skinCol: SKINS[floor(seatSeed(seed + 0.31, 0) * SKINS.length)].getHex(),
+    hairCol: police ? 0x122038 : HAIR[floor(seatSeed(seed + 0.53, 0) * HAIR.length)].getHex(),
+    police: !!police,
+  };
 }
