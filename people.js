@@ -419,6 +419,7 @@ function getMats() {
     phone: () => new THREE.MeshStandardMaterial({ color: 0x161a20, roughness: 0.25, metalness: 0.45, emissive: 0x1e3a5f, emissiveIntensity: 0.45 }),
     glasses: () => new THREE.MeshPhysicalMaterial({ color: 0x101418, roughness: 0.08, metalness: 0.55, clearcoat: 1.0, clearcoatRoughness: 0.04 }),
     flag: () => new THREE.MeshPhysicalMaterial({ vertexColors: true, map: flagMap, roughness: 0.72, metalness: 0.0, side: THREE.DoubleSide }),
+    solid: color => new THREE.MeshPhysicalMaterial({ color, roughness: 0.68, metalness: 0.04, sheen: 0.22, sheenRoughness: 0.75 }),
   };
   return sharedMats;
 }
@@ -911,9 +912,9 @@ export function addOccupants(parent, spec, { left = false, police = false, racer
     addSeatedArm(holder, -1, armPose === 'radio' ? 'lap' : armPose, sMat, gloveMat, g);
 
     if (police) {
-      const epMat = m.cloth(); epMat.color.setHex(0x9fb4cc);
-      const tieMat = m.cloth(); tieMat.color.setHex(0x12151a);
-      const whiteMat = m.cloth(); whiteMat.color.setHex(0xebeef2);
+      const epMat = m.solid(0x9fb4cc);
+      const tieMat = m.solid(0x12151a);
+      const whiteMat = m.solid(0xebeef2);
       const metalMat = m.metal();
       for (const sd of [-1, 1]) {
         const ep = new THREE.Mesh(new THREE.BoxGeometry(0.082, 0.018, 0.050), epMat);
@@ -935,7 +936,7 @@ export function addOccupants(parent, spec, { left = false, police = false, racer
       const shell = new THREE.Mesh(g.shell, hm); shell.position.set(0, 0.575, -0.035);
       const visor = new THREE.Mesh(g.visor, m.visor()); visor.position.set(0, 0.575, -0.035);
       holder.add(shell, visor);
-      const stripeMat = m.cloth(); stripeMat.color.setHex(seed < 0.5 ? 0xc81e24 : 0x2272c3);
+      const stripeMat = m.solid(seed < 0.5 ? 0xc81e24 : 0x2272c3);
       for (const sd of [-1, 1]) {
         const harness = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.35, 0.018), stripeMat);
         harness.position.set(sd * 0.090, 0.24, 0.070); harness.rotation.x = -0.12;
@@ -1518,4 +1519,104 @@ export function makePedestrianView(maxCount) {
     }
   }
   return { group, draw };
+}
+
+// Single articulated street-racer avatar for deboarding, walking/sprinting on foot, and snatching vehicles.
+export function makePlayerAvatar() {
+  const g = getGeos(), m = getMats(), group = new THREE.Group();
+  group.visible = false;
+  const jacket = m.cloth(); jacket.color.setHex(0x2e3542);
+  const trim = m.solid(0xc81e24);
+  const white = m.solid(0xe4e8ee);
+  const beltMat = m.solid(0x1b1e23);
+  const zipMat = m.metal();
+  const jeans = m.cloth(); jeans.color.setHex(0x2a3b52);
+  const skin = m.skin(); skin.color.setHex(0xdca57c);
+  const face = m.face(); face.color.setHex(0xdca57c);
+  const hair = m.hair(); hair.color.setHex(0x1f1814);
+  const shoeMat = m.shoe(); shoeMat.color.setHex(0x202328);
+
+  const shadow = new THREE.Mesh(g.shadow, m.shadow());
+  shadow.position.y = 0.016; shadow.renderOrder = -2;
+  const rig = new THREE.Group();
+  const body = new THREE.Group();
+  const torso = new THREE.Mesh(g.torsoM, jacket); torso.castShadow = torso.receiveShadow = true;
+  // Crisp bomber jacket stripes, zipper, collar, and upper-back yoke proud of torsoM surface.
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.34, 0.022), trim);
+  stripe.position.set(0.095, 0.285, 0.130); stripe.rotation.x = -0.07;
+  const stripeW = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.34, 0.022), white);
+  stripeW.position.set(0.119, 0.285, 0.128); stripeW.rotation.x = -0.07;
+  const zipper = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.41, 0.022), zipMat);
+  zipper.position.set(0, 0.275, 0.134); zipper.rotation.x = -0.07;
+  const stripeB = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.35, 0.022), trim);
+  stripeB.position.set(0.095, 0.285, -0.126); stripeB.rotation.x = 0.05;
+  const backYoke = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.036, 0.024), trim);
+  backYoke.position.set(0, 0.398, -0.133);
+  const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.088, 0.046, 14), trim);
+  collar.position.set(0, 0.514, 0);
+  const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.155, 0.158, 0.034, 14), beltMat);
+  belt.position.set(0, 0.048, 0); belt.scale.set(1.04, 1, 0.72);
+  const pelvis = new THREE.Mesh(g.pelvisM, jeans); pelvis.castShadow = pelvis.receiveShadow = true;
+
+  const headPivot = new THREE.Group(); headPivot.position.set(0, 0.495, 0);
+  const head = new THREE.Mesh(g.head, face); head.castShadow = head.receiveShadow = true;
+  const topHair = new THREE.Mesh(g.shortHair, hair);
+  headPivot.add(head, topHair);
+  body.add(torso, stripe, stripeW, zipper, stripeB, backYoke, collar, belt, headPivot);
+
+  const makeArm = side => {
+    const sh = new THREE.Group(); sh.position.set(side * 0.186, 0.422, 0);
+    const ua = new THREE.Mesh(g.upperArm, jacket); ua.castShadow = true;
+    const el = new THREE.Group(); el.position.set(0, -0.272, 0);
+    const fa = new THREE.Mesh(g.forearm, jacket); fa.castShadow = true;
+    const ha = new THREE.Mesh(g.hand, skin); ha.position.set(0, -0.252, 0);
+    el.add(fa, ha); sh.add(ua, el); body.add(sh);
+    return { sh, el };
+  };
+  const makeLeg = side => {
+    const hip = new THREE.Group(); hip.position.set(side * 0.094, -0.02, 0);
+    const th = new THREE.Mesh(g.thigh, jeans); th.castShadow = th.receiveShadow = true;
+    const kn = new THREE.Group(); kn.position.set(0, -0.40, 0);
+    const sh = new THREE.Mesh(g.shin, jeans); sh.castShadow = sh.receiveShadow = true;
+    const ak = new THREE.Group(); ak.position.set(0, -0.415, 0);
+    const so = new THREE.Mesh(g.shoe, shoeMat); so.castShadow = so.receiveShadow = true;
+    ak.add(so); kn.add(sh, ak); th.add(kn); hip.add(th); rig.add(hip);
+    return { hip, kn, ak };
+  };
+  const armL = makeArm(1), armR = makeArm(-1);
+  const legL = makeLeg(1), legR = makeLeg(-1);
+  rig.add(pelvis, body);
+  group.add(shadow, rig);
+
+  const footDrop = (hRx, kRx) => 0.41 * cos(hRx) + 0.42 * cos(hRx + kRx) + 0.09;
+  function update(st, yGround) {
+    if (!st) { group.visible = false; return; }
+    group.visible = true;
+    const spd = st.speed ?? 0, moving = spd > 0.12, sprint = st.sprinting && moving;
+    const ph = st.phase ?? 0, sA = sin(ph), cA = cos(ph);
+    const amp = sprint ? 0.64 : moving ? 0.44 : 0;
+    const lHip = -sA * amp, rHip = sA * amp;
+    const lKnee = moving ? max(0.05, (cA > 0 ? cA * (sprint ? 1.15 : 0.72) : -cA * 0.14) + (sprint ? 0.22 : 0.04)) : 0.05;
+    const rKnee = moving ? max(0.05, (-cA > 0 ? -cA * (sprint ? 1.15 : 0.72) : cA * 0.14) + (sprint ? 0.22 : 0.04)) : 0.04;
+    const lAnk = moving ? clampStep(-lHip * 0.35 - lKnee * 0.32, 0.32) : 0;
+    const rAnk = moving ? clampStep(-rHip * 0.35 - rKnee * 0.32, 0.32) : 0;
+
+    legL.hip.rotation.set(lHip, 0, 0.01); legL.kn.rotation.set(lKnee, 0, 0); legL.ak.rotation.set(lAnk, 0.05, 0);
+    legR.hip.rotation.set(rHip, 0, -0.01); legR.kn.rotation.set(rKnee, 0, 0); legR.ak.rotation.set(rAnk, -0.05, 0);
+
+    const armAmp = sprint ? 0.72 : moving ? 0.40 : 0;
+    armL.sh.rotation.set(sA * armAmp, 0, 0.07);
+    armR.sh.rotation.set(-sA * armAmp, 0, -0.07);
+    armL.el.rotation.set(sprint ? -1.25 - max(0, sA) * 0.25 : moving ? -0.34 - max(0, -sA) * 0.26 : -0.26, 0, 0);
+    armR.el.rotation.set(sprint ? -1.25 - max(0, -sA) * 0.25 : moving ? -0.34 - max(0, sA) * 0.26 : -0.28, 0, 0);
+
+    const drop = max(footDrop(lHip, lKnee), footDrop(rHip, rKnee));
+    group.position.set(st.x, yGround, st.z);
+    group.rotation.y = st.yaw;
+    rig.position.y = drop - 0.002;
+    body.rotation.set(sprint ? 0.16 : moving ? 0.04 : 0, moving ? -sA * (sprint ? 0.18 : 0.10) : 0, 0);
+    headPivot.rotation.set(0, moving ? 0 : sin(ph * 0.5) * 0.16, 0);
+    shadow.scale.set(sprint ? 1.18 : 1.0, 1, moving ? 1.2 : 1.0);
+  }
+  return { group, update };
 }

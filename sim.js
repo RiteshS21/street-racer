@@ -77,7 +77,8 @@ export class SegmentGrid {
   }
   remove(s) {
     for (const k of this.keys(s)) {
-      const left = this.cells.get(k).filter(o => o !== s);
+      const cell = this.cells.get(k); if (!cell) continue;
+      const left = cell.filter(o => o !== s);
       if (left.length) this.cells.set(k, left); else this.cells.delete(k);
     }
   }

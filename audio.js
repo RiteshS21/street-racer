@@ -92,17 +92,22 @@ export function makeAudio(ctx) {
       dip = max(0, dip - dt); load += ((dip ? 0 : gas) - load) * min(1, dt * 12);
       const slipping = gas && v < 3 ? idle + (most - idle) * 0.35 : drive.rpm; pitch += (slipping - pitch) * min(1, dt * 11);
       const high = (pitch - idle) / (most - idle);
-      set(osc.frequency, pitch / 120, 0.02); set(tone.frequency, (300 + 1700 * high) * (0.55 + 0.9 * load) * (spec.cylinders < 3 ? 1.5 : 1)); // one turn of the cycle is two turns of the engine
       const real = tapes.car && tapes.bike, two = spec.lean || spec.id === 'rickshaw', slow = spec.mass > 5000 ? 0.6 : 1;
-      if (real) for (const [t, on] of [[tapes.car, !two], [tapes.bike, two]]) { set(t.g, on ? 0.26 + 0.27 * load + 0.11 * high : 0); set(t.rate, (0.75 + 1.75 * high) * slow, 0.03); set(t.f, 900 + 5200 * (0.35 + 0.65 * load) * (0.3 + high)); }
-      set(engine.gain, (0.13 + 0.1 * load + 0.07 * high) * (real ? 0.4 : 1) * (spec.cylinders < 3 ? 1.25 : 1)); set(air.frequency, 500 + 1500 * high); set(intake.gain, 0.25 * load * high);
-      const slide = clamp((c.slip - 0.13) * 2.5, 0, 0.5); const synth = tapes.tyres ? 0.15 : 1; if (tapes.tyres) { set(tapes.tyres.g, onRoad ? slide * 1.4 : 0); set(tapes.tyres.rate, 0.8 + min(0.45, v * 0.01)); }
-      set(skid.g, onRoad ? slide * 0.9 * synth : 0); set(squeal.g, onRoad ? slide * synth * 0.5 * (spec.lean ? 0.5 : 1) : 0); set(squeal.f, 1300 + v * 12 + slide * 300);
-      set(wind.g, min(0.3, v * v / 7000) * (spec.lean ? 1.5 : 1)); set(wind.f, 350 + v * 14); set(road.g, onRoad ? min(0.34, v * (0.011 + 0.007 * wet)) : 0); set(road.f, 220 + 680 * wet + min(300, v * 8 * wet)); set(gravel.g, onRoad ? 0 : min(0.45, v * 0.035)); set(town.g, 0.05);
-      if (c.hit > 1.5 && tapes.crash && ctx.currentTime > hitAt + 0.15) { hitAt = ctx.currentTime; hitSound(min(1.1, c.hit * 0.12), 0.85 + Math.random() * 0.3); }
-      if (c.hit > 1.5) for (const [n, loud, fade] of [[thud, 0.25, 0.09], [crunch, 0.06, 0.12]]) { const t = ctx.currentTime; n.g.cancelScheduledValues(t); n.g.setValueAtTime(min(1.2, c.hit * loud), t); n.g.setTargetAtTime(0, t, fade); }
-
-      if (onRoad !== street) { street = onRoad; const t = ctx.currentTime; if (v > 3 && t > kerbAt + 0.3) { kerbAt = t; for (const wait of [0, (spec.a + spec.b) / v]) { thud.g.setValueAtTime(min(2.5, 1 + v * 0.07), t + wait); thud.g.setTargetAtTime(0, t + wait, 0.04); } } } // the kerb, front wheels and then the rear ones
+      if (c.isFoot) {
+        if (real) for (const t of [tapes.car, tapes.bike]) set(t.g, 0);
+        for (const g of [engine.gain, intake.gain, skid.g, squeal.g, wind.g, road.g, gravel.g]) set(g, 0);
+        set(town.g, 0.08);
+      } else {
+        set(osc.frequency, pitch / 120, 0.02); set(tone.frequency, (300 + 1700 * high) * (0.55 + 0.9 * load) * (spec.cylinders < 3 ? 1.5 : 1)); // one turn of the cycle is two turns of the engine
+        if (real) for (const [t, on] of [[tapes.car, !two], [tapes.bike, two]]) { set(t.g, on ? 0.26 + 0.27 * load + 0.11 * high : 0); set(t.rate, (0.75 + 1.75 * high) * slow, 0.03); set(t.f, 900 + 5200 * (0.35 + 0.65 * load) * (0.3 + high)); }
+        set(engine.gain, (0.13 + 0.1 * load + 0.07 * high) * (real ? 0.4 : 1) * (spec.cylinders < 3 ? 1.25 : 1)); set(air.frequency, 500 + 1500 * high); set(intake.gain, 0.25 * load * high);
+        const slide = clamp((c.slip - 0.13) * 2.5, 0, 0.5); const synth = tapes.tyres ? 0.15 : 1; if (tapes.tyres) { set(tapes.tyres.g, onRoad ? slide * 1.4 : 0); set(tapes.tyres.rate, 0.8 + min(0.45, v * 0.01)); }
+        set(skid.g, onRoad ? slide * 0.9 * synth : 0); set(squeal.g, onRoad ? slide * synth * 0.5 * (spec.lean ? 0.5 : 1) : 0); set(squeal.f, 1300 + v * 12 + slide * 300);
+        set(wind.g, min(0.3, v * v / 7000) * (spec.lean ? 1.5 : 1)); set(wind.f, 350 + v * 14); set(road.g, onRoad ? min(0.34, v * (0.011 + 0.007 * wet)) : 0); set(road.f, 220 + 680 * wet + min(300, v * 8 * wet)); set(gravel.g, onRoad ? 0 : min(0.45, v * 0.035)); set(town.g, 0.05);
+        if (c.hit > 1.5 && tapes.crash && ctx.currentTime > hitAt + 0.15) { hitAt = ctx.currentTime; hitSound(min(1.1, c.hit * 0.12), 0.85 + Math.random() * 0.3); }
+        if (c.hit > 1.5) for (const [n, loud, fade] of [[thud, 0.25, 0.09], [crunch, 0.06, 0.12]]) { const t = ctx.currentTime; n.g.cancelScheduledValues(t); n.g.setValueAtTime(min(1.2, c.hit * loud), t); n.g.setTargetAtTime(0, t, fade); }
+        if (onRoad !== street) { street = onRoad; const t = ctx.currentTime; if (v > 3 && t > kerbAt + 0.3) { kerbAt = t; for (const wait of [0, (spec.a + spec.b) / v]) { thud.g.setValueAtTime(min(2.5, 1 + v * 0.07), t + wait); thud.g.setTargetAtTime(0, t + wait, 0.04); } } } // the kerb, front wheels and then the rear ones
+      }
 
       const heard = near.map(t => ({ t, d: hypot(t.x - c.x, t.z - c.z) })).filter(o => o.d < 70).sort((a, b) => a.d - b.d).slice(0, VOICES);
       // A voice stays with its vehicle while that is near, or its sound would jump to another one.

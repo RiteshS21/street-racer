@@ -67,9 +67,9 @@ export async function makeView(spec, color, opts = {}) {
       turn.add(wheel); turn.position.set(x, y, z); tilt.add(turn); wheels.push({ turn, radius, front: z > 0 && z > places[0][2] - 0.2 });
     }
   }
-  addOccupants(tilt, spec, { left: !!opts.left, police: !!opts.police, racer: !opts.police, seed: opts.seed ?? 0.42 });
+  const occupants = addOccupants(tilt, spec, { left: !!opts.left, police: !!opts.police, racer: opts.racer !== undefined ? !!opts.racer : !opts.police, seed: opts.seed ?? 0.42 });
   for (const w of wheels) w.turn.rotation.order = 'YXZ';
-  return { root, tilt, wheels, spin: 0, up: new THREE.Vector3(0, 1, 0) };
+  return { root, tilt, wheels, occupants, spin: 0, up: new THREE.Vector3(0, 1, 0) };
 }
 
 // A police car: the SUV in white, with a lamp bar on the roof, lettering on both sides, and two uniformed officers inside.
@@ -85,6 +85,7 @@ export async function makePolice(spec, left = false) {
 }
 
 const COLORS = [0xe9ecef, 0xe9ecef, 0xc3c8cd, 0xc3c8cd, 0x7d848b, 0x23262a, 0x8f1218, 0x1c3f7a, 0x5b4636, 0x2f5d4a].map(c => new THREE.Color(c)), ONLY = { rickshaw: [0xf0b400, 0x1c7a3e, 0xf0b400].map(c => new THREE.Color(c)), bus: [0x9c1b1b, 0x1f4c8f, 0xe4e6e8, 0x2f6b4c].map(c => new THREE.Color(c)) };
+export const trafficColor = (spec, look = 0) => (ONLY[spec.id] ?? COLORS)[Math.floor(Math.max(0, Math.min(0.9999, look)) * (ONLY[spec.id] ?? COLORS).length)].getHex();
 const NEAR = 4; // so many of each type, close to the camera, are drawn in full detail
 const PARKED_IDS = ['hatchback', 'sedan', 'suv', 'van', 'scooter', 'motorcycle'];
 

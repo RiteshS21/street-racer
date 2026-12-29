@@ -498,7 +498,7 @@ export function* buildSection(section, env, route) {
   const put = (soup, name, order, courseOnly = false) => { if (!soup.idx.length) return; const m = soup.mesh(mats[name], order); if (order === undefined) m.castShadow = true; if (courseOnly) m.userData.course = true; add(LINES.has(name) ? lines : SMALL.has(name) ? detail : group, [m]); };
   // Streets here and just outside, for keeping things off them. Walls here only; both also go into the shared grids that the cars use.
   const near = new S.SegmentGrid(), local = new S.SegmentGrid();
-  const wall = (a, b, data) => { local.add(a, b, data); segments.push([walls, walls.add(a, b, data)]); };
+  const wall = (a, b, data) => { local.add(a, b, data); const seg = walls.add(a, b, data); segments.push([walls, seg]); return seg; };
   for (const r of section.around) for (let i = 1; i < r.pts.length; i++) near.add(r.pts[i - 1], r.pts[i], { w: r.w, tunnel: r.tunnel, id: r.id });
   const ground = yield* shapeGround(land, near, x0, z0, SECTION), { height } = ground, n = SECTION / CELL + 1;
   const earth = new Soup();
@@ -892,13 +892,14 @@ function* addStreetFurniture({ roads }, add, put, course, near, local, wall, urb
         if (!clearOfOthers(near, r.id, p, 6, 0.55) || !open(p, bike ? 1.0 : 1.65) || course(...p, bike ? 0.6 : 1.1)) continue;
         const [sx, sz] = slopeOf(height, ...p), halfL = bike ? 0.85 : 2.0;
         const yaw = Math.atan2(d[0], d[1]) + (side > 0 ? PI : 0) + (bike ? (rnd() - 0.5) * 0.22 : 0);
+        const wallSeg = wall([p[0] - d[0] * halfL, p[1] - d[1] * halfL], [p[0] + d[0] * halfL, p[1] + d[1] * halfL], { low: true });
         parked.push({
           type, x: p[0], y: height(...p), z: p[1],
           normal: new THREE.Vector3(-sx, 1, -sz).normalize(),
           yaw, roll: bike ? (rnd() < 0.5 ? 0.11 : -0.11) : 0,
           color: paints[floor(rnd() * paints.length)],
+          wall: wallSeg,
         });
-        wall([p[0] - d[0] * halfL, p[1] - d[1] * halfL], [p[0] + d[0] * halfL, p[1] + d[1] * halfL], { low: true });
       }
       for (; nextLamp < along + len; nextLamp += 32, flip = -flip) {
         let o = r.w / 2 + 0.7; while (o < r.w / 2 + 5 && course(...at(nextLamp, flip * o), 0.5)) o += 0.4; // behind the edge of a race course

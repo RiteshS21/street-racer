@@ -27,6 +27,7 @@ export function createPolice(walls, left, grid = new S.SegmentGrid(), rnd = Math
     return false;
   }
   function judge(dt, me, street, bump, other) {
+    if (me.isFoot) { fast = wrong = against = 0; police.warning = ''; return; }
     const v = hypot(me.vx, me.vy); calm = max(0, calm - dt); pushed = max(0, pushed - dt); police.warning = '';
     const careful = other && other.v > 0.5 && abs(sin(other.yaw - me.yaw)) > 0.2 && !fast && !wrong && !against; // someone who comes across the way of a driver who keeps to the law is to blame
     if (bump > 4 && !careful && calm < 3 && !pushed) { report('crash', 'You hit another vehicle'); calm = 5; }
