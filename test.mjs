@@ -434,8 +434,9 @@ console.log(`ok  route ${Math.round(route.line)} m, driver ${t.toFixed(1)} s, ri
   console.log(`ok  pedestrians (${peds.all.length} walkers, ${rpeds.all.filter(p => p.mode === 'spectate').length} spectators) and vehicle seats`);
 }
 { // Optional animated .glb character loader: clip classification, normalization, real skinned GLB parsing, transitions, crowd LOD pool, and fallback.
-  assert.equal(CHARACTER_FILES.player, null);
-  assert.equal(CHARACTER_FILES.crowd.length, 0);
+  for (const rel of [CHARACTER_FILES.animations, CHARACTER_FILES.player, CHARACTER_FILES.driver, CHARACTER_FILES.police, ...CHARACTER_FILES.crowd]) {
+    assert(rel && readFileSync(rel).byteLength > 1000, `missing character asset: ${rel}`);
+  }
   assert.equal(classifyClip('Armature|Idle'), 'idle');
   assert.equal(classifyClip('mixamo.com|Walk_Loop'), 'walk');
   assert.equal(classifyClip('Sprint'), 'run');

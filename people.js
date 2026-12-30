@@ -1091,13 +1091,19 @@ export function makeOccupantFleet(maxCount) {
 }
 
 /* ---------- optional rigged & animated .glb character loader ---------- */
-// Drop-in manifest for external character GLBs (e.g. MPFB2 + Mesh2Motion exports).
-// Left empty by default so no 404 requests occur until real .glb files are added to assets/characters/.
+// Configured CC0 character GLBs (Mesh2Motion) sharing a single animation bank.
+// Swap in MPFB2/Mesh2Motion or custom exports anytime; procedural rigs remain the fallback.
 export const CHARACTER_FILES = {
-  player: null, // e.g. 'assets/characters/player.glb'
-  driver: null, // e.g. 'assets/characters/driver.glb'
-  police: null, // e.g. 'assets/characters/police.glb'
-  crowd: [],    // e.g. ['assets/characters/npc_0.glb', 'assets/characters/npc_1.glb']
+  animations: 'assets/characters/animations.glb',
+  player: 'assets/characters/player.glb',
+  driver: 'assets/characters/npc_0.glb',
+  police: 'assets/characters/police.glb',
+  crowd: [
+    'assets/characters/npc_0.glb',
+    'assets/characters/npc_1.glb',
+    'assets/characters/npc_2.glb',
+    'assets/characters/npc_3.glb',
+  ],
 };
 
 export const CHARACTER_DEFAULTS = {
@@ -1242,18 +1248,20 @@ async function parseCharacterGltf(src) {
 export async function loadCharacter(src, opts = {}) {
   const isUrl = typeof src === 'string';
   const cacheKey = isUrl
-    ? `${src}|h=${opts.targetHeight ?? CHARACTER_DEFAULTS.targetHeight}|y=${opts.yawOffset ?? 0}|s=${opts.scale ?? ''}|c=${JSON.stringify(opts.clips ?? {})}`
+    ? `${src}|h=${opts.targetHeight ?? CHARACTER_DEFAULTS.targetHeight}|y=${opts.yawOffset ?? 0}|s=${opts.scale ?? ''}|a=${opts.animations?.length ?? 0}|c=${JSON.stringify(opts.clips ?? {})}`
     : null;
   if (cacheKey && characterCache.has(cacheKey)) return characterCache.get(cacheKey);
   const job = (async () => {
     const gltf = await parseCharacterGltf(src);
     const meta = normalizeCharacterScene(gltf.scene, opts);
-    const clips = indexCharacterClips(gltf.animations ?? [], opts.clips);
+    const embedded = gltf.animations ?? [];
+    const animations = embedded.length ? embedded : (opts.animations ?? []);
+    const clips = indexCharacterClips(animations, opts.clips);
     return {
       src: isUrl ? src : '(buffer)',
       template: meta.root,
       raw: gltf.scene,
-      animations: gltf.animations ?? [],
+      animations,
       clips,
       meta: { height: meta.height, rawHeight: meta.rawHeight, scale: meta.scale },
       walkSpeed: opts.walkSpeed ?? CHARACTER_DEFAULTS.walkSpeed,
@@ -1269,10 +1277,22 @@ export async function loadCharacter(src, opts = {}) {
 
 export async function loadCharacters(manifest = CHARACTER_FILES, opts = {}) {
   const tasks = [], loaded = [], failed = [];
+  let sharedAnimations = opts.animations ?? null;
+  if (!sharedAnimations && manifest?.animations) {
+    try {
+      const animGltf = await parseCharacterGltf(manifest.animations);
+      sharedAnimations = animGltf.animations ?? [];
+      loaded.push(manifest.animations);
+    } catch (error) {
+      failed.push({ slot: 'animations', src: manifest.animations, error });
+      console.warn(`Could not load shared character animations: ${manifest.animations}`, error);
+    }
+  }
+  const loadOpts = sharedAnimations ? { ...opts, animations: sharedAnimations } : opts;
   const queue = (slot, src, isCrowd = false) => {
     if (!src) return;
     tasks.push(
-      loadCharacter(src, opts).then(
+      loadCharacter(src, loadOpts).then(
         asset => ({ slot, src, isCrowd, ok: true, asset }),
         error => ({ slot, src, isCrowd, ok: false, error }),
       ),
