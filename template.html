@@ -44,6 +44,7 @@ h1{margin:0 0 10px;font-size:clamp(40px,10vw,60px);line-height:1;letter-spacing:
 #conditions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:0 0 18px;font-weight:700}
 :is(#conditions,.qgrid) select{display:block;width:100%;min-height:42px;margin-top:4px;padding:6px 10px;border:0;border-radius:8px;font:inherit;font-weight:500;color:#14171a;background:#fff}
 :is(#conditions,.qgrid) select:focus-visible{outline:3px solid var(--line);outline-offset:2px}
+:is(#conditions,.qgrid) .wide{grid-column:1/-1}
 @media(max-width:420px){#conditions,.qgrid{grid-template-columns:1fr}}
 #smear,.qcheck{display:flex;align-items:center;gap:10px;min-height:40px;margin:-4px 0 12px;font-size:15px}
 :is(#smear,.qcheck) input{width:20px;height:20px;flex:none;accent-color:var(--line)}
@@ -266,7 +267,7 @@ h2{margin:0 0 10px;font-size:36px;line-height:1.05}
     <label><input type="radio" name="mode" value="race" checked><b>Race</b><span>Pick the start and the finish on a map, then beat three rivals. The course is closed off.</span></label>
     <label><input type="radio" name="mode" value="free"><b>Free roam</b><span>No rivals and no finish. Go wherever you like, but break a traffic law and the police come after you. Get out of their sight to lose them.</span></label></fieldset>
   <div id="choose" hidden><div id="setup"><fieldset id="garage"><legend>Choose your vehicle</legend></fieldset>
-    <div id="conditions"><label>Weather<select id="weather"></select></label><label>Time of day<select id="hour"></select></label><label>Traffic<select id="crowd"></select></label><label>Driving style<select id="style"></select></label></div>
+    <div id="conditions"><label>Weather<select id="weather"></select></label><label>Time of day<select id="hour"></select></label><label>Traffic<select id="crowd"></select></label><label>Driving style<select id="style"></select></label><label class="wide">Quality<select id="quality"></select></label></div>
     <label id="smear"><input type="checkbox" id="blur"> Motion blur at speed (turn it off if it makes you feel sick)</label></div></div>
   <div class="row"><button id="go" disabled>Use my location</button><button id="demo" class="quiet" disabled>Drive in Monaco</button></div>
   <form id="place-form" autocomplete="off">
@@ -396,6 +397,7 @@ h2{margin:0 0 10px;font-size:36px;line-height:1.05}
     <label>Driving style<select id="q-style"></select></label>
     <label>Speed units<select id="q-unit"><option value="kmh">km/h</option><option value="mph">mph</option></select></label>
     <label>Transmission<select id="q-trans"><option value="auto">Auto</option><option value="man">Manual (Q/E)</option></select></label>
+    <label class="wide">Quality<select id="q-quality"></select></label>
   </div>
   <label class="qcheck"><input type="checkbox" id="q-blur"> Motion blur at speed</label>
   <label class="qcheck"><input type="checkbox" id="q-cb"> Colorblind-friendly HUD palette</label>

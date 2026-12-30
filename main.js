@@ -107,11 +107,14 @@ function setWeather(w, time = hour) {
 /* ---------- picture quality ---------- */
 // Chosen before the race, because changing it while driving makes the scene visibly rebuild itself.
 const LEVELS = [{ ratio: 2, film: true, rich: true }, { ratio: 1.5, film: true, rich: true }, { ratio: 1.5, film: true }, { ratio: 1, film: true }, { ratio: 1 }, { ratio: 0.75, flat: true }], PLAIN = 4; // film: with the effects in cinema.js, rich: with the costly ones too
+const QUALITY = { auto: { name: 'Auto' }, low: { name: 'Low' }, medium: { name: 'Medium' }, high: { name: 'High' } };
 const cinema = makeCinema(renderer, sunDir, sea.texture); // `blur` is set from the menu
 const glCtx = renderer.getContext(), glDebug = glCtx.getExtension('WEBGL_debug_renderer_info');
 const glName = glDebug ? String(glCtx.getParameter(glDebug.UNMASKED_RENDERER_WEBGL)) : '';
 const SOFTWARE = /SwiftShader|llvmpipe|Software/i.test(glName);
-let softened = 0, level = 0, best = !cinema || SOFTWARE ? PLAIN : PHONE ? 2 : 0; // the best level this device may use
+const autoBest = () => !cinema || SOFTWARE ? PLAIN : PHONE ? 2 : 0;
+let softened = 0, level = 0, best = autoBest(), qualityMode = 'auto'; // best: the cap for the current mode/hardware
+const qualityLevel = (mode = qualityMode) => mode === 'low' ? LEVELS.length - 1 : mode === 'medium' ? (cinema ? 2 : PLAIN) : mode === 'high' ? (cinema ? 0 : PLAIN) : autoBest();
 function setQuality(n) {
   level = min(n, LEVELS.length - 1);
   const { ratio, flat, rich } = LEVELS[level];
@@ -130,9 +133,10 @@ function draw() {
 }
 let probing = null;
 function startQualityProbe() {
-  probing = level < LEVELS.length - 1 ? { skip: 1, samples: [] } : null;
+  probing = qualityMode === 'auto' && level < LEVELS.length - 1 ? { skip: 1, samples: [] } : null;
 }
 function chooseQuality() {
+  best = qualityLevel(qualityMode);
   setQuality(best); softened = 0;
   startQualityProbe();
 }
@@ -322,10 +326,24 @@ function shiftManual(dir) {
 }
 function toggleAuto() { if (!onFoot) manualGear = 0; }
 function syncQuickSettings() {
-  for (const id of ['weather', 'hour', 'crowd', 'style']) $('q-' + id).value = $(id).value;
+  for (const id of ['weather', 'hour', 'crowd', 'style', 'quality']) $('q-' + id).value = $(id).value;
   $('q-blur').checked = $('blur').checked;
   if ($('q-trans')) $('q-trans').value = manualGear > 0 ? 'man' : 'auto';
   applyPrefs();
+}
+function applyQuality(mode) {
+  const next = mode in QUALITY ? mode : 'auto';
+  const wasLow = level === LEVELS.length - 1;
+  qualityMode = next;
+  save('quality', next);
+  if ($('quality')) $('quality').value = next;
+  if ($('q-quality')) $('q-quality').value = next;
+  chooseQuality();
+  if (town && (wasLow || level === LEVELS.length - 1)) {
+    sky0 = '';
+    setWeather(picked('weather', WEATHER), picked('hour', HOURS));
+  }
+  if (race && warmed !== kind()) warmUp().catch(console.warn);
 }
 function applyLiveSettings() {
   if (!race || !town) return;
@@ -1363,6 +1381,7 @@ function drawHud() {
 // The computer may just have been busy, so it gets another try while the car stands still: after 1 minute, then 2, 4… while that does not help.
 let slow = 0, still = 0, wait = 60, retry = wait;
 function keepSmooth(dt, rawDt = dt) {
+  if (qualityMode !== 'auto') return;
   if (!document.hidden) probeQuality(rawDt);
   still = race.time > 1 && abs(race.me.vx) < 0.5 ? still + dt : 0; retry -= dt;
   if (still > 2 && retry < 0 && !probing && (level > best || softened)) {
@@ -1639,6 +1658,15 @@ const refreshGarageUnits = () => {
 for (const [id, from] of [['weather', WEATHER], ['hour', HOURS], ['crowd', TRAFFIC], ['style', STYLES]]) {
   $(id).append(...Object.entries(from).map(([value, { name }]) => new Option(name, value))); $(id).value = saved(id) in from ? saved(id) : { weather: 'sunny', hour: 'now', crowd: 'auto', style: 'normal' }[id]; $(id).addEventListener('change', () => save(id, $(id).value));
 }
+$('quality').append(...Object.entries(QUALITY).map(([value, { name }]) => new Option(name, value)));
+qualityMode = saved('quality') in QUALITY ? saved('quality') : 'auto';
+$('quality').value = qualityMode;
+best = qualityLevel(qualityMode);
+setQuality(best);
+$('quality').addEventListener('change', () => {
+  applyQuality($('quality').value);
+  if (!race && level < LEVELS.length - 1) sky0 = '';
+});
 $('blur').checked = saved('blur') ? saved('blur') === 'on' : !matchMedia('(prefers-reduced-motion: reduce)').matches;
 for (const m of $('modes').querySelectorAll('input')) { m.checked = m.value === (saved('mode') || 'race'); m.addEventListener('change', () => save('mode', m.value)); }
 $('garage').addEventListener('change', () => save('vehicle', chosen()));
@@ -1654,6 +1682,9 @@ for (const [id, from] of [['weather', WEATHER], ['hour', HOURS], ['crowd', TRAFF
   $('q-' + id).append(...Object.entries(from).map(([value, { name }]) => new Option(name, value)));
   $('q-' + id).addEventListener('change', () => { $(id).value = $('q-' + id).value; save(id, $(id).value); applyLiveSettings(); });
 }
+$('q-quality').append(...Object.entries(QUALITY).map(([value, { name }]) => new Option(name, value)));
+$('q-quality').value = qualityMode;
+$('q-quality').addEventListener('change', () => applyQuality($('q-quality').value));
 $('q-blur').addEventListener('change', () => { $('blur').checked = $('q-blur').checked; applyLiveSettings(); });
 $('q-unit').addEventListener('change', () => { prefs.unit = $('q-unit').value === 'mph' ? 'mph' : 'kmh'; save('unit', prefs.unit); applyPrefs(); refreshGarageUnits(); });
 $('q-trans').addEventListener('change', () => { if ($('q-trans').value === 'auto') toggleAuto(); else if (race?.me.spec.gears > 1) manualGear = drivetrain(abs(race.me.vx), race.me.spec).gear; });
