@@ -9,16 +9,20 @@ export const clock = { value: 0 }; // seconds, shared by everything that moves i
 const eye = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1), sheet = new THREE.BufferGeometry();
 sheet.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
 export function screen(uniforms, fragmentShader) {
-  const mesh = new THREE.Mesh(sheet, new THREE.ShaderMaterial({ uniforms, fragmentShader, vertexShader: 'varying vec2 vUv; void main() { vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 0.0, 1.0); }', depthTest: false, depthWrite: false }));
+  const mat = new THREE.ShaderMaterial({ uniforms, fragmentShader, vertexShader: 'varying vec2 vUv; void main() { vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 0.0, 1.0); }', depthTest: false, depthWrite: false });
+  const mesh = new THREE.Mesh(sheet, mat);
   mesh.frustumCulled = false;
-  return { uniforms, draw(renderer, target) { const before = renderer.getRenderTarget(); renderer.setRenderTarget(target); renderer.render(mesh, eye); renderer.setRenderTarget(before); } };
+  return { uniforms, draw(renderer, target) { const before = renderer.getRenderTarget(); renderer.setRenderTarget(target); renderer.render(mesh, eye); renderer.setRenderTarget(before); }, dispose() { mat.dispose(); } };
 }
 
 // Puddles: the same formula for the picture and for the spray under the wheels.
 export const PUDDLE = `float puddle(vec2 p, float wet) {
   float a = sin(p.x * 0.21 + 1.3 * sin(p.y * 0.13)) * sin(p.y * 0.19 + 1.7 * sin(p.x * 0.11)) + 0.12 * sin(p.x * 0.9 + 1.5 * sin(p.y * 0.7)) * sin(p.y * 0.8 + sin(p.x * 1.1));
   return smoothstep(0.74 - 0.42 * wet, 0.84 - 0.36 * wet, a); }`;
-export const inPuddle = (x, z) => sin(x * 0.21 + 1.3 * sin(z * 0.13)) * sin(z * 0.19 + 1.7 * sin(x * 0.11)) + 0.12 * sin(x * 0.9 + 1.5 * sin(z * 0.7)) * sin(z * 0.8 + sin(x * 1.1)) > 0.79;
+export const inPuddle = (x, z, wet = 0) => {
+  const a = sin(x * 0.21 + 1.3 * sin(z * 0.13)) * sin(z * 0.19 + 1.7 * sin(x * 0.11)) + 0.12 * sin(x * 0.9 + 1.5 * sin(z * 0.7)) * sin(z * 0.8 + sin(x * 1.1));
+  return a > 0.79 - 0.39 * wet;
+};
 
 /* ---------- noise ---------- */
 // A cube of cloud-like noise that repeats without a seam: rounded lumps (Worley) in three sizes.
@@ -83,32 +87,20 @@ export function makeClouds(sky, sunDir, small) {
         vec3 cell = floor(direction * 190.0), at = fract(direction * 190.0) - 0.5; float pick = fract(sin(dot(cell, vec3(12.9898, 78.233, 37.719))) * 43758.5453), m = dot(direction, moon);
         float star = step(0.9965, pick) * smoothstep(0.42, 0.0, length(at)) * (0.4 + 3.0 * fract(pick * 7919.0)) * smoothstep(0.0, 0.25, direction.y);
         texColor = texColor * (1.0 - night) + night * (day * mix(vec3(1.15), vec3(0.42, 0.45, 0.55), sqrt(max(direction.y, 0.0))) + showSunDisc * (vec3(0.8, 0.88, 1.0) * star * 0.5 + vec3(0.95, 0.97, 1.0) * (4.0 * smoothstep(0.99988, 0.99992, m) + 0.05 * pow(max(m, 0.0), 220.0)))); }
-      if (direction.y > 0.0) { vec2 at = vec2(atan(direction.z, direction.x) / 6.2831853 + 0.5, sqrt(direction.y)); vec4 c = vec4(0.0); // the average of a few points next to each other hides the grain
-        for (int i = 0; i < 5; i++) { vec2 o = at + (i == 0 ? vec2(0.0) : i == 1 ? vec2(1.5, 0.5) : i == 2 ? vec2(-0.5, 1.5) : i == 3 ? vec2(-1.5, -0.5) : vec2(0.5, -1.5)) / vec2(${W}.0, ${H}.0); c += 0.2 * mix(texture2D(cloudA, o), texture2D(cloudB, o), cloudMix); }
+      if (direction.y > 0.0 && veil < 0.99) { vec2 at = vec2(atan(direction.z, direction.x) / 6.2831853 + 0.5, sqrt(direction.y)); vec4 c = vec4(0.0); // the average of a few points next to each other hides the grain
+        if (cloudMix <= 0.0) { for (int i = 0; i < 5; i++) { vec2 o = at + (i == 0 ? vec2(0.0) : i == 1 ? vec2(1.5, 0.5) : i == 2 ? vec2(-0.5, 1.5) : i == 3 ? vec2(-1.5, -0.5) : vec2(0.5, -1.5)) / vec2(${W}.0, ${H}.0); c += 0.2 * texture2D(cloudA, o); } }
+        else if (cloudMix >= 1.0) { for (int i = 0; i < 5; i++) { vec2 o = at + (i == 0 ? vec2(0.0) : i == 1 ? vec2(1.5, 0.5) : i == 2 ? vec2(-0.5, 1.5) : i == 3 ? vec2(-1.5, -0.5) : vec2(0.5, -1.5)) / vec2(${W}.0, ${H}.0); c += 0.2 * texture2D(cloudB, o); } }
+        else { for (int i = 0; i < 5; i++) { vec2 o = at + (i == 0 ? vec2(0.0) : i == 1 ? vec2(1.5, 0.5) : i == 2 ? vec2(-0.5, 1.5) : i == 3 ? vec2(-1.5, -0.5) : vec2(0.5, -1.5)) / vec2(${W}.0, ${H}.0); c += 0.2 * mix(texture2D(cloudA, o), texture2D(cloudB, o), cloudMix); } }
         texColor = texColor * (1.0 - c.a) + c.rgb; }
       texColor = mix(texColor, haze * (1.0 + 0.35 * max(direction.y, 0.0)), veil); // a grey sky, the same grey as the distance
       gl_FragColor = vec4( min(`);
-  let back = 1, shown = 0, before = 0, piece = 0, wait = 0, first = true, fading = false;
-  const clearColor = new THREE.Color();
-  function clearTarget(renderer, t) {
-    const prev = renderer.getRenderTarget(), prevScissor = t.scissorTest, prevAlpha = renderer.getClearAlpha();
-    renderer.getClearColor(clearColor);
-    t.scissorTest = false;
-    renderer.setRenderTarget(t);
-    renderer.setClearColor(0, 0);
-    renderer.clear(true, false, false);
-    renderer.setClearColor(clearColor, prevAlpha);
-    renderer.setRenderTarget(prev);
-    t.scissorTest = prevScissor;
-  }
+  let back = 1, shown = 0, before = 0, piece = 0, wait = 0, first = true, fading = false, started = false;
   return {
-    renew(renderer) {
-      first = true; fading = false; piece = wait = 0;
-      clearTarget(renderer, targets[shown]);
-      u.cloudA.value = u.cloudB.value = targets[shown].texture;
-      u.cloudMix.value = 0;
-    }, // progressive across frames, never blocking the start
+    renew() {
+      first = !started; fading = false; piece = wait = 0;
+    }, // rebuilds progressively into back target and crossfades without blanking the sky
     step(renderer) {
+      if (look.veil.value >= 0.99 && started) return;
       if (fading) {
         u.cloudMix.value = min(1, u.cloudMix.value + 0.05);
         if (u.cloudMix.value >= 1) { fading = false; u.cloudA.value = u.cloudB.value; }
@@ -117,10 +109,10 @@ export function makeClouds(sky, sunDir, small) {
       if (!first && wait++ % 4) return;
       const t = targets[back]; if (!piece) pass.uniforms.time.value = clock.value;
       t.scissor.set(piece % NX * W / NX, floor(piece / NX) * H / NY, W / NX, H / NY); pass.draw(renderer, t);
-      piece++; if (!first) u.cloudMix.value = piece / tiles;
+      piece++; if (!first && started) u.cloudMix.value = piece / tiles;
       if (piece < tiles) return;
-      const wasFirst = first;
-      first = false; piece = 0; before = shown; shown = back; back = 3 - before - shown; if (back === before || back === shown) back = [0, 1, 2].find(i => i !== before && i !== shown);
+      const wasFirst = first || !started;
+      first = false; started = true; piece = 0; before = shown; shown = back; back = 3 - before - shown; if (back === before || back === shown) back = [0, 1, 2].find(i => i !== before && i !== shown);
       u.cloudA.value = targets[before].texture; u.cloudB.value = targets[shown].texture; u.cloudMix.value = 0;
       if (wasFirst) fading = true;
     },
@@ -133,7 +125,8 @@ export const SEA = 64; // metres
 export function seaWaves(wind = 6, count = 48) {
   let seed = 11; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647, G = 9.81, peak = 0.855 * G / wind, all = [];
   for (let i = -24; i <= 24; i++) for (let j = -24; j <= 24; j++) {
-    const kx = i * 2 * PI / SEA, kz = j * 2 * PI / SEA, k = hypot(kx, kz); if (!k || i < 0) continue; // the wind blows towards +x
+    if (i < 0 || (i === 0 && j <= 0)) continue; // the wind blows towards +x; skip conjugate duplicates
+    const kx = i * 2 * PI / SEA, kz = j * 2 * PI / SEA, k = hypot(kx, kz);
     const w = sqrt(G * k), r = Math.exp(-((w - peak) ** 2) / (2 * (w > peak ? 0.09 : 0.07) ** 2 * peak * peak));
     const power = 0.0081 * G * G / w ** 5 * Math.exp(-1.25 * (peak / w) ** 4) * 3.3 ** r, spread = 2 / PI * (kx / k) ** 2;
     all.push([kx, kz, sqrt(2 * power * spread * (G / (2 * w)) / k * (2 * PI / SEA) ** 2), rnd() * 2 * PI]); // power per frequency, turned into the height of this wave
@@ -147,7 +140,7 @@ export function makeWaves() {
     void main() { vec3 s = vec3(0.0); vec2 p = vUv * ${SEA.toFixed(1)};
       for (int i = 0; i < ${list.length}; i++) { vec4 w = waves[i]; float a = dot(w.xy, p) - sqrt(9.81 * length(w.xy)) * time + w.w; s += w.z * vec3(cos(a), -w.xy * sin(a)); }
       gl_FragColor = vec4(s, 1.0); }`);
-  return { texture: target.texture, needed: false, step(renderer) { if (this.needed) pass.draw(renderer, target); this.needed = false; } };
+  return { texture: target.texture, needed: false, away: Infinity, level: 0, step(renderer) { if (this.needed) pass.draw(renderer, target); this.needed = false; } };
 }
 export const WAVE_SLOPE = `vec3 waveAt(sampler2D sea, vec2 p) { vec3 a = texture2D(sea, p / ${SEA.toFixed(1)}).xyz, b = texture2D(sea, vec2(0.8 * p.x + 0.6 * p.y, 0.8 * p.y - 0.6 * p.x) / 9.0).xyz; return vec3(a.x + 0.1 * b.x, a.yz + 0.8 * vec2(0.8 * b.y - 0.6 * b.z, 0.6 * b.y + 0.8 * b.z)); }`;
 
@@ -167,25 +160,27 @@ export function makeGrass(reach) {
   g.setAttribute('spot', spots); g.instanceCount = 0;
   const material = new THREE.MeshStandardMaterial({ roughness: 0.8, side: THREE.DoubleSide }), middle = { value: new THREE.Vector2() };
   material.onBeforeCompile = s => {
-    Object.assign(s.uniforms, { time: clock, middle });
+    Object.assign(s.uniforms, { time: clock, middle, snow: look.snow });
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 spot; attribute float tip; uniform float time; uniform vec2 middle; varying vec3 vLeaf;')
       .replace('#include <begin_vertex>', `float turn = fract(spot.x * 7.31 + spot.z * 3.77) * 6.28, cs = cos(turn), sn = sin(turn), size = spot.w * smoothstep(${reach.toFixed(1)}, ${(reach * 0.6).toFixed(1)}, distance(spot.xz, middle));
         vec3 transformed = vec3(cs * position.x - sn * position.z, position.y, sn * position.x + cs * position.z) * size;
         transformed.xz += tip * tip * (vec2(0.055, 0.03) + 0.05 * vec2(sin(time * 1.9 + spot.x * 0.6 + spot.z * 0.35), sin(time * 2.7 + spot.z))) * size;
         transformed += spot.xyz; vLeaf = mix(vec3(0.07, 0.10, 0.025), mix(vec3(0.24, 0.31, 0.08), vec3(0.42, 0.38, 0.15), fract(spot.z * 5.3)), tip);`);
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vLeaf;').replace('#include <color_fragment>', 'diffuseColor.rgb = vLeaf;')
-      .replace('float faceDirection = gl_FrontFacing ? 1.0 : - 1.0;', 'float faceDirection = 1.0;').replace('#include <normal_fragment_begin>', 'float faceDirection = 1.0;\nvec3 normal = normalize(vNormal), nonPerturbedNormal = normal;');
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform float snow; varying vec3 vLeaf;').replace('#include <color_fragment>', 'diffuseColor.rgb = mix(vLeaf, vec3(0.78, 0.82, 0.88), snow * 0.85);')
+      .replace('#include <normal_fragment_begin>', 'float faceDirection = 1.0;\nvec3 normal = normalize(vNormal), nonPerturbedNormal = normal;');
   };
   const mesh = new THREE.Mesh(g, material); mesh.frustumCulled = false; mesh.receiveShadow = true;
-  let patches = new Map(), ci = NaN, cj = NaN, holes = false;
+  let patches = new Map(), ci = NaN, cj = NaN, holes = false, tick = 0;
   // grows(x, z) gives the height of the ground, null where no grass can grow, or undefined while that place is not built yet
   return { mesh, update(x, z, grows) {
     middle.value.set(x, z);
-    const i0 = floor(x / PATCH), j0 = floor(z / PATCH); if (i0 === ci && j0 === cj && !holes) return; ci = i0; cj = j0; holes = false;
+    const i0 = floor(x / PATCH), j0 = floor(z / PATCH);
+    if (i0 === ci && j0 === cj && (!holes || ++tick % 12)) return;
+    ci = i0; cj = j0; holes = false;
     const kept = new Map(); let count = 0, fresh = 0;
     for (let i = i0 - n; i <= i0 + n; i++) for (let j = j0 - n; j <= j0 + n; j++) {
       if (hypot(i - i0, j - j0) > n) continue;
-      const key = i + ',' + j; let some = patches.get(key);
+      const key = (i + 16384) * 32768 + (j + 16384); let some = patches.get(key);
       if (!some) {
         if (fresh === 60) { holes = true; continue; } // the rest in the next frames
         fresh++; some = [];

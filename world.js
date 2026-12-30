@@ -204,7 +204,7 @@ function patchy(mat, amount, snowy = 1) {
   mat.onBeforeCompile = s => {
     before(s);
     s.uniforms.snow = look.snow;
-    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vOn; varying float vLevel;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvOn = position.xz; vLevel = smoothstep(0.985, 0.998, normal.y);');
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vOn; varying float vLevel;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvOn = position.xz; vLevel = smoothstep(0.955, 0.992, normal.y);');
     s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nuniform float snow; varying vec2 vOn; varying float vLevel; ${DRIFT}`)
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.93, cover);')
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nif (cover > 0.0) normal = normalize(normal - (viewMatrix * vec4(drift(vOn + vec2(0.15, 0.0)) - heap, 0.0, drift(vOn + vec2(0.0, 0.15)) - heap, 0.0)).xyz * 4.0 * cover);')
@@ -252,8 +252,12 @@ function wavy(mat) {
       .replace('#include <normal_fragment_maps>', 'normal = normalize((viewMatrix * vec4(-wave.y, 1.0, -wave.z, 0.0)).xyz);')
       .replace('#include <opaque_fragment>', '#include <opaque_fragment>\ngl_FragColor.a = foam * 0.5;');
   };
-  mat.customProgramCacheKey = () => 'wavy'; mat.onBeforeRender = (renderer, scene, camera, { boundingSphere: { center, radius } }) => {
-    sea.needed = true; const d = max(0, hypot(center.x - camera.position.x, center.z - camera.position.z) - radius); if (d < sea.away) { sea.away = d; sea.level = center.y; } // for mirroring
+  mat.customProgramCacheKey = () => 'wavy'; mat.onBeforeRender = (renderer, scene, camera, geometry) => {
+    if (!camera.isPerspectiveCamera) return;
+    if (!geometry.boundingSphere) geometry.computeBoundingSphere();
+    const bs = geometry.boundingSphere; if (!bs) return;
+    sea.needed = true; const d = max(0, hypot(bs.center.x - camera.position.x, bs.center.z - camera.position.z) - bs.radius);
+    if (d < sea.away) { sea.away = d; sea.level = bs.center.y; } // for mirroring
   };
   return mat;
 }
@@ -324,19 +328,19 @@ function prepare() {
   art.concrete.repeat.set(0.25, 0.25);
   for (const t of [art.tiles, art.tilesN]) t.repeat.set(1 / 2.2, 1 / 2.2);
   for (const t of [art.slate, art.slateN]) t.repeat.set(1 / 2.5, 1 / 2.5);
-  const both = { side: THREE.DoubleSide };
+  const both = { side: THREE.DoubleSide }, stripeMap = stripes(), tarMat = puddled(tar()), whiteMat = layer(white), paintMat = decal(white);
   mats = {
     base: patchy(std({ ...grassLook, color: 0xb9c296 }), 1.6),
     far: hazy(patchy(std({ ...grassLook, color: 0x98a088 }), 1.6)),
-    town: patchy(std({ ...slabs, color: new THREE.Color(1.9, 1.75, 1.5) }), 2), // paving between the houses; asphalt looked like dark slabs on the hills
+    town: patchy(std({ ...slabs, color: new THREE.Color(1.0, 0.96, 0.88) }), 2), // balanced paving between houses
     green: patchy(layer({ ...grassLook, color: 0xb4c48a }), 1.6), water: wavy(layer({ color: 0x12303c, roughness: 0.08 })),
     pave: patchy(layer({ ...slabs, color: 0xf2ebdf }), 1), kerb: layer({ vertexColors: true, roughness: 0.9 }),
-    road: puddled(tar()), edge: layer(white), inner: puddled(tar()), paint: layer(white), tracks: decal({ color: 0x0c0c0e, opacity: 0.16, roughness: 0.7 }),
+    road: tarMat, edge: whiteMat, inner: tarMat, paint: paintMat, tracks: decal({ color: 0x0c0c0e, opacity: 0.16, roughness: 0.7 }),
     ...Object.fromEntries(FACADES.map(({ name }) => [name, facade(art[name], art[name + 'N'], art[name + 'M'])])),
     tiled: roofed(std({ map: art.tiles, normalMap: art.tilesN, vertexColors: true, roughness: 0.85, ...both })), slated: roofed(std({ map: art.slate, normalMap: art.slateN, color: 0xffffff, roughness: 0.7, ...both })),
     flat: roofed(std({ map: art.concrete, vertexColors: true, ...both })), slabs: std({ map: art.concrete, vertexColors: true, ...both }),
     guard: std({ color: 0x9aa0a4, roughness: 0.5, metalness: 0.5, ...both }), doors: std({ map: art.door, roughness: 0.55 }), rails: std({ color: 0x26282b, roughness: 0.5, metalness: 0.6, alphaMap: barTexture, alphaTest: 0.4, ...both }),
-    barrier: std({ map: stripes(), roughness: 0.6, ...both }), sign: std({ map: stripes(), roughness: 0.5, ...both }),
+    barrier: std({ map: stripeMap, roughness: 0.6, ...both }), sign: std({ roughness: 0.5, ...both }),
     line: decal({ vertexColors: true, opacity: 0.5 }), pool: pool(), covers: decal({ map: art.manhole, roughness: 0.6, metalness: 0.4, color: 0xb0b0b0 }),
   };
   mats.covers.customProgramCacheKey = () => 'cover';
@@ -355,9 +359,9 @@ function prepare() {
     }
     return parts;
   });
-  // From afar a tree is a plain trunk with a quarter of the leaves, each twice as large. The same leaves close to the ground make a bush.
-  const lightTrees = trees.map(parts => parts.map(p => p.material.alphaTest ? { ...p, geometry: fewerLeaves(p.geometry) }
-    : { ...p, geometry: new THREE.CylinderGeometry(1.2, 2.6, 45, 5).translate(0, 22, 0), matrix: new THREE.Matrix4() }));
+  // From afar a tree is a slender 8-sided trunk matched to real glTF bark proportions with sparser leaves.
+  const lightTrees = trees.map((parts, idx) => parts.map(p => p.material.alphaTest ? { ...p, geometry: fewerLeaves(p.geometry) }
+    : { ...p, geometry: new THREE.CylinderGeometry(idx ? 0.95 : 0.72, idx ? 1.85 : 1.38, idx ? 48 : 42, 8).translate(0, idx ? 24 : 21, 0), matrix: new THREE.Matrix4() }));
   const bushes = lightTrees.map(parts => parts.filter(p => p.material.alphaTest));
   const steel = std({ color: 0x3b4044, roughness: 0.5, metalness: 0.7 }), lens = std({ color: 0xf5efdc, roughness: 0.3, emissive: 0xffc27a }), still = new THREE.Matrix4();
   const lamp = [fuse([
@@ -367,14 +371,19 @@ function prepare() {
   ]),
     { geometry: new THREE.BoxGeometry(0.2, 0.03, 0.56).translate(0, 7.12, 1.9), material: lens, matrix: still, shaded: true },
   ];
+  steel.dispose();
   props = { trees, lightTrees, bushes, lamp };
 }
 // Parts of one model that differ only in plain colour and gloss become one part: one drawing call instead of several.
 function fuse(parts) {
-  const geometry = mergeGeometries(parts.map(({ geometry: { index, attributes: { position, normal } }, material: { color, roughness, metalness } }) => {
+  const temps = [];
+  const geometry = mergeGeometries(parts.map(({ geometry: src, material: { color, roughness, metalness } }) => {
+    const { index, attributes: { position, normal } } = src;
     const g = new THREE.BufferGeometry().setIndex(index).setAttribute('position', position).setAttribute('normal', normal), each = v => new THREE.Float32BufferAttribute(Array.from({ length: position.count }, () => v).flat(), v.length);
+    temps.push(g, src);
     return g.setAttribute('color', each(color.toArray())).setAttribute('gloss', each([roughness, metalness]));
   })), material = std({ vertexColors: true });
+  for (const t of temps) t.dispose();
   material.onBeforeCompile = s => {
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec2 gloss; varying vec2 vGloss;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvGloss = gloss;');
     s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec2 vGloss;').replace('#include <roughnessmap_fragment>', 'float roughnessFactor = vGloss.x;').replace('#include <metalnessmap_fragment>', 'float metalnessFactor = vGloss.y;');
@@ -420,7 +429,8 @@ export async function samples() {
   const all = new THREE.Group(), tri = new Soup(), white = new THREE.Color(1, 1, 1);
   tri.tri(tri.vert(0, 0, 0, 0, 0, white), tri.vert(1, 0, 0, 1, 0, white), tri.vert(0, 0, 1, 0, 1, white));
   for (const m of Object.values(mats)) all.add(tri.mesh(m));
-  for (const parts of [...props.trees, props.lamp]) scatter(all, parts, [{ x: 0, z: 0, yaw: 0, color: white }]);
+  for (const parts of [...props.trees, props.lamp]) scatter(all, parts, [{ x: 0, z: 0, yaw: 0, scale: parts === props.lamp ? 1 : 0.1, color: white }]);
+  all.position.set(0, -5000, 0); all.updateMatrixWorld(true);
   for (const o of all.children) { o.frustumCulled = false; o.castShadow = true; }
   return { all, textures: Object.values(art).filter(t => t.isTexture), drop() { all.removeFromParent(); dispose(all); } };
 }
@@ -434,16 +444,18 @@ export async function buildWorld(land) {
   const N = 161, shape = new THREE.PlaneGeometry(1, 1, N - 1, N - 1).rotateX(-PI / 2), far = new THREE.Mesh(shape, mats.far);
   far.renderOrder = -11; far.frustumCulled = false; far.matrixAutoUpdate = false; world.add(far);
   shape.setAttribute('wet', new THREE.BufferAttribute(new Float32Array(N * N), 1));
-  const step = i => { const t = i / (N - 1) * 2 - 1; return Math.sign(t) * abs(t) ** 2.5 * 9000; };
+  const steps = Float64Array.from({ length: N }, (_, i) => { const t = i / (N - 1) * 2 - 1; return Math.sign(t) * abs(t) ** 2.5 * 9000; });
+  const pBuf = new Float32Array(N * N * 3), upBuf = new Float32Array(N * N * 3), uvBuf = new Float32Array(N * N * 2), wetBuf = new Float32Array(N * N);
   let cx, cz, version = -1, job = null;
   function* reshape(x, z) {
-    const p = new Float32Array(N * N * 3), up = new Float32Array(N * N * 3), uv = new Float32Array(N * N * 2), wet = new Float32Array(N * N);
     for (let j = 0, k = 0; j < N; j++) {
+      const sz = steps[j], pz = z + sz;
       for (let i = 0; i < N; i++, k++) {
-        const px = x + step(i), pz = z + step(j), d = max(abs(step(i)), abs(step(j)));
+        const sx = steps[i], px = x + sx, d = max(abs(sx), abs(sz));
         // Real heights near by; far out, invented mountains stand on real land, never on the sea.
-        const real = land.raw(px, pz), wild = S.clamp((hypot(step(i), step(j)) - 1500) / 1300, 0, 1);
-        p.set([px, real + (real > 1 && wild ? 420 * wild * ridges(px, pz) : 0) - 0.5 - 20 * S.clamp((800 - d) / 250, 0, 1), pz], k * 3); uv.set([px, -pz], k * 2); wet[k] = land.sea(px, pz, real) ? 1 : 0;
+        const real = land.raw(px, pz), wild = S.clamp((hypot(sx, sz) - 1500) / 1300, 0, 1);
+        pBuf[k * 3] = px; pBuf[k * 3 + 1] = real + (real > 1 && wild ? 420 * wild * ridges(px, pz) : 0) - 0.5 - 20 * S.clamp((800 - d) / 250, 0, 1); pBuf[k * 3 + 2] = pz;
+        uvBuf[k * 2] = px; uvBuf[k * 2 + 1] = -pz; wetBuf[k] = land.sea(px, pz, real) ? 1 : 0;
       }
       yield;
     }
@@ -451,12 +463,12 @@ export async function buildWorld(land) {
     for (let j = 0, k = 0; j < N; j++) {
       for (let i = 0; i < N; i++, k++) {
         const l = (i ? k - 1 : k) * 3, r = (i < N - 1 ? k + 1 : k) * 3, b = (j ? k - N : k) * 3, f = (j < N - 1 ? k + N : k) * 3;
-        const sx = (p[r + 1] - p[l + 1]) / (p[r] - p[l]), sz = (p[f + 1] - p[b + 1]) / (p[f + 2] - p[b + 2]), n = Math.sqrt(sx * sx + 1 + sz * sz);
-        up[k * 3] = -sx / n; up[k * 3 + 1] = 1 / n; up[k * 3 + 2] = -sz / n;
+        const sx = (pBuf[r + 1] - pBuf[l + 1]) / (pBuf[r] - pBuf[l] || 1), sz = (pBuf[f + 1] - pBuf[b + 1]) / (pBuf[f + 2] - pBuf[b + 2] || 1), n = Math.sqrt(sx * sx + 1 + sz * sz);
+        upBuf[k * 3] = -sx / n; upBuf[k * 3 + 1] = 1 / n; upBuf[k * 3 + 2] = -sz / n;
       }
       if (j % 8 === 7) yield;
     }
-    shape.attributes.position.array.set(p); shape.attributes.normal.array.set(up); shape.attributes.uv.array.set(uv); shape.attributes.wet.array.set(wet);
+    shape.attributes.position.array.set(pBuf); shape.attributes.normal.array.set(upBuf); shape.attributes.uv.array.set(uvBuf); shape.attributes.wet.array.set(wetBuf);
     shape.attributes.position.needsUpdate = shape.attributes.normal.needsUpdate = shape.attributes.uv.needsUpdate = shape.attributes.wet.needsUpdate = true;
   }
   const follow = (x, z, rows = 6) => {
@@ -468,14 +480,24 @@ export async function buildWorld(land) {
   // For makeGrass: the height where grass can grow, null where it cannot, undefined while that section is not built.
   const grows = (x, z) => {
     const ground = grounds.get(floor(x / SECTION) + ',' + floor(z / SECTION)); if (!ground) return undefined;
-    for (const s of roadGrid.near(x, z, 9)) if (S.distToSegment(x, z, s) < s.w / 2 + 2.3) return null;
+    for (const s of roadGrid.near(x, z, 9)) if (!s.tunnel && S.distToSegment(x, z, s) < s.w / 2 + 2.3) return null;
     for (const s of walls.near(x, z, 1)) if (S.distToSegment(x, z, s) < 0.5) return null;
+    if (ground.inBuilding?.(x, z)) return null;
     return ground.grassy(x, z) ? ground.height(x, z) : null;
   };
   return { world, land, grounds, height, grows, follow, roadGrid, walls, parked };
 }
 function dispose(group) { // materials, and the shapes that instances copy, are shared and stay
-  group.traverse(o => { if (o.userData.own) { o.material.map.dispose(); o.material.dispose(); } if (o.isInstancedMesh) o.dispose(); else if (o.isMesh) o.geometry.dispose(); });
+  const seenTex = new Set(), seenMat = new Set(), seenGeo = new Set();
+  group.traverse(o => {
+    if (o.userData.own) {
+      const m = o.material;
+      if (m?.map && !seenTex.has(m.map)) { seenTex.add(m.map); m.map.dispose(); }
+      if (m && !seenMat.has(m)) { seenMat.add(m); m.dispose(); }
+    }
+    if (o.isInstancedMesh) o.dispose();
+    else if (o.isMesh && o.geometry && !seenGeo.has(o.geometry)) { seenGeo.add(o.geometry); o.geometry.dispose(); }
+  });
 }
 
 const GO = new THREE.Color(0x1fd07a), STOP = new THREE.Color(0xff3b1f);
@@ -496,9 +518,9 @@ export function* buildSection(section, env, route) {
   const urban = min(1, covered / 0.25); // dense towns are paved between buildings, suburbs and open country are grass
   const add = (to, meshes) => { for (const m of meshes) { m.matrixAutoUpdate = false; m.updateMatrix(); to.add(m); } };
   const put = (soup, name, order, courseOnly = false) => { if (!soup.idx.length) return; const m = soup.mesh(mats[name], order); if (order === undefined) m.castShadow = true; if (courseOnly) m.userData.course = true; add(LINES.has(name) ? lines : SMALL.has(name) ? detail : group, [m]); };
-  // Streets here and just outside, for keeping things off them. Walls here only; both also go into the shared grids that the cars use.
-  const near = new S.SegmentGrid(), local = new S.SegmentGrid();
-  const wall = (a, b, data) => { local.add(a, b, data); const seg = walls.add(a, b, data); segments.push([walls, seg]); return seg; };
+  // Streets here and just outside, for keeping things off them. Walls go into the shared grid that cars and neighbours use.
+  const near = new S.SegmentGrid();
+  const wall = (a, b, data) => { const seg = walls.add(a, b, data); segments.push([walls, seg]); return seg; };
   for (const r of section.around) for (let i = 1; i < r.pts.length; i++) near.add(r.pts[i - 1], r.pts[i], { w: r.w, tunnel: r.tunnel, id: r.id });
   const ground = yield* shapeGround(land, near, x0, z0, SECTION), { height } = ground, n = SECTION / CELL + 1;
   const earth = new Soup();
@@ -507,9 +529,16 @@ export function* buildSection(section, env, route) {
   yield;
   put(earth, urban > 0.8 ? 'town' : 'base', -10);
   const lawns = section.areas.filter(a => !a.water), lakes = section.areas.filter(a => a.water), within = (list, x, z) => list.some(a => S.inside(a.pts, x, z));
+  const bBoxes = section.buildings.map(b => {
+    let xMin = Infinity, xMax = -Infinity, zMin = Infinity, zMax = -Infinity;
+    for (const [bx, bz] of b.pts) { if (bx < xMin) xMin = bx; if (bx > xMax) xMax = bx; if (bz < zMin) zMin = bz; if (bz > zMax) zMax = bz; }
+    return { pts: b.pts, xMin, xMax, zMin, zMax };
+  });
+  const inBuilding = (x, z) => bBoxes.some(b => x >= b.xMin && x <= b.xMax && z >= b.zMin && z <= b.zMax && S.inside(b.pts, x, z));
   ground.grassy = (x, z) => (urban <= 0.8 || within(lawns, x, z)) && !within(lakes, x, z);
+  ground.inBuilding = inBuilding;
   grounds.set(section.key, ground);
-  trees.visible = false; // the game shows one of the two, depending on the distance
+  trees.visible = false; lightTrees.visible = false; // the game shows one of the two, depending on the distance
   detail.add(lines); group.add(detail, trees, lightTrees); for (const g of [group, detail, lines, trees, lightTrees]) g.matrixAutoUpdate = false; // nothing in here ever moves
   world.add(group);
   yield;
@@ -552,22 +581,22 @@ export function* buildSection(section, env, route) {
   put(pave, 'pave', -7); yield; put(kerb.tint(0xa9a59c).join(gutter.tint(0x24242a)), 'kerb', -6); yield; put(road, 'road', -5.8); yield;
   put(edge, 'edge', -5.7); put(inner, 'inner', -5.6); yield; put(paint, 'paint', -5.5); put(tracks, 'tracks', -5.4); yield;
 
-  if (route && env.mode !== 'free') yield* addCourse(section, route, (s, n, o) => put(s, n, o, true), m => { m.userData.course = true; add(group, [m]); }, near, height);
   // The part of the race course in this section. Nothing may stand on it.
   const here = { pts: [], half: [] }, course = (x, z, margin) => S.onCourse(here, x, z, margin);
   route?.pts.forEach(([x, z], k) => { if (x > x0 - 20 && x < x0 + SECTION + 20 && z > z0 - 20 && z < z0 + SECTION + 20) { here.pts.push([x, z]); here.half.push(route.half[k]); } });
+  if (route && env.mode !== 'free') yield* addCourse(section, route, here, (s, n, o) => put(s, n, o, true), m => { m.userData.course = true; add(group, [m]); }, near, height);
   yield* addBuildings(section, put, near, wall, height);
-  yield* addTrees({ ...section, roads: streets }, m => add(trees, m), m => add(lightTrees, m), m => add(detail, m), near, local, wall, urban, height, course);
+  yield* addTrees({ ...section, roads: streets }, m => add(trees, m), m => add(lightTrees, m), m => add(detail, m), near, walls, wall, urban, height, course, inBuilding);
   const parkedSpots = [];
-  yield* addStreetFurniture({ ...section, roads: streets }, m => add(detail, m), put, course, near, local, wall, urban, height, parkedSpots);
+  yield* addStreetFurniture({ ...section, roads: streets }, m => add(detail, m), put, course, near, walls, wall, urban, height, parkedSpots, inBuilding);
   parked?.set(section.key, parkedSpots);
   yield* addNameSigns(section, put, m => add(detail, [m]), near, walls, wall, height, course);
   yield* addGuardRails(section, put, near, wall, urban, height);
-  const loose = findLoose(streets, near, local, course, urban);
-  return { key: section.key, loose, group, detail, lines, trees, lightTrees, segments, path, x: x0 + SECTION / 2, z: z0 + SECTION / 2 };
+  const loose = findLoose(streets, near, walls, course, urban, inBuilding);
+  return { key: section.key, i: section.i, j: section.j, loose, group, detail, lines, trees, lightTrees, segments, path, x: x0 + SECTION / 2, z: z0 + SECTION / 2 };
 }
 // What a race adds to the streets: the racing line, the finish, and barriers across the side streets.
-function* addCourse({ i, j }, route, put, add, near, height) {
+function* addCourse({ i, j }, route, here, put, add, near, height) {
   // Racing line: green to accelerate, red where you should already be braking.
   const x0 = i * SECTION, z0 = j * SECTION, line = new Flat(height), inHere = ([x, z]) => x >= x0 && x < x0 + SECTION && z >= z0 && z < z0 + SECTION;
   for (let k = 1, from = null; k < route.pts.length; k++) {
@@ -581,7 +610,7 @@ function* addCourse({ i, j }, route, put, add, near, height) {
   const end = S.routeAt(route, route.line);
   if (inHere([end.x, end.z])) {
     // The posts stand behind the edges, further out in a bend.
-    const [left, right] = [1, -1].map(side => { let o = route.half[route.line / S.STEP | 0] + 0.5; while (o < 14 && S.onCourse(route, end.x + cos(end.yaw) * o * side, end.z - sin(end.yaw) * o * side, 0.4)) o += 0.5; return o * side; });
+    const [left, right] = [1, -1].map(side => { let o = route.half[route.line / S.STEP | 0] + 0.5; while (o < 14 && S.onCourse(here, end.x + cos(end.yaw) * o * side, end.z - sin(end.yaw) * o * side, 0.4)) o += 0.5; return o * side; });
     add(finishArch(end, height(end.x, end.z), left, right));
   }
 
@@ -594,7 +623,7 @@ function* addCourse({ i, j }, route, put, add, near, height) {
   for (const side of [-1, 1]) for (let k = 1; k <= last; k++) for (let n = Math.ceil(abs(S.wrap(route.yaw[k] - route.yaw[k - 1])) / 0.2) || 1, i = 0; i < n; i++) {
     const a = edge(k - 1 + i / n, side), b = edge(k - 1 + (i + 1) / n, side), m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; if (!inHere(m)) continue;
     let street = false; for (const s of near.near(...m, 14)) if (!s.tunnel && S.distToSegment(...m, s) < s.w / 2 + 1) { street = true; break; }
-    if (S.onCourse(route, ...m, -0.3)) continue;
+    if (S.onCourse(here, ...m, -0.3)) continue;
     if (street) { board(a, b, k); continue; }
     // Everywhere else a steel rail shows where the course ends.
     plank(rail, a, b, 0, 0.4, 0.75); if (k % 2) plank(rail, a, [a[0] + (b[0] - a[0]) * 0.08, a[1] + (b[1] - a[1]) * 0.08], 0, 0, 0.75);
@@ -629,19 +658,21 @@ function* addNameSigns({ roads }, put, add, near, walls, wall, height, course) {
   }
   if (!spots.length) return;
   yield;
-  const ROW = 64, c = document.createElement('canvas'); c.width = 512; c.height = ROW * names.length;
+  const ROW = 64, PER_COL = 64, cols = Math.ceil(names.length / PER_COL), rows = min(names.length, PER_COL);
+  const c = document.createElement('canvas'); c.width = 512 * cols; c.height = ROW * rows;
   const g = c.getContext('2d'), wide = new Map(); g.font = '700 40px Overpass, "Arial Narrow", Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
   names.forEach((name, k) => {
+    const col = floor(k / PER_COL), row = k % PER_COL, x0 = col * 512, y0 = row * ROW;
     const w = min(512, max(150, g.measureText(name).width + 44)); wide.set(name, w);
-    g.fillStyle = '#fff'; g.fillRect(0, k * ROW, w, ROW); g.fillStyle = '#00539f'; g.fillRect(4, k * ROW + 4, w - 8, ROW - 8); g.fillStyle = '#fff'; g.fillText(name, w / 2, k * ROW + ROW / 2 + 2, w - 30);
+    g.fillStyle = '#fff'; g.fillRect(x0, y0, w, ROW); g.fillStyle = '#00539f'; g.fillRect(x0 + 4, y0 + 4, w - 8, ROW - 8); g.fillStyle = '#fff'; g.fillText(name, x0 + w / 2, y0 + ROW / 2 + 2, w - 30);
   });
   const map = new THREE.CanvasTexture(c), board = new Soup(); map.colorSpace = THREE.SRGBColorSpace; map.anisotropy = 4;
   for (const { p, d, name } of spots) {
-    const k = names.indexOf(name), w = wide.get(name), half = w / ROW * 0.36; board.lift = poles.lift = height(...p);
-    const [v0, v1] = [1 - (k + 1) / names.length, 1 - k / names.length], along = (o, back) => [p[0] - d[1] * o + d[0] * back, p[1] + d[0] * o + d[1] * back];
+    const k = names.indexOf(name), col = floor(k / PER_COL), row = k % PER_COL, w = wide.get(name), half = w / ROW * 0.36; board.lift = poles.lift = height(...p);
+    const u0 = col / cols, u1 = (col * 512 + w) / c.width, v0 = 1 - (row + 1) / rows, v1 = 1 - row / rows, along = (o, back) => [p[0] - d[1] * o + d[0] * back, p[1] + d[0] * o + d[1] * back];
     for (const face of [1, -1]) { // readable from both directions
       const [l, r] = [along(-half * face, -0.07 * face), along(half * face, -0.07 * face)];
-      board.quad(board.vert(l[0], 3.1, l[1], 0, v0), board.vert(r[0], 3.1, r[1], w / 512, v0), board.vert(r[0], 3.82, r[1], w / 512, v1), board.vert(l[0], 3.82, l[1], 0, v1));
+      board.quad(board.vert(l[0], 3.1, l[1], u0, v0), board.vert(r[0], 3.1, r[1], u1, v0), board.vert(r[0], 3.82, r[1], u1, v1), board.vert(l[0], 3.82, l[1], u0, v1));
     }
     for (const [x, z] of [[0.05, 0], [0, 0.05]]) poles.quad(poles.vert(p[0] - x, 0, p[1] - z, 0, 0), poles.vert(p[0] + x, 0, p[1] + z, 0, 0), poles.vert(p[0] + x, 3.85, p[1] + z, 0, 0), poles.vert(p[0] - x, 3.85, p[1] - z, 0, 0));
   }
@@ -662,7 +693,7 @@ function* fillGaps(soup, r, near) {
     if (!d) continue;
     for (let t = 0; t < len; t++) for (const side of [-1, 1]) {
       const at = (along, o) => [a[0] + d[0] * along - d[1] * o * side, a[1] + d[1] * along + d[0] * o * side], from = r.w / 2, m = min(t + 0.5, len);
-      const others = near.near(...at(m, from + GAP), 9), on = (o, margin) => others.some(s => S.distToSegment(...at(m, o), s) < s.w / 2 - margin);
+      const others = near.near(...at(m, from + GAP), 14), on = (o, margin) => others.some(s => (s.id === r.id || !s.tunnel) && S.distToSegment(...at(m, o), s) < s.w / 2 - margin);
       if (!others.length || on(from + 0.1, 0)) continue;
       let o = from + 0.4; while (o < from + GAP && !on(o, 0)) o += 0.4;
       const ends = [t - 0.1, min(t + 1, len) + 0.1], [e, f] = side > 0 ? ends : ends.reverse(); // face up on both sides
@@ -673,7 +704,11 @@ function* fillGaps(soup, r, near) {
 }
 // `own` is the margin to the street itself, which matters in sharp bends.
 function clearOfOthers(roadGrid, id, p, margin, own = -Infinity) {
-  for (const s of roadGrid.near(...p, 14)) if (S.distToSegment(...p, s) < s.w / 2 + (s.id === id ? own : margin)) return false;
+  const reach = max(14, 12 + margin);
+  for (const s of roadGrid.near(...p, reach)) {
+    if (s.tunnel && s.id !== id) continue;
+    if (S.distToSegment(...p, s) < s.w / 2 + (s.id === id ? own : margin)) return false;
+  }
   return true;
 }
 
@@ -734,7 +769,8 @@ function* addBuildings({ buildings }, put, near, wall, height) {
     });
     if (b.passage) {
       for (const s of b.passage) { // a ceiling and walls along both sides of the street, inside the building
-        const len = hypot(s.bx - s.ax, s.bz - s.az), pieces = Math.ceil(len), ox = (s.bz - s.az) / len * (s.w / 2 + 0.6), oz = (s.ax - s.bx) / len * (s.w / 2 + 0.6);
+        const len = hypot(s.bx - s.ax, s.bz - s.az); if (len < 1e-4) continue;
+        const pieces = Math.ceil(len), ox = (s.bz - s.az) / len * (s.w / 2 + 0.6), oz = (s.ax - s.bx) / len * (s.w / 2 + 0.6);
         for (let k = 0; k < pieces; k++) {
           for (let j = 0; j < 8; j++) { // in small pieces, pulled in to end at the outer walls
             const cell = [[k, j], [k + 1, j], [k + 1, j + 1], [k, j + 1]].map(([t, e]) => [S.lerp(s.ax, s.bx, t / pieces) + ox * (e / 4 - 1), S.lerp(s.az, s.bz, t / pieces) + oz * (e / 4 - 1)]);
@@ -805,16 +841,18 @@ function hipRoof(roof, b, col) {
 const SQUARE = SECTION / 2;
 // Copies `parts` to every spot, grouped into 125 m squares so that squares out of view cost nothing. Far things need neither squares nor shadows.
 function scatter(group, parts, spots, far = false) {
-  const squares = new Map(), m = new THREE.Matrix4(), q = new THREE.Quaternion(), lean = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
-  for (const s of spots) { const k = far ? '' : floor(s.x / SQUARE) + ',' + floor(s.z / SQUARE); squares.set(k, [...squares.get(k) ?? [], s]); }
+  const squares = new Map(), m = new THREE.Matrix4(), q = new THREE.Quaternion(), lean = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), pos = new THREE.Vector3(), scl = new THREE.Vector3();
+  for (const s of spots) { const k = far ? '' : floor(s.x / SQUARE) + ',' + floor(s.z / SQUARE); let list = squares.get(k); if (!list) squares.set(k, list = []); list.push(s); }
   for (const some of squares.values()) for (const part of parts) {
     const mesh = new THREE.InstancedMesh(part.geometry, part.material, some.length);
-    some.forEach((s, i) => {
+    for (let i = 0; i < some.length; i++) {
+      const s = some[i];
       q.setFromAxisAngle(up, s.yaw); if (s.normal) q.premultiply(lean.setFromUnitVectors(up, s.normal));
-      m.compose(new THREE.Vector3(s.x, s.y ?? 0, s.z), q, new THREE.Vector3().setScalar(s.scale ?? 1));
+      pos.set(s.x, s.y ?? 0, s.z); scl.setScalar(s.scale ?? 1);
+      m.compose(pos, q, scl);
       mesh.setMatrixAt(i, m.multiply(part.matrix));
       if (part.tinted) mesh.setColorAt(i, s.color);
-    });
+    }
     mesh.receiveShadow = !far; mesh.castShadow = !far && !part.shaded;
     group.add(mesh);
   }
@@ -826,23 +864,24 @@ function partsOf(model) {
   return parts;
 }
 
-function* addTrees({ i, j, trees, roads, buildings, areas }, add, addLight, addBushes, near, local, wall, urban, height, course) {
+function* addTrees({ i, j, trees, roads, areas }, add, addLight, addBushes, near, walls, wall, urban, height, course, inBuilding) {
+  const xMin = i * SECTION + 1.5, xMax = (i + 1) * SECTION - 1.5, zMin = j * SECTION + 1.5, zMax = (j + 1) * SECTION - 1.5;
   const spots = [...trees], free = (x, z) => {
+    if (x < xMin || x > xMax || z < zMin || z > zMax) return false; // keep trees inside this section so neighbour walls see them
     if (course(x, z, 0.6)) return false;
-    if (max(abs(x - (i + 0.5) * SECTION), abs(z - (j + 0.5) * SECTION)) > SECTION / 2 + SKIRT - 5) return false; // the neighbour's ground
-    for (const s of near.near(x, z, 14)) if (S.distToSegment(x, z, s) < s.w / 2 + 1) return false;
+    for (const s of near.near(x, z, 18)) if (!s.tunnel && S.distToSegment(x, z, s) < s.w / 2 + 2.6) return false;
     if (areas.some(a => a.water && S.inside(a.pts, x, z))) return false;
-    for (const _ of local.near(x, z, 3)) return false;
-    return !buildings.some(b => abs(b.pts[0][0] - x) < 80 && abs(b.pts[0][1] - z) < 80 && S.inside(b.pts, x, z));
+    for (const _ of walls.near(x, z, 3)) return false;
+    return !inBuilding(x, z);
   };
   // Mapped trees are rare, so line some of the streets as well.
-  for (const r of roads) for (let i = 1, along = 0, next = 6; i < r.pts.length; i++) {
+  for (const r of roads) if (!r.tunnel) for (let i = 1, along = 0, next = 6; i < r.pts.length; i++) {
     const a = r.pts[i - 1], b = r.pts[i], d = dir(a, b), len = hypot(b[0] - a[0], b[1] - a[1]);
     if (!d) continue;
     for (; next < along + len; next += 12) for (const side of [-1, 1]) {
       const t = next - along;
       if (rnd() > 0.65 - urban * 0.4) continue;
-      const o = (r.w / 2 + 1.5 + (1 - urban) * rnd() * 6) * side;
+      const o = (r.w / 2 + 2.8 + (1 - urban) * rnd() * 6) * side;
       spots.push([a[0] + d[0] * t - d[1] * o, a[1] + d[1] * t + d[0] * o]);
     }
     along += len;
@@ -873,12 +912,13 @@ function* place(add, parts, spots, far) {
 }
 
 const PARKED_TYPES = ['hatchback', 'hatchback', 'sedan', 'sedan', 'suv', 'van', 'scooter', 'motorcycle'];
-function* addStreetFurniture({ roads }, add, put, course, near, local, wall, urban, height, parked = []) {
+function* addStreetFurniture({ roads }, add, put, course, near, walls, wall, urban, height, parked = [], inBuilding) {
   const lamps = [], covers = new Flat(height);
   const paints = ['#e9ecef', '#d0d4d8', '#7d848b', '#1e2125', '#8f1218', '#1c3f7a', '#5b4636', '#2f5d4a', '#b8b2a6', '#a8422b'].map(c => new THREE.Color(c));
-  // Free of walls, and clear of the race course.
-  const open = ([x, z], r) => { for (const _ of local.near(x, z, r)) return false; return !course(x, z, r * 0.7); };
+  // Free of walls, buildings, and clear of the race course.
+  const open = ([x, z], r) => { if (inBuilding(x, z)) return false; for (const _ of walls.near(x, z, r)) return false; return !course(x, z, r * 0.7); };
   for (const r of roads) {
+    if (r.tunnel) continue;
     let along = 0, nextCar = 10, nextLamp = 14, nextCover = 25, flip = 1;
     for (let i = 1; i < r.pts.length; i++) {
       const a = r.pts[i - 1], b = r.pts[i], d = dir(a, b), len = hypot(b[0] - a[0], b[1] - a[1]);
@@ -904,7 +944,7 @@ function* addStreetFurniture({ roads }, add, put, course, near, local, wall, urb
       for (; nextLamp < along + len; nextLamp += 32, flip = -flip) {
         let o = r.w / 2 + 0.7; while (o < r.w / 2 + 5 && course(...at(nextLamp, flip * o), 0.5)) o += 0.4; // behind the edge of a race course
         const p = at(nextLamp, flip * o);
-        if (urban < 0.25 || !clearOfOthers(near, r.id, p, 1, 0.4) || !open(p, 1.5)) continue; // keep poles clear of parked bumpers
+        if (urban < 0.25 || !clearOfOthers(near, r.id, p, 1, 0.4) || !open(p, 1.5)) continue; // keep poles clear of parked bumpers and trees
         lamps.push({ x: p[0], y: height(...p) - 0.1, z: p[1], yaw: Math.atan2(d[1] * flip, -d[0] * flip) }); // the arm reaches over the road
         wall(p, p);
       }
@@ -926,7 +966,7 @@ function* addStreetFurniture({ roads }, add, put, course, near, local, wall, urb
 
 // Steel rails beside motorways, open wherever another road joins or crosses.
 // Where cones, bins and signs stand; knock.js draws and moves them. Road works: a sign and a row of cones along the edge of the street.
-function findLoose(roads, near, local, course, urban) {
+function findLoose(roads, near, walls, course, urban, inBuilding) {
   const loose = [];
   for (const r of roads) if (!r.tunnel) {
     const total = r.pts.reduce((sum, p, i) => sum + (i ? hypot(p[0] - r.pts[i - 1][0], p[1] - r.pts[i - 1][1]) : 0), 0), plan = [];
@@ -937,7 +977,7 @@ function findLoose(roads, near, local, course, urban) {
       const a = r.pts[i - 1], b = r.pts[i], d = dir(a, b), len = hypot(b[0] - a[0], b[1] - a[1]);
       while (d && plan.length && plan[0][0] <= along + len) {
         const [t, kind, o] = plan.shift(), p = [a[0] + d[0] * (t - along) - d[1] * o, a[1] + d[1] * (t - along) + d[0] * o];
-        if (!clearOfOthers(near, r.id, p, 0.6) || local.near(...p, 0.7).length || kind !== 'cone' && course(...p, 0.5)) continue;
+        if (!clearOfOthers(near, r.id, p, 0.6) || walls.near(...p, 0.7).length || inBuilding(...p) || kind !== 'cone' && course(...p, 0.5)) continue;
         loose.push({ kind, x: p[0], z: p[1], yaw: Math.atan2(d[0], d[1]) + (kind === 'bin' ? Math.sign(o) * -PI / 2 : 0) + (rnd() - 0.5) * 0.3 });
       }
       along += len;
@@ -948,7 +988,7 @@ function findLoose(roads, near, local, course, urban) {
 function* addGuardRails({ roads }, put, near, wall, urban, height) {
   const guard = new Soup(), post = (x, y, z, u, v) => { guard.lift = height(x, z); return guard.vert(x, y, z, u, v); };
   for (const r of roads) {
-    if (!(/motorway/.test(r.type) || (/trunk/.test(r.type) && urban < 0.25))) continue;
+    if (!(/motorway/.test(r.type) || (/trunk/.test(r.type) && urban < 0.25)) || r.tunnel) continue;
     for (let i = 1; i < r.pts.length; i++) {
       const a = r.pts[i - 1], b = r.pts[i], d = dir(a, b), len = hypot(b[0] - a[0], b[1] - a[1]), n = max(1, Math.round(len / 4));
       if (!d) continue;
@@ -974,10 +1014,10 @@ function finishArch(p, y, left, right) {
   const g = c.getContext('2d');
   for (let i = 0; i < 20; i++) for (let j = 0; j < 2; j++) { g.fillStyle = (i + j) % 2 ? '#111' : '#f5f5f5'; g.fillRect(i * 32, j * 32, 32, 32); }
   const check = new THREE.CanvasTexture(c); check.colorSpace = THREE.SRGBColorSpace;
-  const arch = new THREE.Group(), steel = std({ color: 0x33373c, metalness: 0.7, roughness: 0.4 });
+  const arch = new THREE.Group(), steel = std({ color: 0x33373c, metalness: 0.7, roughness: 0.4 }), postGeo = new THREE.CylinderGeometry(0.16, 0.16, 6.2);
   const banner = new THREE.Mesh(new THREE.BoxGeometry(left - right, 1.2, 0.3), std({ map: check, roughness: 0.6 }));
-  banner.position.set((left + right) / 2, 5.6, 0); arch.add(banner);
-  for (const x of [left, right]) { const post = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 6.2), steel); post.position.set(x, 3.1, 0); arch.add(post); }
+  banner.userData.own = true; banner.position.set((left + right) / 2, 5.6, 0); arch.add(banner);
+  for (const x of [left, right]) { const post = new THREE.Mesh(postGeo, steel); post.userData.own = true; post.position.set(x, 3.1, 0); arch.add(post); }
   arch.traverse(o => { o.castShadow = true; });
   arch.position.set(p.x, y, p.z); arch.rotation.y = p.yaw;
   arch.updateMatrixWorld(true);

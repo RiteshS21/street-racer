@@ -104,15 +104,16 @@ export function createTraffic(grid, { left, count, busy, open = () => true, both
     if (s.w < spec.road || !allowed(s, dir) || !open(s)) return;
     const flow = live(x, z, heading(s, dir)), crowd = flow ? 1.3 - flow.level : 0.8;
     if (flow?.closed || rnd() > crowd) return; // slow streets are full streets
-    const t = { spec, side: rnd() < 0.5 ? 1 : -1, path: [{ s, dir, long: long(s), yaw: heading(s, dir) }], along: rnd() * long(s), v: 0, off: 0, lead: 0, kx: 0, kz: 0, kr: 0, spin: 0, stuck: 0, pass: 0, held: 0, tight: 0, bold: 0.85 + rnd() * 0.3, look: rnd(), at: now };
+    const t = { spec, side: rnd() < 0.5 ? 1 : -1, path: [{ s, dir, long: long(s), yaw: heading(s, dir) }], along: rnd() * long(s), v: 0, off: 0, lead: 0, kx: 0, kz: 0, kr: 0, spin: 0, steer: 0, stuck: 0, pass: 0, held: 0, tight: 0, bold: 0.85 + rnd() * 0.3, look: rnd() * 0.99, at: now };
     Object.assign(t, lanePoint(t, 0));
-    if ([me, ...all].some(o => hypot(o.x - t.x, o.z - t.z) < 6 + (o.spec.long + spec.long) / 2)) return;
+    const blockList = traffic.avoid?.length ? [me, ...all, ...traffic.avoid] : [me, ...all];
+    if (blockList.some(o => hypot(o.x - t.x, o.z - t.z) < 6 + ((o.spec?.long ?? 4) + spec.long) / 2)) return;
     t.v = speed(t); all.push(t);
   }
   const live = (...at) => traffic.share === null ? flowAt(traffic.flow, ...at) : null;
   function speed(t) {
-    const { s, yaw } = t.path[0], free = (FREE[kind(s)] ?? 9.5) * t.bold;
-    if (t.checked !== s) { t.checked = s; t.flow = live(t.x, t.z, yaw); }
+    const { s, yaw } = t.path[0], lim = s.limit ? s.limit / 3.6 : (FREE[kind(s)] ?? 9.5), free = lim * t.bold;
+    if (t.checked !== s || t.checkedFlow !== traffic.flow) { t.checked = s; t.checkedFlow = traffic.flow; t.flow = live(t.x, t.z, yaw); }
     return min(t.spec.top * 0.8, traffic.pace * free * (t.flow ? max(0.12, t.flow.level) : max(0.3, 1.05 - 0.4 * traffic.busy)));
   }
   function fill(me, near = 45) { for (let i = 0; i < count * 30 && all.length < count * wanted(); i++) spawn(me, near, 0); }
@@ -121,24 +122,30 @@ export function createTraffic(grid, { left, count, busy, open = () => true, both
 
   // Moves aside within its street: for a horn or a siren behind it, for someone who comes at it, and round someone who stands in its way.
   function dodge(t, dt, racers) {
-    let goal = 0, quick = 2; const round = t.round, gap = 0.4 - t.tight / 2; t.round = t.clear = null; t.calm = 99; t.tight = t.held > 3 || round && t.tight ? 0.5 : 0; // after a while it squeezes past, with two wheels on the kerb
-    for (const o of t.stuck > 2 + t.look * 3 && t.behind ? [...racers, t.behind] : racers) {
+    let goal = 0, quick = 2, bestAhead = Infinity; const round = t.round, gap = 0.4 - t.tight / 2; t.round = t.clear = null; t.calm = 99; t.tight = t.held > 3 || round && t.tight ? 0.5 : 0; // after a while it squeezes past, with two wheels on the kerb
+    const list = t.stuck > 2 + t.look * 3 && t.behind ? [...racers, t.behind] : racers;
+    const scan = traffic.avoid?.length ? [...list, ...traffic.avoid] : list;
+    for (const o of scan) {
       const dx = o.x - t.x, dz = o.z - t.z; if (abs(dx) + abs(dz) > 70) continue;
       const ahead = dx * sin(t.yaw) + dz * cos(t.yaw), same = cos(o.yaw - t.yaw), wide = (t.spec.wide + abs(same) * o.spec.wide + (1 - abs(same)) * o.spec.long) / 2, close = (t.spec.long + o.spec.long) / 2;
       if (ahead < 0 && !(round && ahead > -close - 1 && abs(o.v) < 1)) { // still beside the one it goes round: stays out
-        if ((o.horn || o.beacon) && ahead > (o.beacon ? -45 : -30) && same > 0.7 && abs(dx * cos(t.yaw) - dz * sin(t.yaw)) < 3.5) { const at = lanePoint(t, 0); goal = Math.sign(at.mid) * at.edge - at.mid; t.calm = max(3, speed(t) * 0.6); }
+        if ((o.horn || o.beacon) && ahead > (o.beacon ? -45 : -30) && same > 0.7 && abs(dx * cos(t.yaw) - dz * sin(t.yaw)) < 3.5) { const at = lanePoint(t, 0); goal = Math.sign(at.mid) * at.edge - at.mid; t.calm = max(3, speed(t) * 0.6); bestAhead = 0; }
         continue;
       }
-      if (ahead > 45) continue;
-      const at = lanePoint(t, ahead - t.lead), turn = cos(at.yaw), left = dx - (at.x - t.x), aside = left * turn - (dz - (at.z - t.z)) * sin(at.yaw), there = at.o + aside; // there: how far left of the street's middle it is
+      if (ahead > 45 || ahead >= bestAhead) continue;
+      const at = lanePoint(t, max(0, ahead - t.lead)), turn = cos(at.yaw), left = dx - (at.x - t.x), aside = left * turn - (dz - (at.z - t.z)) * sin(at.yaw), there = at.o + aside; // there: how far left of the street's middle it is
+      if (o.isFoot) { // yield cleanly to pedestrians without swerving onto pavements
+        if (abs(there - at.mid) < wide + 0.6 && ahead < 24 + t.v * 1.4) { t.calm = min(t.calm, max(0, sqrt(6 * max(0, ahead - t.spec.long / 2 - 2.5)))); bestAhead = ahead; }
+        continue;
+      }
       if (cos(o.yaw - at.yaw) < -0.6 && o.v > 4) {
         if (ahead > close + (t.v + o.v) * 2 || abs(there - at.mid) > wide + 0.5) continue;
-        goal = (abs(there - at.mid) < 0.5 ? Math.sign(at.mid) : Math.sign(at.mid - there)) * at.edge - at.mid; t.calm = 4; quick = 5; if (!(t.waits < 0)) { t.waits = -4; traffic.hoots.push(t); }
+        goal = (abs(there - at.mid) < 0.5 ? Math.sign(at.mid) : Math.sign(at.mid - there)) * at.edge - at.mid; t.calm = 4; quick = 5; bestAhead = ahead; if (!(t.waits < 0)) { t.waits = -4; traffic.hoots.push(t); }
       } else if (abs(o.v) < 1 && ahead < 30) { // the nearest way past it that is free
         if (abs(there - at.mid) >= wide + 0.3) { t.clear = o; continue; } // in a bend it may stand before its nose and yet not on its way
         const ways = [there + wide + gap, there - wide - gap].filter(w => abs(w) <= at.edge).sort((a, b) => abs(a - at.mid) - abs(b - at.mid));
         const way = ways.find(w => w * at.mid > 0 || round || !all.some(c => { const x = c.x - t.x, z = c.z - t.z, far = x * sin(t.yaw) + z * cos(t.yaw); return c !== t && c !== o && (c.v > 0.5 || c.look > t.look) && far > 0 && far < ahead + 15 + c.v * 4 && cos(c.yaw - t.yaw) < -0.5 && abs(x * cos(t.yaw) - z * sin(t.yaw)) < 7; }));
-        if (way !== undefined) { goal = way - at.mid; t.round = o; t.calm = 4; }
+        if (way !== undefined) { goal = way - at.mid; t.round = o; t.calm = 4; bestAhead = ahead; }
       }
     }
     t.off += S.clamp(goal - t.off, -quick * dt, quick * dt);
@@ -184,7 +191,7 @@ export function createTraffic(grid, { left, count, busy, open = () => true, both
           const dx = o.x - t.x, dz = o.z - t.z; if (abs(dx) + abs(dz) > view) continue;
           const ahead = dx * f[0] + dz * f[1], aside = abs(dx * f[1] - dz * f[0]), same = cos(o.yaw - t.yaw), room = ahead - t.spec.long / 2 - (abs(same) * o.spec.long + (1 - abs(same)) * o.spec.wide) / 2;
           const cut = sin(t.yaw - o.yaw); // at a crossing: whoever gets there first goes first, and a racer always does
-          if (abs(cut) > 0.5) {
+          if (abs(cut) > 0.5 && !o.isFoot) {
             const mine = (dx * cos(o.yaw) - dz * sin(o.yaw)) / cut, its = (dx * f[1] - dz * f[0]) / cut, stop = mine - (o.spec.wide + t.spec.long) / 2 - 1, when = mine / max(2, t.v), then = its / max(0.1, o.v);
             if (stop > 0 && its > 0 && abs(when - then) < 1 + (t.spec.long + o.spec.long) / 2 / max(3, t.v) && (then < when || way !== all)) want = min(want, sqrt(6 * stop));
           }
@@ -195,14 +202,22 @@ export function createTraffic(grid, { left, count, busy, open = () => true, both
       };
       if (t.round && t.tight) want = min(want, 1.8); // squeezes past at walking pace
       const freely = want; blocked(racers, 5); const alone = want; t.held = freely > 1 && alone < 0.5 && t.v < 1 ? t.held + dt : 0;
-      t.waits = t.waits < 0 || (freely > 2 && alone < 0.5 && t.v < 1) ? (t.waits ?? 0) + dt : 0; // a racer is in the way: it hoots
-      if (t.waits > 1.5 + t.look * 2) { t.waits = -4; traffic.hoots.push(t); } if (t.pass <= 0) blocked(all, 1.6);
+      const footBlocker = t.behind?.isFoot;
+      t.waits = t.waits < 0 || (!footBlocker && freely > 2 && alone < 0.5 && t.v < 1) ? (t.waits ?? 0) + dt : 0; // a racer is in the way: it hoots
+      if (!footBlocker && t.waits > 1.5 + t.look * 2) { t.waits = -4; traffic.hoots.push(t); }
+      if (t.pass <= 0) { blocked(all, 1.6); if (traffic.avoid?.length) blocked(traffic.avoid, 2.0); }
       // Two that wait for each other would wait for ever, so after a while one edges past.
-      t.stuck = t.v < 0.4 && alone > 1 ? t.stuck + dt : 0; t.pass = t.stuck > 3 + t.look * 4 && !(t.behind?.pass > 0) ? 2.5 : t.pass - dt;
-      t.dazed = max(0, (t.dazed ?? 0) - dt); if (hypot(t.kx, t.kz) > 1.5) t.dazed = 2.5; if (t.dazed) want = 0;
+      t.stuck = t.v < 0.4 && alone > 1 ? t.stuck + dt : 0;
+      if (t.stuck > 3 + t.look * 4 && !(t.behind?.pass > 0)) { t.pass = 2.5; t.stuck = 0; } else t.pass = max(0, t.pass - dt);
+      const hitMag = hypot(t.kx, t.kz);
+      t.dazed = max(0, (t.dazed ?? 0) - dt);
+      if (hitMag > 1.5) { if (!t.dazed) t.v *= 0.7; t.dazed = 2.5; }
+      if (t.dazed) want = 0;
 
       t.v = max(0, t.v + S.clamp(want - t.v, -7 * dt, min(2.6, t.spec.power * 0.5 / t.spec.mass / max(2, t.v)) * dt));
-      const turn = S.clamp(2 * sin(S.clamp(bend, -1.5, 1.5)) / max(gap, 0.5), -1 / (t.spec.long * 0.95), 1 / (t.spec.long * 0.95)); t.turn = turn * t.v;
+      const curv = S.clamp(2 * sin(S.clamp(bend, -1.5, 1.5)) / max(gap, 0.5), -1 / (t.spec.long * 0.95), 1 / (t.spec.long * 0.95));
+      t.turn = curv * t.v;
+      t.steer = S.clamp(curv * t.spec.long * 0.8, -0.5, 0.5);
       t.yaw += (t.turn + t.kr) * dt;
       t.x += (sin(t.yaw) * t.v + t.kx) * dt; t.z += (cos(t.yaw) * t.v + t.kz) * dt; t.spin += t.v * dt;
       const fade = exp(-2.2 * dt); t.kx *= fade; t.kz *= fade; t.kr *= fade;

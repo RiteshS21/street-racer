@@ -42,24 +42,45 @@ const clearGlass = mat => {
 };
 const flipped = wheels => wheels.every(w => w[4] === 0); // one wheel model for both sides: turned round on the right
 
-// One racer: { root, tilt, wheels: [{ turn, radius, front }] }
+// Dispose only geometries/materials/textures owned by a single view (never shared GLB source assets).
+export function disposeView(view) {
+  if (!view?.root) return;
+  const mats = new Set(), texs = new Set(), geos = new Set();
+  view.root.traverse(o => {
+    if (o.userData?.ownGeo && o.geometry && !geos.has(o.geometry)) { geos.add(o.geometry); o.geometry.dispose(); }
+    if (o.userData?.ownMat && o.material) {
+      const list = Array.isArray(o.material) ? o.material : [o.material];
+      for (const m of list) {
+        if (m.userData?.ownMap && m.map && !texs.has(m.map)) { texs.add(m.map); m.map.dispose(); }
+        if (!mats.has(m)) { mats.add(m); m.dispose(); }
+      }
+    }
+  });
+}
+
+// One racer: { root, tilt, wheels: [{ turn, radius, front }], occupants, rider }
 export async function makeView(spec, color, opts = {}) {
   const root = new THREE.Group(), tilt = new THREE.Group(), wheels = [], source = await load(spec.id, FILES[spec.id]); root.add(tilt);
+  let rider = null;
   if (spec.id === 'sports') {
     const model = source.clone(); tilt.add(model);
-    model.getObjectByName('body').material = paint(color);
+    const body = model.getObjectByName('body');
+    if (body) { body.material = paint(color); body.userData.ownMat = true; }
     const glass = model.getObjectByName('glass');
-    glass.material = clearGlass(new THREE.MeshPhysicalMaterial({ clearcoat: 1 }));
-    glass.renderOrder = 2;
-    model.traverse(o => { o.castShadow = /^(body|tire|glass)/.test(o.name); }); // the rest is hidden inside that outline
+    if (glass) {
+      glass.material = clearGlass(new THREE.MeshPhysicalMaterial({ clearcoat: 1 }));
+      glass.userData.ownMat = true;
+      glass.renderOrder = 2;
+    }
+    model.traverse(o => { o.castShadow = /^(body|tire)/.test(o.name); o.receiveShadow = /^(body|tire|glass|main)/.test(o.name) || o.isMesh; });
     for (const n of ['fl', 'fr', 'rl', 'rr']) wheels.push({ turn: model.getObjectByName('wheel_' + n), radius: 0.384, front: n[0] === 'f' });
   } else {
     const add = (name, model = source) => { const o = model.getObjectByName(name)?.clone(); if (o) { o.castShadow = o.receiveShadow = true; tilt.add(o); } return o; };
     add('main');
     const glass = add('glass');
-    if (glass) { glass.material = clearGlass(glass.material); glass.castShadow = false; glass.renderOrder = 2; }
-    const body = add('paint'); if (body) body.material = paint(color, body.material);
-    if (RIDERS[spec.id]) add('rider', await load('rider ' + spec.id, RIDERS[spec.id]));
+    if (glass) { glass.material = clearGlass(glass.material); glass.userData.ownMat = true; glass.castShadow = false; glass.renderOrder = 2; }
+    const body = add('paint'); if (body) { body.material = paint(color, body.material); body.userData.ownMat = true; }
+    if (RIDERS[spec.id] && opts.rider !== false) rider = add('rider', await load('rider ' + spec.id, RIDERS[spec.id]));
     const places = source.userData.wheels, turned = flipped(places);
     for (const [x, y, z, radius, i] of places) {
       const wheel = source.getObjectByName('wheel_' + i).clone(), turn = new THREE.Group(); wheel.castShadow = true;
@@ -67,20 +88,37 @@ export async function makeView(spec, color, opts = {}) {
       turn.add(wheel); turn.position.set(x, y, z); tilt.add(turn); wheels.push({ turn, radius, front: z > 0 && z > places[0][2] - 0.2 });
     }
   }
-  const occupants = addOccupants(tilt, spec, { left: !!opts.left, police: !!opts.police, racer: opts.racer !== undefined ? !!opts.racer : !opts.police, seed: opts.seed ?? 0.42 });
+  const occupants = opts.empty ? null : addOccupants(tilt, spec, { left: !!opts.left, police: !!opts.police, driverOnly: !!opts.driverOnly, racer: opts.racer !== undefined ? !!opts.racer : !opts.police, seed: opts.seed ?? 0.42 });
   for (const w of wheels) w.turn.rotation.order = 'YXZ';
-  return { root, tilt, wheels, occupants, spin: 0, up: new THREE.Vector3(0, 1, 0) };
+  return { root, tilt, wheels, occupants, rider, spin: 0, up: new THREE.Vector3(0, 1, 0) };
 }
 
-// A police car: the SUV in white, with a lamp bar on the roof, lettering on both sides, and two uniformed officers inside.
-export async function makePolice(spec, left = false) {
-  const view = await makeView(spec, 0xf4f6f8, { police: true, left, seed: 0.1 }), c = document.createElement('canvas'), g = c.getContext('2d'); c.width = 512; c.height = 96;
+let policeAssets = null;
+function getPoliceAssets() {
+  if (policeAssets) return policeAssets;
+  const c = document.createElement('canvas'), g = c.getContext('2d'); c.width = 512; c.height = 96;
   g.fillStyle = '#12326e'; g.fillRect(0, 0, 512, 96); g.fillStyle = '#fff'; g.font = '700 74px Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('POLICE', 256, 52);
   const map = new THREE.CanvasTexture(c); map.colorSpace = THREE.SRGBColorSpace;
-  const box = (w, h, d, material, x, y, z) => { const o = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material); o.position.set(x, y, z); view.tilt.add(o); return o; };
-  const lamp = color => new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.5, roughness: 0.2 });
-  box(1.15, 0.05, 0.26, new THREE.MeshStandardMaterial({ color: 0x15171a, roughness: 0.6 }), 0, spec.tall + 0.03, 0); box(0.5, 0.12, 0.22, lamp(0xc80d14), -0.3, spec.tall + 0.11, 0); box(0.5, 0.12, 0.22, lamp(0x1240d0), 0.3, spec.tall + 0.11, 0);
-  for (const side of [-1, 1]) { const o = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 0.32), new THREE.MeshStandardMaterial({ map, roughness: 0.5 })); o.position.set(side * (spec.wide / 2 + 0.012), spec.tall * 0.48, 0); o.rotation.y = side * Math.PI / 2; view.tilt.add(o); }
+  policeAssets = {
+    barGeo: new THREE.BoxGeometry(1.15, 0.05, 0.26),
+    lampGeo: new THREE.BoxGeometry(0.5, 0.12, 0.22),
+    decalGeo: new THREE.PlaneGeometry(1.7, 0.32),
+    barMat: new THREE.MeshStandardMaterial({ color: 0x15171a, roughness: 0.6 }),
+    redMat: new THREE.MeshStandardMaterial({ color: 0xc80d14, emissive: 0xc80d14, emissiveIntensity: 0.6, roughness: 0.2 }),
+    blueMat: new THREE.MeshStandardMaterial({ color: 0x1240d0, emissive: 0x1240d0, emissiveIntensity: 0.6, roughness: 0.2 }),
+    decalMat: new THREE.MeshStandardMaterial({ map, roughness: 0.5 }),
+  };
+  return policeAssets;
+}
+// A police car: the SUV in white, with a lamp bar on the roof, lettering on both sides, and two uniformed officers inside.
+export async function makePolice(spec, left = false) {
+  const view = await makeView(spec, 0xf4f6f8, { police: true, left, seed: 0.1 }), a = getPoliceAssets();
+  const put = (geo, mat, x, y, z) => { const o = new THREE.Mesh(geo, mat); o.position.set(x, y, z); view.tilt.add(o); return o; };
+  put(a.barGeo, a.barMat, 0, spec.tall + 0.03, 0);
+  const red = put(a.lampGeo, a.redMat, -0.3, spec.tall + 0.11, 0);
+  const blue = put(a.lampGeo, a.blueMat, 0.3, spec.tall + 0.11, 0);
+  for (const side of [-1, 1]) { const o = put(a.decalGeo, a.decalMat, side * (spec.wide / 2 - 0.035), spec.tall * 0.48, 0); o.rotation.y = side * Math.PI / 2; }
+  view.barLights = { red, blue };
   return view;
 }
 
@@ -91,6 +129,7 @@ const PARKED_IDS = ['hatchback', 'sedan', 'suv', 'van', 'scooter', 'motorcycle']
 
 function buildInstanced(source, rider, places, kind, room, group) {
   const parts = [], drawn = new Map(), turned = flipped(places), up = new THREE.Vector3(0, 1, 0);
+  const frontZ = places.length ? Math.max(...places.map(w => w[2])) - 0.2 : 0;
   const add = (o, wheel) => {
     if (!o) return;
     const same = drawn.get(o); if (same) { parts.push({ ...same, wheel, at: same.of.n++ }); return; } // the wheels of a car are one drawing call
@@ -107,14 +146,14 @@ function buildInstanced(source, rider, places, kind, room, group) {
   if (rider) add(rider.getObjectByName('rider' + kind));
   for (const [x, y, z, radius, i] of places) {
     const o = source.getObjectByName(`wheel_${i}${kind}`), own = new THREE.Matrix4().compose(new THREE.Vector3(), turned && x < 0 ? new THREE.Quaternion().setFromAxisAngle(up, Math.PI) : new THREE.Quaternion(), o.scale);
-    add(o, { x, y, z, radius, own });
+    add(o, { x, y, z, radius, own, front: z > 0 && z > frontZ });
   }
   return parts;
 }
 
 // The whole traffic: one draw per part of each vehicle type, however many there are.
 export function makeFleet(most) {
-  const group = new THREE.Group(), occupants = makeOccupantFleet(most * 6), types = new Map(), every = [], m = new THREE.Matrix4(), base = new THREE.Matrix4(), q = new THREE.Quaternion(), r = new THREE.Quaternion(), p = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1), up = new THREE.Vector3(0, 1, 0), right = new THREE.Vector3(1, 0, 0), front = new THREE.Vector3(0, 0, 1), normal = new THREE.Vector3();
+  const group = new THREE.Group(), occupants = makeOccupantFleet(most * 8), types = new Map(), every = [], m = new THREE.Matrix4(), base = new THREE.Matrix4(), q = new THREE.Quaternion(), r = new THREE.Quaternion(), rSteer = new THREE.Quaternion(), p = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1), up = new THREE.Vector3(0, 1, 0), right = new THREE.Vector3(1, 0, 0), front = new THREE.Vector3(0, 0, 1), normal = new THREE.Vector3();
   group.add(occupants.group);
   let loadJob = null;
   function loadAll() {
@@ -136,12 +175,20 @@ export function makeFleet(most) {
       if (eye && (t.x - eye.x) * Math.sin(yaw) + (t.z - eye.z) * Math.cos(yaw) < -60) continue; // so far behind the camera that not even its shadow shows
       const { light, full } = entry, [h, sx, sz] = ground(t.x, t.z), parts = eye && dist < 28 && full[0].mesh.count < NEAR ? full : light, n = parts[0].mesh.count; if (parts === light && n === most) continue;
       q.setFromUnitVectors(up, normal.set(-sx, 1, -sz).normalize()).multiply(r.setFromAxisAngle(up, t.yaw));
-      if (t.spec.lean) { t.tip = -Math.atan((t.turn ?? 0) * t.v / 9.81); q.multiply(r.setFromAxisAngle(front, t.tip)); }
+      if (t.spec.lean) {
+        const goal = Math.max(-0.52, Math.min(0.52, -Math.atan((t.turn ?? 0) * t.v / 9.81)));
+        t.tip = (t.tip ?? 0) + (goal - (t.tip ?? 0)) * 0.18;
+        q.multiply(r.setFromAxisAngle(front, t.tip));
+      }
       base.compose(p.set(t.x, h + 0.02, t.z), q, one);
       if (!eye || dist < 130) occupants.addVehicle(base, t.spec, t.look, left);
       const palette = ONLY[t.spec.id] ?? COLORS;
       for (const { mesh, matrix, wheel, tinted, at, of } of parts) {
-        if (wheel) m.compose(p.set(wheel.x, wheel.y, wheel.z), r.setFromAxisAngle(right, t.spin / wheel.radius), one).multiply(wheel.own).premultiply(base); else m.multiplyMatrices(base, matrix);
+        if (wheel) {
+          r.setFromAxisAngle(right, t.spin / wheel.radius);
+          if (wheel.front && t.steer) { rSteer.setFromAxisAngle(up, t.steer); r.premultiply(rSteer); }
+          m.compose(p.set(wheel.x, wheel.y, wheel.z), r, one).multiply(wheel.own).premultiply(base);
+        } else m.multiplyMatrices(base, matrix);
         mesh.setMatrixAt(n * of.n + at, m); if (tinted) mesh.setColorAt(n, palette[Math.floor(t.look * palette.length)]);
         mesh.count = (n + 1) * of.n;
       }

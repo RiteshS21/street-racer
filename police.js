@@ -9,12 +9,18 @@ export const limitOf = s => s.limit || USUAL[s.type.replace('_link', '')] || 40;
 const CRUMB = 3, SIGHT = 140, CAUGHT = 3, HIDE = [8, 10, 12], NERVE = [0.5, 0.58, 0.66]; // metres between two points of a way; metres they can see; seconds of standing still; by level: seconds out of sight to get away, share of the grip used in bends
 const suv = vehicle('suv'), far = (a, b) => hypot(a.x - b.x, a.z - b.z);
 // As strong as the player's own vehicle and the weather allow, so that a rickshaw has a chance too.
-const patrol = me => ({ ...suv, power: S.clamp(1.1 * me.power / me.mass, 50, 220) * suv.mass, grip: min(2, me.grip * 1.05), top: S.clamp(me.top * 1.05, 20, 70), quick: 6 });
+const patrol = me => {
+  const base = me && me.power > 1000 && me.mass > 100 ? me : suv;
+  const top = S.clamp(base.top * 1.05, 22, 70);
+  const power = S.clamp(1.1 * base.power / base.mass, 50, 220) * suv.mass;
+  return { ...suv, power, drag: power / (top ** 3), grip: min(2, base.grip * 1.05), top, quick: 6 };
+};
 
 export function createPolice(walls, left, grid = new S.SegmentGrid(), rnd = Math.random) {
-  let trail = [], first = 0, known = 0, fast = 0, wrong = 0, against = 0, allowed = 0, calm = 0, pushed = 0, risen = 0, wait = 0, long = 0, still = 0, gone = 0, alone = 0; // first: number of the oldest point kept, known: of the last one the police saw
-  const police = { cars: [], level: 0, offences: [], caught: false, news: '', warning: '', seen: true, hidden: 0, held: 0, step, report, clear }; // hidden, held: 0 to 1, how close the player is to getting away or being caught
-  function clear() { trail = []; first = known = fast = wrong = against = allowed = calm = pushed = risen = wait = long = still = gone = alone = 0; police.cars.length = 0; Object.assign(police, { level: 0, offences: [], caught: false, news: '', warning: '', seen: true, hidden: 0, held: 0 }); }
+  let trail = [], first = 0, known = 0, fast = 0, wrong = 0, against = 0, allowed = 0, calm = 0, crashCalm = 0, pushed = 0, risen = 0, wait = 0, long = 0, still = 0, gone = 0, alone = 0; // first: number of the oldest point kept, known: of the last one the police saw
+  const police = { cars: [], level: 0, offences: [], caught: false, news: '', warning: '', seen: true, hidden: 0, held: 0, unit: 'km/h', step, report, clear, resetBust() { still = 0; police.held = 0; }, refreshSpecs(spec) { const p = patrol(spec); for (const c of police.cars) c.spec = p; } }; // hidden, held: 0 to 1, how close the player is to getting away or being caught
+  const fmtSpeed = kmh => police.unit === 'mph' ? `${Math.round(kmh * 0.621371)} mph` : `${Math.round(kmh)} km/h`;
+  function clear() { trail = []; first = known = fast = wrong = against = allowed = calm = crashCalm = pushed = risen = wait = long = still = gone = alone = 0; police.cars.length = 0; Object.assign(police, { level: 0, offences: [], caught: false, news: '', warning: '', seen: true, hidden: 0, held: 0 }); }
   function report(kind, words) {
     const again = police.offences.find(o => o.kind === kind);
     if (again && kind !== 'crash') return;
@@ -28,30 +34,32 @@ export function createPolice(walls, left, grid = new S.SegmentGrid(), rnd = Math
   }
   function judge(dt, me, street, bump, other) {
     if (me.isFoot) { fast = wrong = against = 0; police.warning = ''; return; }
-    const v = hypot(me.vx, me.vy); calm = max(0, calm - dt); pushed = max(0, pushed - dt); police.warning = '';
+    const v = hypot(me.vx, me.vy); calm = max(0, calm - dt); crashCalm = max(0, crashCalm - dt); pushed = max(0, pushed - dt); police.warning = '';
     const careful = other && other.v > 0.5 && abs(sin(other.yaw - me.yaw)) > 0.2 && !fast && !wrong && !against; // someone who comes across the way of a driver who keeps to the law is to blame
-    if (bump > 4 && !careful && calm < 3 && !pushed) { report('crash', 'You hit another vehicle'); calm = 5; }
-    if (!street || calm > 0) { fast = wrong = against = 0; return; }
-    const limit = limitOf(street), along = atan2(street.bx - street.ax, street.bz - street.az), same = cos(along - me.yaw), going = me.vx > 4 && abs(same) > 0.8;
+    if (bump > 4 && !careful && calm <= 0 && crashCalm <= 0 && !pushed) { report('crash', 'You hit another vehicle'); crashCalm = 5; }
+    const limit = street ? limitOf(street) : 40;
     allowed = max(limit, allowed - 9 * dt); // behind a sign with a lower limit there is time to brake
+    if (!street || calm > 0) { fast = wrong = against = 0; return; }
+    const along = atan2(street.bx - street.ax, street.bz - street.az), same = cos(along - me.yaw), going = abs(me.vx) > 4 && abs(same) > 0.8;
     fast = v * 3.6 > allowed + 10 ? fast + dt : max(0, fast - 2 * dt);
-    if (fast > 2.5) { report('fast', `Speeding: ${Math.round(v * 3.6)} km/h where ${limit} is allowed`); fast = 0; }
-    against = going && street.oneway && same * street.oneway < 0 ? against + dt : 0;
+    if (fast > 2.5) { report('fast', `Speeding: ${fmtSpeed(v * 3.6)} where ${fmtSpeed(limit)} is allowed`); fast = 0; }
+    const dirSign = me.vx >= 0 ? 1 : -1;
+    against = going && street.oneway && same * dirSign * street.oneway < 0 ? against + dt : 0;
     if (against > 0.8 && lawful(me)) against = 0;
     if (against > 3) { report('against', 'Wrong way in a one-way street'); against = 0; }
     // Which side of the middle; overtaking is allowed, staying there is not.
     const yaw = same > 0 ? along : along + PI, side = (me.x - street.ax) * cos(yaw) - (me.z - street.az) * sin(yaw), keep = left() ? 'left' : 'right';
-    wrong = going && !street.oneway && street.w >= 6 && (left() ? -side : side) > 1 ? wrong + dt : max(0, wrong - 2 * dt);
+    wrong = me.vx > 4 && abs(same) > 0.8 && !street.oneway && street.w >= 6 && (left() ? -side : side) > 1 ? wrong + dt : max(0, wrong - 2 * dt);
     if (wrong > 5) { report('side', `Driving on the wrong side: keep ${keep} here`); wrong = 0; }
     const due = kind => !police.offences.some(o => o.kind === kind); // during a chase only what would be a new offence
-    police.warning = against > 0.8 && due('against') ? 'Wrong way: this is a one-way street' : wrong > 2 && due('side') ? `Keep ${keep}` : fast > 0.4 && due('fast') ? `Slow down: ${limit} km/h here` : '';
+    police.warning = against > 0.8 && due('against') ? 'Wrong way: this is a one-way street' : wrong > 2 && due('side') ? `Keep ${keep}` : fast > 0.4 && due('fast') ? `Slow down: ${fmtSpeed(limit)} here` : '';
   }
 
   /* ---------- streets ---------- */
   function sees(a, b, reach = SIGHT) { // no wall in between
     const l = far(a, b); if (l < 1e-4) return true; if (l > reach) return false;
     const dx = (b.x - a.x) / l, dz = (b.z - a.z) / l, side = (px, pz, ux, uz, x, z) => ux * (z - pz) - uz * (x - px);
-    for (let d = 0; d < l; d += 10) for (const s of walls.near(a.x + dx * d, a.z + dz * d, 8)) {
+    for (let d = 0; d <= l; d = d === l ? l + 1 : min(l, d + 10)) for (const s of walls.near(a.x + dx * d, a.z + dz * d, 10)) {
       if (s.low || side(a.x, a.z, dx, dz, s.ax, s.az) * side(a.x, a.z, dx, dz, s.bx, s.bz) >= 0) continue;
       const ux = s.bx - s.ax, uz = s.bz - s.az; if (side(s.ax, s.az, ux, uz, a.x, a.z) * side(s.ax, s.az, ux, uz, b.x, b.z) < 0) return false;
     }
@@ -107,7 +115,7 @@ export function createPolice(walls, left, grid = new S.SegmentGrid(), rnd = Math
       break; // one search in a frame is enough
     }
     if (!p || police.cars.some(c => far(c, p) < 8)) return;
-    police.cars.push(Object.assign(S.newCar(p.x, p.z, yaw, patrol(me.spec)), { vx: min(hypot(me.vx, me.vy), way ? 15 : 35), v: 0, kx: 0, kz: 0, kr: 0, at: at + 1, way, role, think: 1.5, look: 0, sight: false, stuck: 0, beacon: true, slot: role % 2 ? 1 : -1 })); wait = 5;
+    police.cars.push(Object.assign(S.newCar(p.x, p.z, yaw, patrol(me.spec)), { vx: min(hypot(me.vx, me.vy), way ? 15 : 35), v: 0, kx: 0, kz: 0, kr: 0, at: at + 1, way, role, think: 1.5, look: 0, sight: false, stuck: 0, dodge: 0, beacon: true, slot: role % 2 ? 1 : -1 })); wait = 5;
   }
   function plan(c, dt, me, street) { // which way to go: `way`, or the player's own trail where that is null
     c.think -= dt; const arrived = c.way && c.at >= c.way.length - 2, take = way => { c.way = way; c.at = 0; c.think = 1.5; };
@@ -116,7 +124,7 @@ export function createPolice(walls, left, grid = new S.SegmentGrid(), rnd = Math
       if (c.way ? arrived && c.think < 0 : c.at >= known - 2) { const p = crumb(known), a = rnd() * 6.3, r = 40 + rnd() * 90; take(route(c, { x: p.x + sin(a) * r, z: p.z + cos(a) * r }) ?? c.way); }
     } else if (c.think < 0 && (c.role || c.way)) take(route(c, c.role ? ahead(me, street, 40 + 4 * abs(me.vx)) : me) ?? c.way);
   }
-  function drive(c, dt, me, traffic, street) {
+  function drive(c, dt, me, traffic, street, ground) {
     const v = hypot(c.vx, c.vy), gap = far(me, c), mine = hypot(me.vx, me.vy), reach = 5 + v * 0.4, { level } = police; c.hit = 0;
     if ((c.look -= dt) < 0) { c.look = 0.15; c.sight = sees(c, me); }
     plan(c, dt, me, street);
@@ -138,13 +146,15 @@ export function createPolice(walls, left, grid = new S.SegmentGrid(), rnd = Math
     let dodge = 0;
     for (const t of traffic) { // round the vehicles in the way
       const dx = t.x - c.x, dz = t.z - c.z, before = dx * sin(c.yaw) + dz * cos(c.yaw), aside = dx * cos(c.yaw) - dz * sin(c.yaw);
-      if (before > 0 && before < 8 + v * 0.9 && abs(aside) < (t.spec.wide + c.spec.wide) / 2 + 0.4) dodge = aside > 0 ? -2.6 : 2.6;
+      if (before > 0 && before < 8 + v * 0.9 && abs(aside) < (t.spec.wide + c.spec.wide) / 2 + 0.4) dodge = abs(aside) < 0.35 && c.dodge ? c.dodge : (aside > 0 ? -2.6 : 2.6);
     }
+    c.dodge = dodge;
     const err = S.wrap(atan2(goal.x + cos(c.yaw) * dodge - c.x, goal.z - sin(c.yaw) * dodge - c.z) - c.yaw), back = c.stuck > 1.2 && c.stuck < 2.4;
     if (abs(err) > 1) want = min(want, 5);
-    S.stepCar(c, back ? { gas: 0, brake: 1, steer: -S.clamp(err * 3, -1, 1), handbrake: false } : { gas: c.vx < want ? 1 : 0, brake: c.vx > want + (want ? 1.5 : 0.3) ? 1 : 0, steer: S.clamp(err * 2.5, -1, 1), handbrake: false }, true, dt);
+    const g = ground ? ground(c) : null;
+    S.stepCar(c, back ? { gas: 0, brake: 1, steer: -S.clamp(err * 3, -1, 1), handbrake: false } : { gas: c.vx < want ? 1 : 0, brake: c.vx > want + (want ? 1.5 : 0.3) ? 1 : 0, steer: S.clamp(err * 2.5, -1, 1), handbrake: false }, g ? g.onRoad : true, dt, g?.slope ?? 0, g?.side ?? 0);
     S.collideWalls(c, walls);
-    c.stuck = v < 1.5 && gap > room + 3 && !stop || back ? c.stuck + dt : 0;
+    c.stuck = v < 1.5 && gap > room + 3 && !stop && !back ? c.stuck + dt : 0;
     if (c.stuck > 5) { c.stuck = 0; if (!inView(me, c)) c.gone = true; } // another one comes
     if (![c.x, c.z, c.yaw, c.vx].every(Number.isFinite)) c.gone = true;
     return gap;
@@ -156,24 +166,33 @@ export function createPolice(walls, left, grid = new S.SegmentGrid(), rnd = Math
   }
 
   // hit: how hard the player ran into someone in the traffic just now, in m/s, and who that was
-  function step(dt, me, street, hit, traffic, other) {
+  function step(dt, me, street, hit, traffic, other, ground) {
     if (police.caught) return;
     follow(me); judge(dt, me, street, hit, other);
     if (!police.level) return;
-    let near = Infinity; const { cars } = police;
-    for (const c of cars) near = min(near, drive(c, dt, me, traffic, street));
+    let nearSeen = Infinity; const { cars } = police;
+    for (const c of cars) { const gap = drive(c, dt, me, traffic, street, ground); if (c.sight) nearSeen = min(nearSeen, gap); }
     police.cars = cars.filter(c => !c.gone);
-    police.cars.forEach((c, i) => { const was = me.hit; me.hit = 0; bump(me, c); if (me.hit) pushed = 2; me.hit = max(was, me.hit); for (const o of police.cars.slice(i + 1)) bump(c, o); for (const t of traffic) if (abs(t.x - c.x) + abs(t.z - c.z) < 18) S.collideTraffic(c, t); c.v = c.vx; });
+    police.cars.forEach((c, i) => {
+      const was = me.hit, wasOwn = me.ownHit; me.hit = 0; bump(me, c);
+      if (me.hit && !me.ownHit) pushed = 2;
+      if (was > me.hit) { me.hit = was; me.ownHit = wasOwn; }
+      for (const o of police.cars.slice(i + 1)) bump(c, o);
+      for (const t of traffic) if (abs(t.x - c.x) + abs(t.z - c.z) < 18) S.collideTraffic(c, t);
+      c.v = c.vx;
+    });
     if ((fresh -= dt) < 0) { fresh = 10; joins[1].clear(); joins[-1].clear(); }
     wait -= dt; risen -= dt; gone = police.cars.some(c => c.sight) ? 0 : police.cars.length ? gone + dt : min(gone, 0);
     alone = !police.cars.length ? alone + dt : 0;
     if (alone > 15) { clear(); police.news = 'You got away'; calm = 6; return; }
-    police.seen = gone < 1; if (police.seen) { known = first + trail.length - 1; long += dt; } // for a moment they still know which way the player went
+    police.seen = gone < 1; if (police.seen) { known = first + trail.length - 1; if (police.cars.length) long += dt; } // for a moment they still know which way the player went
     if (long > 30) { long = 0; police.level = min(3, police.level + 1); }
     police.hidden = police.seen ? 0 : min(1, gone / HIDE[police.level - 1]);
     if (police.hidden === 1) { clear(); police.news = 'You got away'; calm = 6; return; }
     if (police.seen && police.cars.length < police.level && wait < 0) spawn(me, street);
-    still = near < me.spec.long / 2 + 11 + max(0, me.spec.tall - 1.6) && police.seen && hypot(me.vx, me.vy) < 3 ? still + dt : 0; police.held = min(1, still / CAUGHT);
+    const bustDist = me.isFoot ? 5.5 : me.spec.long / 2 + 11 + max(0, me.spec.tall - 1.6);
+    const bustSpeed = me.isFoot ? 1.0 : 3;
+    still = nearSeen < bustDist && police.seen && hypot(me.vx, me.vy) < bustSpeed ? still + dt : 0; police.held = min(1, still / CAUGHT);
     if (still > CAUGHT) police.caught = true;
   }
   return police;

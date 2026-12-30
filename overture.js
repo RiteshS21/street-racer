@@ -20,7 +20,15 @@ function remember(key, get) {
   return hit;
 }
 // PMTiles takes no signal for its first request, so a stalled one would hold up the game for ever.
-const until = (signal, work) => Promise.race([work, new Promise((_, fail) => { signal.throwIfAborted(); signal.addEventListener('abort', () => fail(signal.reason), { once: true }); })]);
+const until = (signal, work) => {
+  signal.throwIfAborted();
+  let onAbort;
+  return Promise.race([
+    work,
+    new Promise((_, fail) => { onAbort = () => fail(signal.reason); signal.addEventListener('abort', onAbort, { once: true }); }),
+  ]).finally(() => { if (onAbort) signal.removeEventListener('abort', onAbort); });
+};
+const parseArray = raw => { if (!raw) return []; try { const v = JSON.parse(raw); return Array.isArray(v) ? v : []; } catch { return []; } };
 async function findRelease(signal) {
   const list = await fetch(STORE + '?list-type=2&prefix=tiles/&delimiter=/', { signal });
   if (!list.ok) throw new Error(`Overture Maps: ${list.status}`);
@@ -50,8 +58,14 @@ export async function fetchTown(lat, lon, radius, signal) {
     for (const tile of await Promise.all(jobs)) if (tile) read(...tile, toMap);
   }
   const nearby = g => {
-    const la = g.map(p => p.lat), lo = g.map(p => p.lon);
-    return Math.min(...la) < lat + dLat && Math.max(...la) > lat - dLat && Math.min(...lo) < lon + dLon && Math.max(...lo) > lon - dLon;
+    if (!g.length) return false;
+    let minLa = Infinity, maxLa = -Infinity, minLo = Infinity, maxLo = -Infinity;
+    for (let i = 0; i < g.length; i++) {
+      const p = g[i];
+      if (p.lat < minLa) minLa = p.lat; if (p.lat > maxLa) maxLa = p.lat;
+      if (p.lon < minLo) minLo = p.lon; if (p.lon > maxLo) maxLo = p.lon;
+    }
+    return minLa < lat + dLat && maxLa > lat - dLat && minLo < lon + dLon && maxLo > lon - dLon;
   };
   const elements = [], buildings = new Map(), nodes = { next: 1, joints: new Map(), cuts: new Map() };
   await Promise.all([
@@ -63,6 +77,7 @@ export async function fetchTown(lat, lon, radius, signal) {
     }),
     theme('buildings', (layers, x, y, toMap) => {
       for (const [f, rings] of shapes(layers.building, x, y)) {
+        if (!rings[0]?.length) continue;
         const p = f.properties, geometry = rings[0].map(toMap), area = size(rings[0]), key = p.id + ',' + rings.part;
         // A building on a tile edge comes twice and one copy may be cut off: keep the larger.
         if (p.is_underground || !nearby(geometry) || buildings.get(key)?.area >= area) continue;
@@ -72,6 +87,7 @@ export async function fetchTown(lat, lon, radius, signal) {
     }),
     theme('base', (layers, x, y, toMap) => {
       for (const name of ['land_use', 'land', 'water']) for (const [f, rings] of shapes(layers[name], x, y)) {
+        if (!rings[0]?.length) continue;
         const water = name === 'water', c = f.properties.class;
         if (c === 'ocean' && rings.length > 1) elements.push({ type: 'sea', rings: rings.map(r => r.map(toMap)) });
         // shortcut: only outer edges are drawn, so water around islands is left out; cut the holes when islands matter.
@@ -82,7 +98,7 @@ export async function fetchTown(lat, lon, radius, signal) {
       for (let i = 0; i < (layers.land?.length ?? 0); i++) {
         const f = layers.land.feature(i);
         if (f.type !== 1 || f.properties.class !== 'tree') continue;
-        for (const [p] of f.loadGeometry()) if (p.x >= 0 && p.x < UNITS && p.y >= 0 && p.y < UNITS) { // the rim is repeated in the next tile
+        for (const [p] of f.loadGeometry()) if (p && p.x >= 0 && p.x < UNITS && p.y >= 0 && p.y < UNITS) { // the rim is repeated in the next tile
           const spot = toMap({ x: x * UNITS + p.x, y: y * UNITS + p.y });
           if (nearby([spot])) elements.push({ type: 'node', tags: { natural: 'tree' }, ...spot });
         }
@@ -99,6 +115,7 @@ function* shapes(layer, x, y) {
     if (f.type !== 3) continue;
     const polygons = [];
     for (const raw of f.loadGeometry()) {
+      if (raw.length < 3) continue;
       let turn = 0;
       raw.forEach((p, k) => { const q = raw[(k + 1) % raw.length]; turn += p.x * q.y - q.x * p.y; });
       const ring = raw.map(p => ({ x: x * UNITS + p.x, y: y * UNITS + p.y }));
@@ -110,29 +127,36 @@ function* shapes(layer, x, y) {
 
 // Overture lists the direction that is closed to everybody.
 function oneWay(rules) {
-  const closed = JSON.parse(rules ?? '[]').filter(r => r.access_type === 'denied' && r.when?.heading && Object.keys(r.when).length === 1).map(r => r.when.heading);
+  const closed = parseArray(rules).filter(r => r?.access_type === 'denied' && r.when?.heading && Object.keys(r.when).length === 1).map(r => r.when.heading);
   return closed.length !== 1 ? undefined : closed[0] === 'backward' ? 'yes' : '-1';
 }
 
 // The highest limit posted along this street, in the words of OpenStreetMap. Limits for some vehicles or times only are left out.
 function speedLimit(rules) {
-  const all = JSON.parse(rules ?? '[]').filter(r => r.max_speed && !r.when).map(r => r.max_speed).sort((a, b) => b.value - a.value);
+  const kmh = s => s.value * (s.unit === 'mph' ? 1.60934 : 1);
+  const all = parseArray(rules).filter(r => r?.max_speed && !r.when && Number.isFinite(r.max_speed.value)).map(r => r.max_speed).sort((a, b) => kmh(b) - kmh(a));
   return all.length ? `${all[0].value}${all[0].unit === 'mph' ? ' mph' : ''}` : undefined;
 }
 
 // Streets, cut at the tile edge and given node ids that match wherever two pieces really join.
 export function* readRoads(layers, x, y, nodes) {
   const joints = new Map(), roads = layers.segment;
-  for (let i = 0; i < (layers.connector?.length ?? 0); i++) { const f = layers.connector.feature(i); joints.set(f.properties.id, f.loadGeometry()[0][0]); }
+  for (let i = 0; i < (layers.connector?.length ?? 0); i++) {
+    const f = layers.connector.feature(i), pt = f.loadGeometry()[0]?.[0];
+    if (pt) joints.set(f.properties.id, pt);
+  }
   for (let i = 0; i < (roads?.length ?? 0); i++) {
     const f = roads.feature(i), p = f.properties;
     if (p.subtype !== 'road' || !ROADS.test(p.class) || PRIVATE.test(p.subclass)) continue;
-    const tunnel = JSON.parse(p.road_flags ?? '[]').filter(r => r.values.includes('is_tunnel')).reduce((sum, { between: [a, b] = [0, 1] }) => sum + b - a, 0);
+    const tunnel = parseArray(p.road_flags).filter(r => r?.values?.includes?.('is_tunnel')).reduce((sum, r) => {
+      const [a, b] = Array.isArray(r.between) && r.between.length >= 2 ? r.between : [0, 1];
+      return sum + (b - a);
+    }, 0);
     // shortcut: tunnels are drawn as open streets on the surface, dig them when the land can have holes
     const tags = { highway: p.class + (p.subclass === 'link' ? '_link' : ''), name: p['@name'], tunnel: tunnel > 0.5 ? 'yes' : undefined, oneway: oneWay(p.access_restrictions), maxspeed: speedLimit(p.speed_limits) };
     for (const line of f.loadGeometry()) {
       const pts = line.map(q => ({ x: q.x, y: q.y }));
-      for (const { connector_id: id } of JSON.parse(p.connectors ?? '[]')) if (joints.has(id)) addJoint(pts, joints.get(id), id);
+      for (const item of parseArray(p.connectors)) if (item?.connector_id && joints.has(item.connector_id)) addJoint(pts, joints.get(item.connector_id), item.connector_id);
       for (const piece of cutToTile(pts)) {
         const ids = piece.map(q => {
           if (q.joint) { if (!nodes.joints.has(q.joint)) nodes.joints.set(q.joint, nodes.next++); return nodes.joints.get(q.joint); }

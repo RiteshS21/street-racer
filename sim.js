@@ -366,8 +366,9 @@ export function stepCar(c, input, onRoad, dt, slope = 0, side = 0) {
   c.steer += clamp(goal - c.steer, -rate, rate);
 
   const shift = M * c.ax * TIP, df = aero * v * v, h = c.heat ?? 0;
+  const slopeNorm = hypot(1, slope, side), cosSlope = 1 / slopeNorm;
   const warm = 1 + 0.03 * min(h, 0.35) / 0.35 - 0.13 * max(0, h - 0.35) / 0.65; // slight peak when warm, falloff when overheated
-  const gf = mu * warm * max(M * G * B / L - shift + 0.42 * df, light), gr = mu * warm * 1.06 * max(M * G * A / L + shift + 0.58 * df, light);
+  const gf = mu * warm * max(M * G * cosSlope * B / L - shift + 0.42 * df, light), gr = mu * warm * 1.06 * max(M * G * cosSlope * A / L + shift + 0.58 * df, light);
   const u = max(abs(c.vx), 2), dir = c.vx < -0.5 ? -1 : 1;
   const af = dir * c.steer - atan2(c.vy + A * c.r, u), ar = -atan2(c.vy - B * c.r, u);
   let fyf = gf * tyre(af), fyr = gr * tyre(ar);
@@ -385,25 +386,26 @@ export function stepCar(c, input, onRoad, dt, slope = 0, side = 0) {
   else if (input.brake > 0) {
     let bf = -input.brake * spare(gf, fyf), br = -input.brake * 0.9 * spare(gr, fyr);
     if (input.brake > 0.5 && !input.handbrake && v > 3 && (mu < 1.6 || !onRoad)) {
-      c.abs = true; c.absT = ((c.absT ?? 0) + dt) % 1;
+      const period = 2 * PI / 52;
+      c.abs = true; c.absT = ((c.absT ?? 0) + dt) % period;
       const pulse = 0.88 + 0.12 * sin(c.absT * 52); bf *= pulse; br *= pulse;
     } else { c.abs = false; c.absT = 0; }
     fxf += bf; fxr += br;
   } else { c.abs = false; c.absT = 0; }
   if (input.handbrake) { fxr -= sign(c.vx) * min(1, abs(c.vx)) * gr * 0.7; fyr *= 0.4; }
-  const roll = (onRoad ? 0.015 : 0.08) * M * G * clamp(c.vx, -1, 1) + (!onRoad ? 0.006 * M * c.vx : 0) + (!input.gas && !input.brake && !input.handbrake && c.vx > 1.5 ? 0.03 * M * G * clamp((c.vx - 1.5) / 10, 0, 1) : 0);
+  const roll = (onRoad ? 0.015 : 0.08) * M * G * cosSlope * clamp(c.vx, -1, 1) + (!onRoad ? 0.006 * M * c.vx : 0) + (!input.gas && !input.brake && !input.handbrake && c.vx > 1.5 ? 0.03 * M * G * clamp((c.vx - 1.5) / 10, 0, 1) : 0);
 
   // Holding a turn at a speed the tyres cannot manage makes the car slow itself until it can, instead of ploughing wide.
   c.held = abs(c.steer) > 0.9 * lock ? (c.held ?? 0) + dt : 0;
   const pushing = input.handbrake || reversing ? 0 : clamp((c.held - 0.1) / 0.25, 0, 1) * clamp((v - 11) / 6, 0, 1);
   fxr = lerp(fxr, min(fxr, -EASE * M), pushing);
 
-  c.ax = (fxf * cos(c.steer) - fyf * dir * sin(c.steer) + fxr - DRAG * c.vx * abs(c.vx) - roll) / M;
+  c.ax = (fxf * cos(c.steer) - fyf * sin(c.steer) + fxr - DRAG * c.vx * abs(c.vx) - roll) / M;
   c.ay = (fyf * cos(c.steer) + fyr) / M;
   const steep = hypot(slope, side), bank = !onRoad && steep > 0.6; // too steep to hold on to: the car slides down
   const parked = v < 0.6 && !input.gas && !input.brake && !bank; // the handbrake of a car left standing
-  c.vx += (c.ax + c.r * c.vy - (parked ? 0 : G * slope / hypot(1, slope))) * dt;
-  c.vy += (c.ay - c.r * c.vx - (parked ? 0 : G * side / hypot(1, side))) * dt;
+  c.vx += (c.ax + c.r * c.vy - (parked ? 0 : G * slope / slopeNorm)) * dt;
+  c.vy += (c.ay - c.r * c.vx - (parked ? 0 : G * side / slopeNorm)) * dt;
   c.r += (A * fyf * cos(c.steer) - B * fyr) / IZ * dt;
   // Stability control: steer the rotation towards what the wheels ask for and the tyres can hold. Off while drifting.
   const hold = 0.95 * mu * G / max(v, 3);
@@ -418,7 +420,7 @@ export function stepCar(c, input, onRoad, dt, slope = 0, side = 0) {
   const t = clamp((v - 1) / 4, 0, 1);
   c.r = lerp(c.vx * Math.tan(c.steer) / L, c.r, t);
   c.vy = lerp(c.r * B, c.vy, t);
-  if (v < 0.3 && !input.gas && !input.brake) c.vx *= 0.9;
+  if (v < 0.3 && !input.gas && !input.brake) c.vx *= Math.exp(-6 * dt);
   c.slip = v > 4 ? max(abs(ar), abs(af) - 0.05, input.handbrake ? 0.3 : 0) : 0;
   c.heat = clamp(h + (c.slip > 0.25 ? 0.18 * c.slip : -0.12) * dt, 0, 1);
 
@@ -440,7 +442,7 @@ function resolve(c, o, nx, nz, depth, wallVx = 0, wallVz = 0, other = Infinity) 
   const vn = (c.vx - wl) * nl + (c.vy + c.r * o - wt) * nt;
   if (vn >= 0) return 0;
   const hard = -vn * min(1, other / M);
-  if (hard > c.hit) { c.hit = hard; c.hitX = c.x + fx * o - nx * c.spec.r; c.hitZ = c.z + fz * o - nz * c.spec.r; c.ownHit = o > 0 && c.vx * nl + (c.vy + c.r * o) * nt < vn / 2; } // ownHit: this one drove into the other, with its front half
+  if (hard > c.hit) { c.hit = hard; c.hitX = c.x + fx * o - nx * c.spec.r; c.hitZ = c.z + fz * o - nz * c.spec.r; c.ownHit = (o > 0 || c.vx < -2) && c.vx * nl + (c.vy + c.r * o) * nt < vn / 2; } // ownHit: this one drove into the other
   const j = -1.25 * vn / (1 / M + 1 / other + (o * nt) ** 2 / IZ);
   c.vx += j * nl / M; c.vy += j * nt / M; c.r += j * nt * o / IZ;
   const scrape = max(0, 1 - 0.25 * j / M / max(3, abs(c.vx)));
@@ -560,7 +562,8 @@ export function stepRival(a, route, others, dt, slope = 0) {
   if (a.s >= route.length - 3) target = 0;
   const spare = sqrt(max(0.1, 1 - (a.v * a.v * turn / hold) ** 2)); // what cornering leaves of the grip
   const push = min(power / max(a.v, 6) / mass, 0.65 * G, 0.5 * hold) * spare * min(1, 1 - ease) - drag * a.v ** 2 / mass - 0.015 * G - G * slope; // the player's engine
-  a.v = max(-2.5, a.v + clamp(target - a.v, -(a.stop ? a.slowing * 1.3 : 0.9 * hold) * dt, max(0.5, push) * dt));
+  const stopRate = max(1, (a.stop ? a.slowing * 1.3 : 0.9 * hold) + G * slope);
+  a.v = max(-2.5, a.v + clamp(target - a.v, -stopRate * dt, max(0.5, push) * dt));
   a.aside += clamp(clamp((a.goal - a.lat) * 2, -swing, swing) - a.aside, -min(8, hold / 2) * dt, min(8, hold / 2) * dt);
   a.lat += a.aside * dt; a.lat = clamp(a.lat + (clamp(a.lat, -edge, edge) - a.lat) * min(1, 10 * dt), -edge - 0.3, edge + 0.3); // the player may have pushed it off the street, but never off the course
   a.s = clamp(a.s + a.v * dt / max(0.5, 1 - a.lat * turn), 0, route.length); // the inside of a bend is shorter
@@ -572,8 +575,8 @@ function bumpRival(a, traffic, rival, route, edge) { // edge: how far from the m
   if (!contact(a, traffic ?? rival)) return;
   const c = { spec: a.spec, x: a.x, z: a.z, yaw: a.yaw, vx: a.v, vy: a.aside, r: 0, hit: 0 };
   if (traffic) collideTraffic(c, traffic); else { collideRival(c, rival); rival.lat = clamp(rival.lat, -edge, edge); }
-  const dx = c.x - a.x, dz = c.z - a.z; a.v = max(-2.5, c.vx); a.aside = clamp(c.vy, -4, 4);
-  a.s = clamp(a.s + dx * sin(a.yaw) + dz * cos(a.yaw), 0, route.length); a.lat = clamp(a.lat + dx * cos(a.yaw) - dz * sin(a.yaw), -edge, edge);
+  const dx = c.x - a.x, dz = c.z - a.z, ry = routeAt(route, a.s).yaw; a.v = max(-2.5, c.vx); a.aside = clamp(c.vy, -4, 4);
+  a.s = clamp(a.s + dx * sin(ry) + dz * cos(ry), 0, route.length); a.lat = clamp(a.lat + dx * cos(ry) - dz * sin(ry), -edge, edge);
   const { x, z } = routeAt(route, a.s, a.lat); a.x = x; a.z = z;
 }
 
@@ -581,7 +584,7 @@ function bumpRival(a, traffic, rival, route, edge) { // edge: how far from the m
 export function parkRival(a, route, nth, side) {
   a.stop = route.length - 4 - nth * (a.spec.long + 2);
   a.slowing = max(6, a.v ** 2 / 2 / max(5, a.stop - a.s)); // as hard as it takes: braking before the line would cost it the race
-  a.lane = side * max(1, route.half.at(-1) - 2.3 - a.spec.wide / 2);
+  a.lane = side * max(1, along(route.half, a.stop) - 2.3 - a.spec.wide / 2);
 }
 
 // The traffic that the rivals will meet, as places along the route.
@@ -592,8 +595,8 @@ export function onRoute(route, rivals, traffic) {
     let best = 9, at = -1;
     for (let i = max(0, min(...close) - 10); i < min(route.pts.length, max(...close) + 45); i++) { const d = hypot(route.pts[i][0] - t.x, route.pts[i][1] - t.z); if (d < best) { best = d; at = i; } }
     if (at < 0) continue;
-    const [x, z] = route.pts[at], yaw = route.yaw[at], dx = t.x - x, dz = t.z - z, turn = cos(t.yaw - yaw), side = abs(turn);
-    found.push({ car: t, x: t.x, z: t.z, s: at * STEP + dx * sin(yaw) + dz * cos(yaw), v: t.v * turn, aside: t.v * sin(t.yaw - yaw), lat: dx * cos(yaw) - dz * sin(yaw), spec: { long: lerp(t.spec.wide, t.spec.long, side), wide: lerp(t.spec.long, t.spec.wide, side) } });
+    const [x, z] = route.pts[at], yaw = route.yaw[at], dx = t.x - x, dz = t.z - z, turn = cos(t.yaw - yaw), side = abs(turn), perp = abs(sin(t.yaw - yaw));
+    found.push({ car: t, x: t.x, z: t.z, s: at * STEP + dx * sin(yaw) + dz * cos(yaw), v: t.v * turn, aside: t.v * sin(t.yaw - yaw), lat: dx * cos(yaw) - dz * sin(yaw), spec: { long: side * t.spec.long + perp * t.spec.wide, wide: side * t.spec.wide + perp * t.spec.long } });
   }
   return found;
 }

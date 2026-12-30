@@ -171,8 +171,17 @@ function buildProfile(rings, segs = 14, { capBottom = false, capTop = false, scu
   g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
   g.setIndex(idx);
   g.computeVertexNormals();
+  // Weld -Z seam normals (j=0 and j=segs) so cylinder backs shade seamlessly.
+  const nArr = g.attributes.normal.array;
+  for (let i = 0; i < nR; i++) {
+    const a = (i * stride) * 3, b = (i * stride + segs) * 3;
+    const nx = nArr[a] + nArr[b], ny = nArr[a + 1] + nArr[b + 1], nz = nArr[a + 2] + nArr[b + 2];
+    const len = Math.hypot(nx, ny, nz) || 1;
+    nArr[a] = nArr[b] = nx / len; nArr[a + 1] = nArr[b + 1] = ny / len; nArr[a + 2] = nArr[b + 2] = nz / len;
+  }
   return g;
 }
+const WHITE_COL = new THREE.Color(0xffffff);
 
 // Merge geometries preserving vertex colors (or solid RGB override per part) & UVs.
 function mergeParts(list) {
@@ -616,6 +625,7 @@ function makeLimbGeos() {
   ], 10, { capTop: true, capBottom: true });
   const thumb = new THREE.CapsuleGeometry(0.010, 0.024, 4, 6);
   const hand = mergeParts([[palm, 1.0], [thumb, 0.98, xform(0.025, -0.040, 0.010, -0.45, 0, -0.52)]]);
+  const handR = mergeParts([[palm, 1.0], [thumb, 0.98, xform(-0.025, -0.040, 0.010, -0.45, 0, 0.52)]]);
   thumb.dispose();
 
   const thigh = buildProfile([
@@ -656,7 +666,7 @@ function makeLimbGeos() {
     { y: -0.072, rx: 0.054, rz: 0.132, oz: 0.051, sq: 0.56, ao: 0.96 },
   ], 12, { capBottom: true });
   const shoe = mergeParts([[shoeUpper, 1.0], [soleRim, [0.92, 0.92, 0.92]]]);
-  return { upperArm, forearm, hand, thigh, shin, shoe };
+  return { upperArm, forearm, hand, handR, thigh, shin, shoe };
 }
 
 function makePropGeos() {
@@ -724,16 +734,16 @@ function makePropGeos() {
 
   const phone = new THREE.BoxGeometry(0.072, 0.145, 0.010);
 
-  // Sunglasses aligned cleanly in front of eye height (head front z = 0.111 -> lenses at z = 0.116)
+  // Sunglasses aligned cleanly in front of eye height (head front z = 0.111 -> lenses at z = 0.118)
   const gLens = new THREE.BoxGeometry(0.044, 0.024, 0.010);
   const gBridge = new THREE.BoxGeometry(0.022, 0.007, 0.009);
   const gStem = new THREE.BoxGeometry(0.006, 0.007, 0.120);
   const glasses = mergeParts([
-    [gLens, 1.0, xform(0.032, 0.175, 0.116, 0.04, -0.10, 0)],
-    [gLens, 1.0, xform(-0.032, 0.175, 0.116, 0.04, 0.10, 0)],
-    [gBridge, 0.9, xform(0, 0.179, 0.120)],
-    [gStem, 0.85, xform(0.068, 0.174, 0.060, 0.08, -0.20, 0)],
-    [gStem, 0.85, xform(-0.068, 0.174, 0.060, 0.08, 0.20, 0)],
+    [gLens, 1.0, xform(0.032, 0.160, 0.118, 0.04, -0.10, 0)],
+    [gLens, 1.0, xform(-0.032, 0.160, 0.118, 0.04, 0.10, 0)],
+    [gBridge, 0.9, xform(0, 0.164, 0.122)],
+    [gStem, 0.85, xform(0.068, 0.160, 0.060, 0.08, -0.20, 0)],
+    [gStem, 0.85, xform(-0.068, 0.160, 0.060, 0.08, 0.20, 0)],
   ]);
   gLens.dispose(); gBridge.dispose(); gStem.dispose();
 
@@ -763,8 +773,8 @@ function makeHelmetGeos() {
   });
   // Flush curved tinted polycarbonate visor wrapping neatly over viewport
   const visor = new THREE.CylinderGeometry(0.127, 0.125, 0.068, 16, 1, true, -PI * 0.34, PI * 0.68);
-  visor.scale(0.99, 1.0, 1.135);
-  visor.translate(0, 0.016, 0.009);
+  visor.scale(1.01, 1.0, 1.18);
+  visor.translate(0, 0.016, 0.013);
 
   // Open-face scooter/motorcycle passenger helmet
   const openShell = buildProfile([
@@ -781,8 +791,8 @@ function makeHelmetGeos() {
     },
   });
   const openVisor = new THREE.CylinderGeometry(0.121, 0.118, 0.052, 14, 1, true, -PI * 0.30, PI * 0.60);
-  openVisor.scale(0.98, 1.0, 1.065);
-  openVisor.translate(0, 0.020, 0.005);
+  openVisor.scale(1.01, 1.0, 1.10);
+  openVisor.translate(0, 0.020, 0.009);
 
   // Police peaked cap calibrated to lowered head height (crown top ~0.278)
   const capBand = buildProfile([
@@ -812,6 +822,7 @@ function makeSeatedGeos() {
     { y: 0.445, rx: 0.070, rz: 0.068, oz: -0.046, ao: 0.86 },
   ], 14, { capBottom: true, capTop: true });
   // Smooth diagonal seatbelt strap cleanly raised off chest
+  const seatedTorsoPlain = torso.clone();
   const beltStrap = new THREE.BoxGeometry(0.044, 0.44, 0.016);
   const seatedTorso = mergeParts([[torso, 1.0], [beltStrap, 0.24, xform(0.01, 0.23, 0.076, -0.10, 0, -0.60)]]);
   beltStrap.dispose();
@@ -837,7 +848,7 @@ function makeSeatedGeos() {
     [sShoe, 0.26, xform(-0.190, -0.365, 0.175, 0, -0.08, 0, 0.94, 0.72, 2.0)],
   ]);
   thighG.dispose(); calfG.dispose(); sShoe.dispose();
-  return { seatedTorso, seatedLegs };
+  return { seatedTorso, seatedTorsoPlain, seatedLegs };
 }
 
 function getGeos() {
@@ -862,7 +873,7 @@ function addSeatedArm(parent, side, pose, sleeveMat, skinMat, g) {
   const ua = new THREE.Mesh(g.upperArm, sleeveMat);
   const el = new THREE.Group(); el.position.set(0, -0.27, 0);
   const fa = new THREE.Mesh(g.forearm, sleeveMat);
-  const ha = new THREE.Mesh(g.hand, skinMat); ha.position.set(0, -0.255, 0);
+  const ha = new THREE.Mesh(side === -1 ? g.handR : g.hand, skinMat); ha.position.set(0, -0.255, 0);
   el.add(fa, ha); sh.add(ua, el);
   if (pose === 'wheel') {
     sh.rotation.set(-0.98, 0, side * 0.14);
@@ -881,12 +892,13 @@ function addSeatedArm(parent, side, pose, sleeveMat, skinMat, g) {
 }
 
 // Attaches sculpted driver + passengers directly onto a hero/rival/police vehicle group.
-export function addOccupants(parent, spec, { left = false, police = false, racer = false, seed = 0.42 } = {}) {
+export function addOccupants(parent, spec, { left = false, police = false, racer = false, driverOnly = false, seed = 0.42 } = {}) {
   const layout = SEATS[spec.id]; if (!layout) return;
   const g = getGeos(), m = getMats(), group = new THREE.Group();
   const flip = left ? -1 : 1;
   layout.forEach((seat, i) => {
     const isDriver = seat.role === 'driver';
+    if (driverOnly && !isDriver) return;
     if (police && seat.role === 'pass') return; // two uniformed officers up front
     if (!isDriver && !police && racer && spec.id === 'sports' && i > 0) return; // solo driver in sports racer
     if (!isDriver && !police && seatSeed(seed, i) > (seat.p ?? 1) + (racer ? 0.1 : 0)) return;
@@ -902,7 +914,7 @@ export function addOccupants(parent, spec, { left = false, police = false, racer
     const hMat = m.hair(); hMat.color.setHex(hairCol);
     const gloveMat = racer && isDriver ? (() => { const gm = m.shoe(); gm.color.setHex(0x1f2226); return gm; })() : kMat;
 
-    const torso = new THREE.Mesh(g.seatedTorso, sMat);
+    const torso = new THREE.Mesh((racer && isDriver) || seat.role === 'pillion' ? g.seatedTorsoPlain : g.seatedTorso, sMat);
     const head = new THREE.Mesh(g.head, fMat); head.position.set(0, 0.42, -0.045);
     if (!isDriver) head.rotation.y = (seatSeed(seed + 0.89, i) - 0.5) * 0.24;
     holder.add(torso, head);
@@ -922,11 +934,11 @@ export function addOccupants(parent, spec, { left = false, police = false, racer
         holder.add(ep);
       }
       const tie = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.22, 0.014), tieMat);
-      tie.position.set(0, 0.30, 0.072); tie.rotation.x = -0.12;
+      tie.position.set(0, 0.30, 0.082); tie.rotation.x = -0.12;
       const collarW = new THREE.Mesh(new THREE.BoxGeometry(0.094, 0.044, 0.022), whiteMat);
-      collarW.position.set(0, 0.408, 0.058); collarW.rotation.x = -0.18;
+      collarW.position.set(0, 0.408, 0.072); collarW.rotation.x = -0.18;
       const badge = new THREE.Mesh(g.policeBadge, metalMat);
-      badge.position.set(0.080, 0.335, 0.073); badge.rotation.x = -0.14;
+      badge.position.set(0.080, 0.335, 0.084); badge.rotation.x = -0.14;
       const cap = new THREE.Mesh(g.policeCap, sMat); cap.position.set(0, 0.42, -0.045);
       const capB = new THREE.Mesh(g.policeBadge, metalMat);
       capB.position.set(0, 0.658, 0.074); capB.rotation.x = -0.14;
@@ -960,15 +972,16 @@ export function addOccupants(parent, spec, { left = false, police = false, racer
   return group;
 }
 
-// Shared InstancedMesh renderer for drivers & passengers across the entire traffic fleet (10 draw calls total).
+// Shared InstancedMesh renderer for drivers & passengers across the entire traffic fleet.
 export function makeOccupantFleet(maxCount) {
   const g = getGeos(), m = getMats(), group = new THREE.Group();
   const make = (geo, mat, room = maxCount) => {
     const mesh = new THREE.InstancedMesh(geo, mat, room);
-    mesh.frustumCulled = false; mesh.count = 0; mesh.setColorAt(0, new THREE.Color(0xffffff));
+    mesh.frustumCulled = false; mesh.count = 0; mesh.setColorAt(0, WHITE_COL);
     group.add(mesh); return mesh;
   };
   const torso = make(g.seatedTorso, m.cloth());
+  const torsoPlain = make(g.seatedTorsoPlain, m.cloth());
   const head = make(g.head, m.face());
   const hairS = make(g.shortHair, m.hair());
   const hairL = make(g.longHair, m.hair());
@@ -976,16 +989,18 @@ export function makeOccupantFleet(maxCount) {
   const openV = make(g.openVisor, m.visor());
   const upperArm = make(g.upperArm, m.cloth(), maxCount * 2);
   const forearm = make(g.forearm, m.cloth(), maxCount * 2);
-  const hand = make(g.hand, m.skin(), maxCount * 2);
+  const hand = make(g.hand, m.skin(), maxCount);
+  const handR = make(g.handR, m.skin(), maxCount);
   const legs = make(g.seatedLegs, m.cloth());
 
-  const tmp = new THREE.Matrix4(), local = new THREE.Matrix4(), armM = new THREE.Matrix4(), faM = new THREE.Matrix4(), hM = new THREE.Matrix4();
+  const seatRoot = new THREE.Matrix4(), tmp = new THREE.Matrix4(), local = new THREE.Matrix4(), armM = new THREE.Matrix4(), faM = new THREE.Matrix4(), hM = new THREE.Matrix4();
   const q = new THREE.Quaternion(), qArm = new THREE.Quaternion(), e = new THREE.Euler();
   const one = new THREE.Vector3(1, 1, 1), pos = new THREE.Vector3();
+  const allMeshes = [torso, torsoPlain, head, hairS, hairL, openH, openV, upperArm, forearm, hand, handR, legs];
   const reset = () => {
-    torso.count = head.count = hairS.count = hairL.count = openH.count = openV.count = upperArm.count = forearm.count = hand.count = legs.count = 0;
+    for (const mesh of allMeshes) mesh.count = 0;
   };
-  function pushArm(seatRoot, side, pose, sleeveCol, skinCol) {
+  function pushArm(root, side, pose, sleeveCol, skinCol) {
     if (upperArm.count >= maxCount * 2) return;
     const ua = upperArm.count++;
     const shRx = pose === 'wheel' ? -0.98 : pose === 'pillion' ? -0.84 : -0.44;
@@ -994,17 +1009,21 @@ export function makeOccupantFleet(maxCount) {
     const elRx = pose === 'wheel' ? -0.62 : pose === 'pillion' ? -0.78 : -1.02;
     const elRy = pose === 'wheel' ? side * -0.18 : side * -0.24;
     local.compose(pos.set(side * 0.176, 0.355, -0.052), qArm.setFromEuler(e.set(shRx, shRy, shRz)), one);
-    armM.multiplyMatrices(seatRoot, local);
+    armM.multiplyMatrices(root, local);
     upperArm.setMatrixAt(ua, armM); upperArm.setColorAt(ua, sleeveCol);
 
     local.compose(pos.set(0, -0.27, 0), qArm.setFromEuler(e.set(elRx, elRy, 0)), one);
     faM.multiplyMatrices(armM, local);
     forearm.setMatrixAt(ua, faM); forearm.setColorAt(ua, sleeveCol);
+    forearm.count = ua + 1;
 
     local.compose(pos.set(0, -0.255, 0), qArm.identity(), one);
     hM.multiplyMatrices(faM, local);
-    hand.setMatrixAt(ua, hM); hand.setColorAt(ua, skinCol);
-    forearm.count = hand.count = ua + 1;
+    const hm = side === -1 ? handR : hand;
+    if (hm.count < maxCount) {
+      const hi = hm.count++;
+      hm.setMatrixAt(hi, hM); hm.setColorAt(hi, skinCol);
+    }
   }
   function addVehicle(baseMatrix, spec, look, left) {
     const layout = SEATS[spec.id]; if (!layout) return;
@@ -1013,19 +1032,22 @@ export function makeOccupantFleet(maxCount) {
       const seat = layout[i];
       const isDriver = seat.role === 'driver';
       if (!isDriver && seatSeed(look, i) > (seat.p ?? 1)) continue;
-      if (torso.count >= maxCount) return;
+      if (head.count >= maxCount) return;
       const sx = isDriver || seat.role === 'front' ? seat.x * flip : seat.x, sc = seat.s ?? 1;
       const shirtCol = SHIRTS[floor(seatSeed(look + 0.13, i) * SHIRTS.length)];
       const skinCol = SKINS[floor(seatSeed(look + 0.29, i) * SKINS.length)];
       const hairCol = HAIR[floor(seatSeed(look + 0.47, i) * HAIR.length)];
       const shortSleeve = seatSeed(look + 0.61, i) < 0.4;
-      const k = torso.count++;
-      const seatRoot = new THREE.Matrix4();
+      const k = head.count++;
       local.compose(pos.set(sx, seat.y, seat.z), q.identity(), one.setScalar(sc));
       seatRoot.multiplyMatrices(baseMatrix, local);
       one.setScalar(1);
 
-      torso.setMatrixAt(k, seatRoot); torso.setColorAt(k, shirtCol);
+      const tMesh = seat.role === 'pillion' ? torsoPlain : torso;
+      if (tMesh.count < maxCount) {
+        const ti = tMesh.count++;
+        tMesh.setMatrixAt(ti, seatRoot); tMesh.setColorAt(ti, shirtCol);
+      }
       const pose = isDriver ? 'wheel' : seat.role === 'pillion' ? 'pillion' : 'lap';
       pushArm(seatRoot, 1, pose, shortSleeve ? skinCol : shirtCol, skinCol);
       pushArm(seatRoot, -1, pose, shortSleeve ? skinCol : shirtCol, skinCol);
@@ -1038,14 +1060,14 @@ export function makeOccupantFleet(maxCount) {
       const headYaw = isDriver ? 0 : (seatSeed(look + 0.77, i) - 0.5) * 0.28;
       local.compose(pos.set(0, 0.42, -0.045), q.setFromEuler(e.set(0, headYaw, 0)), one);
       tmp.multiplyMatrices(seatRoot, local);
-      head.setMatrixAt(k, tmp); head.setColorAt(k, skinCol); head.count = k + 1;
+      head.setMatrixAt(k, tmp); head.setColorAt(k, skinCol);
 
       if (seat.role === 'pillion' && openH.count < maxCount) {
         const oh = openH.count++;
         local.compose(pos.set(0, 0.555, -0.035), q.setFromEuler(e.set(0, headYaw, 0)), one);
         tmp.multiplyMatrices(seatRoot, local);
         openH.setMatrixAt(oh, tmp); openH.setColorAt(oh, SHIRTS[floor(seatSeed(look + 0.83, i) * SHIRTS.length)]);
-        openV.setMatrixAt(oh, tmp); openV.setColorAt(oh, new THREE.Color(0xffffff));
+        openV.setMatrixAt(oh, tmp); openV.setColorAt(oh, WHITE_COL);
         openV.count = oh + 1;
       } else if (seatSeed(look + 0.91, i) < 0.35 && hairL.count < maxCount) {
         const hl = hairL.count++;
@@ -1057,7 +1079,7 @@ export function makeOccupantFleet(maxCount) {
     }
   }
   function commit() {
-    for (const mesh of [torso, head, hairS, hairL, openH, openV, upperArm, forearm, hand, legs]) {
+    for (const mesh of allMeshes) {
       mesh.visible = mesh.count > 0;
       if (mesh.count > 0) { mesh.instanceMatrix.needsUpdate = true; mesh.instanceColor.needsUpdate = true; }
     }
@@ -1303,7 +1325,8 @@ export function makePedestrianView(maxCount) {
   const hatCap = make(g.hatCap, m.cloth(), maxCount, false);
   const upperArm = make(g.upperArm, m.cloth(), maxCount * 2, false);
   const forearm = make(g.forearm, m.cloth(), maxCount * 2, false);
-  const hand = make(g.hand, m.skin(), maxCount * 2, false);
+  const hand = make(g.hand, m.skin(), maxCount, false);
+  const handR = make(g.handR, m.skin(), maxCount, false);
   const thigh = make(g.thigh, m.cloth(), maxCount * 2, true);
   const shin = make(g.shin, m.cloth(), maxCount * 2, true);
   const shoe = make(g.shoe, m.shoe(), maxCount * 2, true);
@@ -1313,12 +1336,12 @@ export function makePedestrianView(maxCount) {
   const glasses = make(g.glasses, m.glasses(), maxCount, false);
   const umbrella = make(g.umbrella, m.umbrella(), maxCount, false);
 
-  const rootM = new THREE.Matrix4(), localM = new THREE.Matrix4(), uM = new THREE.Matrix4(), lM = new THREE.Matrix4(), eM = new THREE.Matrix4();
-  const qRoot = new THREE.Quaternion(), qL = new THREE.Quaternion(), eL = new THREE.Euler();
-  const p = new THREE.Vector3(), s = new THREE.Vector3(1, 1, 1), one = new THREE.Vector3(1, 1, 1);
+  const rootM = new THREE.Matrix4(), bodyM = new THREE.Matrix4(), localM = new THREE.Matrix4(), uM = new THREE.Matrix4(), lM = new THREE.Matrix4(), eM = new THREE.Matrix4();
+  const qRoot = new THREE.Quaternion(), qL = new THREE.Quaternion(), qTilt = new THREE.Quaternion(), eL = new THREE.Euler();
+  const p = new THREE.Vector3(), s = new THREE.Vector3(1, 1, 1), one = new THREE.Vector3(1, 1, 1), nrm = new THREE.Vector3(), upV = new THREE.Vector3(0, 1, 0);
 
   const footDrop = (hRx, kRx) => 0.41 * cos(hRx) + 0.42 * cos(hRx + kRx) + 0.09;
-  const allMeshes = [shadowM, torsoM, torsoF, pelvisM, pelvisF, head, hairS, hairL, hairB, hatCap, upperArm, forearm, hand, thigh, shin, shoe, bag, phone, flag, glasses, umbrella];
+  const allMeshes = [shadowM, torsoM, torsoF, pelvisM, pelvisF, head, hairS, hairL, hairB, hatCap, upperArm, forearm, hand, handR, thigh, shin, shoe, bag, phone, flag, glasses, umbrella];
   const reset = () => { for (const mesh of allMeshes) mesh.count = 0; };
   function draw(all, ground, eye, yaw, wet = 0) {
     reset();
@@ -1329,18 +1352,22 @@ export function makePedestrianView(maxCount) {
         const dx = ped.x - eye.x, dz = ped.z - eye.z;
         if (dx * fx + dz * fz < -30 || dx * dx + dz * dz > 190 * 190) continue;
       }
-      const [h] = ground(ped.x, ped.z), sc = ped.height ?? 1, isF = ped.build === 1;
+      const [h, sx = 0, sz = 0] = ground(ped.x, ped.z), sc = ped.height ?? 1, isF = ped.build === 1;
       const shirtCol = SHIRTS[ped.shirt % SHIRTS.length], pantsCol = PANTS[ped.pants % PANTS.length];
       const skinCol = SKINS[ped.skin % SKINS.length], hairCol = HAIR[ped.hair % HAIR.length];
       const shoeCol = SHOES[(ped.shoe ?? 0) % SHOES.length];
       const moving = ped.speed > 0.1, jog = ped.activity === 'jog' || ped.flee > 0;
-      const specMode = ped.mode === 'spectate', phoneWalk = ped.activity === 'phone' && !jog && !specMode;
+      const specMode = ped.mode === 'spectate';
+      const holdUmb = raining && (ped.umbrella ?? -1) >= 0;
+      const phoneWalk = ped.activity === 'phone' && !jog && !specMode && !holdUmb;
       const ph = ped.phase ?? 0;
 
-      // Ground contact shadow pinned neatly to pavement
+      // Ground contact shadow pinned neatly and aligned to pavement slope
       const shK = shadowM.count++;
-      localM.compose(p.set(ped.x, h + 0.015, ped.z), qL.setFromEuler(eL.set(0, ped.yaw, 0)), s.set(sc * (jog ? 1.15 : 1.0), 1, sc * (moving ? 1.2 : 1.0)));
-      shadowM.setMatrixAt(shK, localM); shadowM.setColorAt(shK, new THREE.Color(0xffffff));
+      nrm.set(-sx, 1, -sz).normalize();
+      qL.setFromUnitVectors(upV, nrm).multiply(qTilt.setFromEuler(eL.set(0, ped.yaw, 0)));
+      localM.compose(p.set(ped.x, h + 0.015, ped.z), qL, s.set(sc * (jog ? 1.15 : 1.0), 1, sc * (moving ? 1.2 : 1.0)));
+      shadowM.setMatrixAt(shK, localM); shadowM.setColorAt(shK, WHITE_COL);
 
       // Real articulated gait angles (hip swing, knee flexion, ankle roll, elbow bend, spine twist)
       let lHip = 0, rHip = 0, lKnee = 0.04, rKnee = 0.04, lAnk = 0, rAnk = 0;
@@ -1402,7 +1429,6 @@ export function makePedestrianView(maxCount) {
         rShX = -0.60; rShZ = 0.08; rEl = -1.28;
         headPitch = 0.24;
       }
-      const holdUmb = raining && (ped.umbrella ?? -1) >= 0;
       if (holdUmb) {
         // Forearm tucked closer in front of right shoulder so canopy centers cleanly over the person
         rShX = -0.50; rShZ = 0.02; rEl = -1.20;
@@ -1414,7 +1440,6 @@ export function makePedestrianView(maxCount) {
       rootM.compose(p.set(ped.x, h + (drop - 0.002) * sc, ped.z), qRoot, s.setScalar(sc));
 
       // Upper body root (pivots at hips with lean, twist, slight side shift)
-      const bodyM = new THREE.Matrix4();
       localM.compose(p.set(stanceShift, 0, 0), qL.setFromEuler(eL.set(torsoLean, torsoTwist, 0, 'YXZ')), one);
       bodyM.multiplyMatrices(rootM, localM);
 
@@ -1447,7 +1472,7 @@ export function makePedestrianView(maxCount) {
 
       if (ped.glasses && !raining && glasses.count < maxCount) {
         const glK = glasses.count++;
-        glasses.setMatrixAt(glK, uM); glasses.setColorAt(glK, new THREE.Color(0xffffff));
+        glasses.setMatrixAt(glK, uM); glasses.setColorAt(glK, WHITE_COL);
       }
 
       // Hierarchical articulated arms tucked smoothly below torso shoulder slope
@@ -1463,23 +1488,25 @@ export function makePedestrianView(maxCount) {
         localM.compose(p.set(0, -0.272, 0), qL.setFromEuler(eL.set(elRx, elRy, 0, 'YXZ')), one);
         lM.multiplyMatrices(uM, localM);
         forearm.setMatrixAt(aK, lM); forearm.setColorAt(aK, sleeveCol);
+        forearm.count = aK + 1;
 
         localM.compose(p.set(0, -0.252, 0), qL.identity(), one);
         eM.multiplyMatrices(lM, localM);
-        hand.setMatrixAt(aK, eM); hand.setColorAt(aK, skinCol);
-        forearm.count = hand.count = aK + 1;
+        const hm = side === -1 ? handR : hand;
+        const hi = hm.count++;
+        hm.setMatrixAt(hi, eM); hm.setColorAt(hi, skinCol);
         return eM;
       };
       drawArm(1, lShX, lShZ, lEl, specMode && ((ped.cheerKind ?? 0) === 0 || (ped.cheerKind ?? 0) === 3 || (ped.cheerKind ?? 0) === 4) ? -elIn : 0);
       const rHandM = drawArm(-1, rShX, rShZ, rEl, elIn);
 
       // Hand-held props snapped directly into the right hand matrix!
-      if ((phoneWalk || (specMode && ped.cheerKind === 3)) && phone.count < maxCount) {
+      if (!holdUmb && (phoneWalk || (specMode && ped.cheerKind === 3)) && phone.count < maxCount) {
         const phK = phone.count++;
         localM.compose(p.set(0, -0.045, 0.03), qL.setFromEuler(eL.set(-0.95, 0, 0)), one);
         uM.multiplyMatrices(rHandM, localM);
-        phone.setMatrixAt(phK, uM); phone.setColorAt(phK, new THREE.Color(0xffffff));
-      } else if (specMode && ped.cheerKind === 2 && flag.count < maxCount) {
+        phone.setMatrixAt(phK, uM); phone.setColorAt(phK, WHITE_COL);
+      } else if (!holdUmb && specMode && ped.cheerKind === 2 && flag.count < maxCount) {
         const flK = flag.count++;
         p.setFromMatrixPosition(rHandM);
         localM.compose(p, qL.setFromEuler(eL.set(0.10, ped.yaw + 0.25, -0.22 + sin(ph * 2.4) * 0.24, 'YXZ')), s.setScalar(sc));
@@ -1554,20 +1581,21 @@ function buildHumanRig(opts = {}) {
     const zipper = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.41, 0.022), zipMat);
     zipper.position.set(0, 0.275, 0.134); zipper.rotation.x = -0.07;
     const stripeB = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.35, 0.022), trim);
-    stripeB.position.set(0.095, 0.285, -0.126); stripeB.rotation.x = 0.05;
+    stripeB.position.set(0.095, 0.285, -0.118); stripeB.rotation.x = 0.05;
     const backYoke = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.036, 0.024), trim);
-    backYoke.position.set(0, 0.398, -0.133);
-    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.088, 0.046, 14), trim);
+    backYoke.position.set(0, 0.398, -0.122);
+    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.088, 0.046, 14, 1, true), trim);
     collar.position.set(0, 0.514, 0);
     const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.155, 0.158, 0.034, 14), beltMat);
     belt.position.set(0, 0.048, 0); belt.scale.set(1.04, 1, 0.72);
-    body.add(stripe, stripeW, zipper, stripeB, backYoke, collar, belt);
+    body.add(stripe, stripeW, zipper, stripeB, backYoke, collar);
+    rig.add(belt);
   } else {
     const whiteMat = m.solid(0xebeef2), tieMat = m.solid(0x12151a), metalMat = m.metal();
     collarW = new THREE.Mesh(new THREE.BoxGeometry(0.096, 0.042, 0.024), whiteMat);
-    collarW.position.set(0, 0.495, 0.072); collarW.visible = false;
+    collarW.position.set(0, 0.495, 0.084); collarW.visible = false;
     tie = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.22, 0.018), tieMat);
-    tie.position.set(0, 0.37, 0.130); tie.rotation.x = -0.07; tie.visible = false;
+    tie.position.set(0, 0.37, 0.136); tie.rotation.x = -0.07; tie.visible = false;
     policeCap = new THREE.Mesh(g.policeCap, jacket); policeCap.visible = false;
     policeBadge = new THREE.Mesh(g.policeBadge, metalMat);
     policeBadge.position.set(0, 0.24, 0.118); policeBadge.rotation.x = -0.14; policeBadge.visible = false;
@@ -1580,7 +1608,7 @@ function buildHumanRig(opts = {}) {
     const ua = new THREE.Mesh(g.upperArm, jacket); ua.castShadow = true;
     const el = new THREE.Group(); el.position.set(0, -0.272, 0);
     const fa = new THREE.Mesh(g.forearm, jacket); fa.castShadow = true;
-    const ha = new THREE.Mesh(g.hand, skin); ha.position.set(0, -0.252, 0);
+    const ha = new THREE.Mesh(side === -1 ? g.handR : g.hand, skin); ha.position.set(0, -0.252, 0);
     el.add(fa, ha); sh.add(ua, el); body.add(sh);
     return { sh, el };
   };
@@ -1635,11 +1663,18 @@ function buildHumanRig(opts = {}) {
       bodyX = 0.42 * amt;
       dropAdj = -0.03;
     } else if (pose === 'grab') {
-      // Reaches in to yank the door/driver, twists shoulders back forcefully.
+      // Reaches in to yank the door/driver, twists shoulders back forcefully (mirrored for left-hand traffic).
       const side = st.side ?? 1, pull = sin(amt * PI);
       lHip = -0.26; rHip = 0.24; lKnee = 0.34; rKnee = 0.16; lAnk = -0.08; rAnk = -0.06;
-      alShX = -1.48 + amt * 0.58; alShZ = 0.18 * side; alElX = -0.18 - amt * 1.05;
-      arShX = -0.95 + pull * 0.35; arShZ = -0.32 * side; arElX = -0.45 - pull * 0.5;
+      const leadX = -1.48 + amt * 0.58, leadEl = -0.18 - amt * 1.05;
+      const trailX = -0.95 + pull * 0.35, trailEl = -0.45 - pull * 0.5;
+      if (side >= 0) {
+        alShX = leadX; alShZ = 0.18; alElX = leadEl;
+        arShX = trailX; arShZ = -0.32; arElX = trailEl;
+      } else {
+        arShX = leadX; arShZ = -0.18; arElX = leadEl;
+        alShX = trailX; alShZ = 0.32; alElX = trailEl;
+      }
       bodyX = 0.24; bodyY = (0.36 - amt * 0.78) * side;
       headY = -bodyY * 0.45;
     } else if (pose === 'stumble') {

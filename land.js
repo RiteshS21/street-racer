@@ -8,16 +8,22 @@ const { floor, max, min, PI } = Math;
 const RISE = 0.7;
 const smooth = t => t * t * (3 - 2 * t);
 
+let scratchCtx = null;
 async function download(x, y) {
   const r = await fetch(`${STORE}${ZOOM}/${x}/${y}.png`, { signal: AbortSignal.timeout(15000) });
   if (!r.ok) throw new Error(`land heights: ${r.status}`);
   const image = await createImageBitmap(await r.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
-  const g = new OffscreenCanvas(PX, PX).getContext('2d', { willReadFrequently: true });
-  g.drawImage(image, 0, 0);
-  const { data } = g.getImageData(0, 0, PX, PX), heights = new Float32Array(PX * PX);
-  // shortcut: land below sea level is raised to it, because the same data holds the sea floor; tell them apart when a polder or the Dead Sea matters.
-  for (let i = 0; i < heights.length; i++) heights[i] = max(0, data[i * 4] * 256 + data[i * 4 + 1] + data[i * 4 + 2] / 256 - 32768);
-  return heights;
+  try {
+    scratchCtx ??= new OffscreenCanvas(PX, PX).getContext('2d', { willReadFrequently: true });
+    scratchCtx.clearRect(0, 0, PX, PX);
+    scratchCtx.drawImage(image, 0, 0);
+    const { data } = scratchCtx.getImageData(0, 0, PX, PX), heights = new Float32Array(PX * PX);
+    // shortcut: land below sea level is raised to it, because the same data holds the sea floor; tell them apart when a polder or the Dead Sea matters.
+    for (let i = 0; i < heights.length; i++) heights[i] = max(0, data[i * 4] * 256 + data[i * 4 + 1] + data[i * 4 + 2] / 256 - 32768);
+    return heights;
+  } finally {
+    image.close();
+  }
 }
 
 export function createLand(lat, lon, load = download) {
@@ -93,11 +99,11 @@ const SMOOTHING = 2, NEAR = 26; // passes; metres from a street where the ground
 export const REACH = SKIRT + SMOOTHING * CELL + NEAR;
 export function* shapeGround(land, streets, x0, z0, size) {
   const extra = SKIRT + SMOOTHING * CELL; x0 -= extra; z0 -= extra; size += 2 * extra;
-  const n = size / CELL + 1; let heights = new Float32Array(n * n);
+  const n = size / CELL + 1, seen = new Set(); let heights = new Float32Array(n * n);
   for (let j = 0; j < n; j++) {
     for (let i = 0; i < n; i++) {
       const x = x0 + i * CELL, z = z0 + j * CELL; let sum = 0, weight = 0, pull = 0;
-      const seen = new Set();
+      seen.clear();
       for (const s of streets.near(x, z, NEAR)) {
         if (seen.has(s)) continue; seen.add(s);
         // The ground beside a street takes the height of the middle of the street, so the street does not lean over.
@@ -113,10 +119,14 @@ export function* shapeGround(land, streets, x0, z0, size) {
     }
     yield;
   }
-  // Streets side by side at different heights would leave a saw edge between them. Each pass spoils one more row at the rim, which nobody uses.
+  // Streets side by side at different heights would leave a saw edge between them. Skip row edges so rows never wrap into each other.
   for (let pass = 0; pass < SMOOTHING; pass++) for (const step of [1, n]) {
     const from = heights; heights = from.slice();
-    for (let k = step; k < n * n - step; k++) heights[k] = (from[k - step] + 2 * from[k] + from[k + step]) / 4;
+    if (step === 1) {
+      for (let j = 0; j < n; j++) { const row = j * n; for (let i = 1; i < n - 1; i++) { const k = row + i; heights[k] = (from[k - 1] + 2 * from[k] + from[k + 1]) / 4; } }
+    } else {
+      for (let j = 1; j < n - 1; j++) { const row = j * n; for (let i = 0; i < n; i++) { const k = row + i; heights[k] = (from[k - n] + 2 * from[k] + from[k + n]) / 4; } }
+    }
     yield;
   }
   // The height exactly on the triangles that are drawn. Points outside take the slope of the nearest edge.

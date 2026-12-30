@@ -53,10 +53,15 @@ export function split(map, x0, z0, size) {
   const home = p => at.get(index(p[0]) + ',' + index(p[1]));
   for (const t of map.trees) home(t)?.trees.push(t);
   for (const b of map.buildings) {
-    const s = home(b.pts[0]);
+    const [bx0, bz0, bx1, bz1] = box(b.pts), cx = (bx0 + bx1) / 2, cz = (bz0 + bz1) / 2;
+    const s = home([cx, cz]) ?? home(b.pts[0]);
     if (!s) continue;
     // Low buildings behind others are never seen, and dense cities have thousands.
-    let seen = b.h > 14; if (!seen) for (const _ of grid.near(...b.pts[0], 45)) { seen = true; break; }
+    let seen = b.h > 14;
+    if (!seen) {
+      const checks = [[cx, cz], b.pts[0]];
+      for (const p of checks) { for (const _ of grid.near(p[0], p[1], 45)) { seen = true; break; } if (seen) break; }
+    }
     if (seen) s.buildings.push(b);
   }
   for (const s of sections) {
@@ -79,15 +84,17 @@ const gap = (x, z, i, j, size) => hypot(max(i * size - x, 0, x - (i + 1) * size)
 // ready(section) tells whether it can be built yet.
 // build(section) is a generator, so the work can be spread over many frames; it returns what drop() takes away again.
 export function createStream(first, { ask, build, drop, ready = () => true }) {
-  const known = new Map(), built = new Map(), regions = new Map(); // region -> { state, sections, retry }
-  const regionOf = s => floor(s.i * SECTION / REGION) + ',' + floor(s.j * SECTION / REGION);
-  for (const s of first) { known.set(s.key, s); regions.set(regionOf(s), { state: 'start' }); }
+  const known = new Map(), built = new Map(), regions = new Map(); // region -> { i, j, state, sections, retry }
+  const regionOf = s => [floor(s.i * SECTION / REGION), floor(s.j * SECTION / REGION)];
+  for (const s of first) { known.set(s.key, s); const [ri, rj] = regionOf(s); regions.set(ri + ',' + rj, { i: ri, j: rj, state: 'start' }); }
   let job = null, asking = 0;
 
   function fetchAhead(x, z, now) {
-    for (const [key, r] of regions) if (r.state === 'here' && gap(x, z, ...key.split(',').map(Number), REGION) > FORGET) {
-      for (const s of r.sections) known.delete(s.key);
-      regions.delete(key);
+    for (const [key, r] of regions) {
+      if ((r.state === 'here' || r.state === 'failed') && gap(x, z, r.i, r.j, REGION) > FORGET) {
+        if (r.sections) for (const s of r.sections) known.delete(s.key);
+        regions.delete(key);
+      }
     }
     let best = FETCH, next = null; const ci = floor(x / REGION), cj = floor(z / REGION);
     for (let i = ci - 2; i <= ci + 2; i++) for (let j = cj - 2; j <= cj + 2; j++) {
@@ -95,7 +102,7 @@ export function createStream(first, { ask, build, drop, ready = () => true }) {
       if (d < best && (!r || (r.state === 'failed' && now > r.retry))) { best = d; next = [i, j]; }
     }
     if (!next || asking >= 2) return;
-    const key = next.join(), r = { state: 'asked' };
+    const key = next.join(), r = { i: next[0], j: next[1], state: 'asked' };
     regions.set(key, r); asking++;
     ask(next[0] * REGION, next[1] * REGION).then(
       sections => { Object.assign(r, { state: 'here', sections }); for (const s of sections) known.set(s.key, s); },
@@ -119,11 +126,27 @@ export function createStream(first, { ask, build, drop, ready = () => true }) {
     update(x, z, ax, az, budget) {
       const start = performance.now();
       fetchAhead(x, z, start);
-      for (const [key, thing] of built) if (gap(x, z, ...key.split(',').map(Number), SECTION) > REMOVE) { drop(thing); built.delete(key); }
+      for (const [key, thing] of built) {
+        const bi = thing && typeof thing === 'object' && thing.i !== undefined ? thing.i : +key.split(',')[0];
+        const bj = thing && typeof thing === 'object' && thing.j !== undefined ? thing.j : +key.split(',')[1];
+        if (gap(x, z, bi, bj, SECTION) > REMOVE) { drop(thing); built.delete(key); }
+      }
+      if (job && gap(x, z, job.i, job.j, SECTION) > REMOVE) { try { job.work.return?.(); } catch {} job = null; }
       do {
-        if (!job) { const s = nearest(x, z, ax, az); if (!s) return; job = { key: s.key, work: build(s) }; }
-        const step = job.work.next();
-        if (step.done) { built.set(job.key, step.value); job = null; }
+        if (!job) { const s = nearest(x, z, ax, az); if (!s) return; job = { key: s.key, i: s.i, j: s.j, work: build(s) }; }
+        let step;
+        try {
+          step = job.work.next();
+        } catch (e) {
+          console.warn('section build failed:', job.key, e);
+          known.delete(job.key);
+          job = null;
+          continue;
+        }
+        if (step.done) {
+          if (step.value) { if (typeof step.value === 'object') { step.value.i ??= job.i; step.value.j ??= job.j; } built.set(job.key, step.value); }
+          job = null;
+        }
       } while (performance.now() - start < budget);
     },
   };

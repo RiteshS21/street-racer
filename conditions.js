@@ -75,7 +75,7 @@ export function makeFall(count) {
   return { mesh, set(kind) { mesh.visible = !!kind; uniforms.flake.value = kind === 'snow' ? 1 : 0; g.instanceCount = kind === 'snow' ? count * 0.6 | 0 : count; },
     update(camera, dt) {
       moved.copy(camera.position).sub(before); before.copy(camera.position);
-      if (dt > 0 && moved.length() < 5) uniforms.speed.value.lerp(moved.divideScalar(dt), Math.min(1, dt * 8));
+      if (dt > 0 && moved.lengthSq() / (dt * dt) < 10000) uniforms.speed.value.lerp(moved.divideScalar(dt), Math.min(1, dt * 8));
       camera.getWorldDirection(uniforms.middle.value).multiplyScalar(11).add(camera.position);
     } };
 }
