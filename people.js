@@ -1,7 +1,10 @@
 // Pedestrians on town pavements, race spectators, and drivers/passengers inside vehicles.
-// Sculpted anatomical lofted geometry + procedural PBR canvas textures + articulated FK limbs,
-// drawn via InstancedMesh so full crowds remain fast and within the draw-call budget.
+// Supports optional rigged/animated .glb characters (e.g. MPFB2 + Mesh2Motion) with automatic
+// fallback to sculpted anatomical lofted geometry + procedural PBR textures + FK InstancedMesh.
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 
 const { abs, min, max, hypot, sin, cos, atan2, sqrt, PI, floor } = Math;
 
@@ -1087,6 +1090,294 @@ export function makeOccupantFleet(maxCount) {
   return { group, reset, addVehicle, commit };
 }
 
+/* ---------- optional rigged & animated .glb character loader ---------- */
+// Drop-in manifest for external character GLBs (e.g. MPFB2 + Mesh2Motion exports).
+// Left empty by default so no 404 requests occur until real .glb files are added to assets/characters/.
+export const CHARACTER_FILES = {
+  player: null, // e.g. 'assets/characters/player.glb'
+  driver: null, // e.g. 'assets/characters/driver.glb'
+  police: null, // e.g. 'assets/characters/police.glb'
+  crowd: [],    // e.g. ['assets/characters/npc_0.glb', 'assets/characters/npc_1.glb']
+};
+
+export const CHARACTER_DEFAULTS = {
+  targetHeight: 1.72,
+  walkSpeed: 1.35,
+  runSpeed: 4.2,
+  nearLimit: 10,
+  nearDist: 28,
+};
+
+const CLIP_ALIASES = [
+  ['jump', ['jump', 'leap', 'vault', 'hop', 'air', 'jump_up', 'jump_start']],
+  ['land', ['land', 'landing', 'crouch_land', 'roll', 'impact']],
+  ['grab', ['grab', 'pull', 'open_door', 'door', 'reach', 'yank', 'interact', 'enter', 'shove', 'push']],
+  ['stumble', ['stumble', 'knockback', 'knock', 'flinch', 'hit', 'trip', 'stun', 'react', 'fall']],
+  ['cheer', ['cheer', 'clap', 'applause', 'wave', 'celebrate', 'fist_pump', 'excited', 'victory']],
+  ['phone', ['phone', 'text', 'texting', 'call', 'mobile']],
+  ['sit', ['sit', 'sitting', 'seated', 'drive', 'driving']],
+  ['run', ['run', 'running', 'sprint', 'sprinting', 'jog', 'jogging', 'fast_run']],
+  ['walk', ['walk', 'walking', 'walk_forward', 'walk_loop', 'stride', 'locomotion_walk', 'human_walk']],
+  ['idle', ['idle', 'standing', 'stand', 'breathe', 'breathing', 'neutral']],
+];
+const IGNORE_CLIPS = /(^|[^a-z])(t\s*[-_]?pose|a\s*[-_]?pose|bind\s*[-_]?pose|rest\s*[-_]?pose)([^a-z]|$)/i;
+const CLIP_FALLBACKS = {
+  idle: ['idle', 'walk'],
+  walk: ['walk', 'run', 'idle'],
+  run: ['run', 'walk', 'idle'],
+  jump: ['jump', 'run', 'walk', 'idle'],
+  land: ['land', 'idle', 'walk'],
+  grab: ['grab', 'walk', 'idle'],
+  stumble: ['stumble', 'land', 'run', 'walk', 'idle'],
+  cheer: ['cheer', 'idle'],
+  phone: ['phone', 'idle', 'walk'],
+  sit: ['sit', 'idle'],
+};
+const ONE_SHOT_CLIPS = new Set(['jump', 'land', 'grab', 'stumble']);
+
+const cleanClipName = name => String(name ?? '')
+  .split(/[|/:]/).pop()
+  .trim().toLowerCase()
+  .replace(/[^a-z0-9]+/g, '_')
+  .replace(/^_+|_+$/g, '');
+
+export function classifyClip(name) {
+  const raw = String(name ?? '');
+  if (!raw || IGNORE_CLIPS.test(raw)) return null;
+  const norm = cleanClipName(raw);
+  if (!norm) return null;
+  const tokens = new Set(norm.split('_'));
+  for (const [key, aliases] of CLIP_ALIASES) {
+    if (aliases.includes(norm)) return key;
+  }
+  for (const [key, aliases] of CLIP_ALIASES) {
+    if (aliases.some(a => tokens.has(a) || (a.includes('_') && norm.includes(a)))) return key;
+  }
+  for (const [key, aliases] of CLIP_ALIASES) {
+    if (aliases.some(a => norm.includes(a))) return key;
+  }
+  return null;
+}
+
+export function indexCharacterClips(animations = [], overrides = {}) {
+  const out = {}, exact = {};
+  for (const clip of animations) {
+    if (!clip?.name) continue;
+    const norm = cleanClipName(clip.name);
+    for (const [key, targetName] of Object.entries(overrides ?? {})) {
+      if (targetName && (clip.name === targetName || norm === cleanClipName(targetName))) {
+        out[key] = clip; exact[key] = true;
+      }
+    }
+  }
+  for (const clip of animations) {
+    if (!clip?.name) continue;
+    const key = classifyClip(clip.name);
+    if (!key) continue;
+    const isExact = cleanClipName(clip.name) === key;
+    if (!out[key] || (isExact && !exact[key])) {
+      out[key] = clip;
+      if (isExact) exact[key] = true;
+    }
+  }
+  return out;
+}
+
+export function normalizeCharacterScene(source, opts = {}) {
+  const root = new THREE.Group(), inner = new THREE.Group();
+  root.add(inner); inner.add(source);
+  source.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(source);
+  const size = new THREE.Vector3(), center = new THREE.Vector3();
+  box.getSize(size); box.getCenter(center);
+  const valid = Number.isFinite(size.y) && size.y > 0.05;
+  const targetHeight = opts.targetHeight ?? CHARACTER_DEFAULTS.targetHeight;
+  const scale = opts.scale ?? (valid ? targetHeight / size.y : 1);
+  if (valid && Number.isFinite(scale) && scale > 0) {
+    source.scale.multiplyScalar(scale);
+    const ox = opts.centerXZ === false ? 0 : -center.x * scale;
+    const oz = opts.centerXZ === false ? 0 : -center.z * scale;
+    source.position.set(source.position.x + ox, source.position.y - box.min.y * scale, source.position.z + oz);
+  }
+  if (opts.yawOffset) inner.rotation.y = opts.yawOffset;
+  source.traverse(o => {
+    if (!o.isMesh) return;
+    o.castShadow = true;
+    o.receiveShadow = true;
+    if (o.isSkinnedMesh) o.frustumCulled = false;
+  });
+  root.updateMatrixWorld(true);
+  return { root, height: valid ? size.y * scale : targetHeight, rawHeight: valid ? size.y : 0, scale };
+}
+
+const characterCache = new Map();
+const loadedChars = { player: null, driver: null, police: null, crowd: [] };
+const charListeners = new Set();
+const notifyCharacters = () => { for (const fn of charListeners) fn(loadedChars); };
+export function onCharactersLoaded(fn) {
+  charListeners.add(fn);
+  return () => charListeners.delete(fn);
+}
+export const getLoadedCharacter = key => loadedChars[key] ?? null;
+export const getLoadedCrowd = () => loadedChars.crowd;
+
+async function parseCharacterGltf(src) {
+  let buf, path = '';
+  if (typeof src === 'string') {
+    const res = await fetch(src);
+    if (!res.ok) throw new Error(`Failed to load character ${src}: ${res.status}`);
+    buf = await res.arrayBuffer();
+    const slash = src.lastIndexOf('/');
+    path = slash >= 0 ? src.slice(0, slash + 1) : '';
+  } else if (src instanceof ArrayBuffer) {
+    buf = src.slice(0);
+  } else if (ArrayBuffer.isView(src)) {
+    buf = src.buffer.slice(src.byteOffset, src.byteOffset + src.byteLength);
+  } else {
+    throw new TypeError('Character source must be a URL string, ArrayBuffer, or TypedArray');
+  }
+  return new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(buf, path);
+}
+
+export async function loadCharacter(src, opts = {}) {
+  const isUrl = typeof src === 'string';
+  const cacheKey = isUrl
+    ? `${src}|h=${opts.targetHeight ?? CHARACTER_DEFAULTS.targetHeight}|y=${opts.yawOffset ?? 0}|s=${opts.scale ?? ''}|c=${JSON.stringify(opts.clips ?? {})}`
+    : null;
+  if (cacheKey && characterCache.has(cacheKey)) return characterCache.get(cacheKey);
+  const job = (async () => {
+    const gltf = await parseCharacterGltf(src);
+    const meta = normalizeCharacterScene(gltf.scene, opts);
+    const clips = indexCharacterClips(gltf.animations ?? [], opts.clips);
+    return {
+      src: isUrl ? src : '(buffer)',
+      template: meta.root,
+      raw: gltf.scene,
+      animations: gltf.animations ?? [],
+      clips,
+      meta: { height: meta.height, rawHeight: meta.rawHeight, scale: meta.scale },
+      walkSpeed: opts.walkSpeed ?? CHARACTER_DEFAULTS.walkSpeed,
+      runSpeed: opts.runSpeed ?? CHARACTER_DEFAULTS.runSpeed,
+    };
+  })();
+  if (cacheKey) {
+    characterCache.set(cacheKey, job);
+    job.catch(() => { characterCache.delete(cacheKey); });
+  }
+  return job;
+}
+
+export async function loadCharacters(manifest = CHARACTER_FILES, opts = {}) {
+  const tasks = [], loaded = [], failed = [];
+  const queue = (slot, src, isCrowd = false) => {
+    if (!src) return;
+    tasks.push(
+      loadCharacter(src, opts).then(
+        asset => ({ slot, src, isCrowd, ok: true, asset }),
+        error => ({ slot, src, isCrowd, ok: false, error }),
+      ),
+    );
+  };
+  queue('player', manifest?.player);
+  queue('driver', manifest?.driver);
+  queue('police', manifest?.police);
+  const crowdList = Array.isArray(manifest?.crowd) ? manifest.crowd : [];
+  for (const src of crowdList) queue('crowd', src, true);
+  if (!tasks.length) return { ...loadedChars, loaded, failed };
+  const results = await Promise.all(tasks);
+  const nextCrowd = [];
+  for (const r of results) {
+    if (r.ok) {
+      loaded.push(r.src);
+      if (r.isCrowd) nextCrowd.push(r.asset);
+      else loadedChars[r.slot] = r.asset;
+    } else {
+      failed.push({ slot: r.slot, src: r.src, error: r.error });
+      console.warn(`Could not load character (${r.slot}): ${r.src}`, r.error);
+    }
+  }
+  if (crowdList.length) loadedChars.crowd = nextCrowd;
+  if (loaded.length) notifyCharacters();
+  return { ...loadedChars, loaded, failed };
+}
+
+export function clearCharacterCache({ resetLoaded = false } = {}) {
+  characterCache.clear();
+  if (resetLoaded) {
+    loadedChars.player = null; loadedChars.driver = null; loadedChars.police = null; loadedChars.crowd = [];
+    notifyCharacters();
+  }
+}
+
+export function createCharacterInstance(asset, opts = {}) {
+  const model = cloneSkinned(asset.template);
+  const mixer = new THREE.AnimationMixer(model);
+  const actions = new Map();
+  let currentKey = null, currentAction = null, activeClip = null;
+  let phaseSeed = opts.phaseSeed ?? 0;
+
+  const resolveClip = poseKey => {
+    const order = CLIP_FALLBACKS[poseKey] ?? [poseKey, 'idle', 'walk'];
+    for (const k of order) if (asset.clips?.[k]) return [k, asset.clips[k]];
+    const first = asset.animations?.[0];
+    return first ? ['default', first] : [null, null];
+  };
+  const getAction = (key, clip) => {
+    if (actions.has(key)) return actions.get(key);
+    const a = mixer.clipAction(clip);
+    actions.set(key, a);
+    return a;
+  };
+  function setPose(poseKey) {
+    const [resolved, clip] = resolveClip(poseKey);
+    if (!clip) return;
+    if (resolved === currentKey && currentAction) return;
+    const next = getAction(resolved, clip);
+    const oneShot = ONE_SHOT_CLIPS.has(poseKey) || ONE_SHOT_CLIPS.has(resolved);
+    next.setLoop(oneShot ? THREE.LoopOnce : THREE.LoopRepeat, oneShot ? 1 : Infinity);
+    next.clampWhenFinished = oneShot;
+    const fade = oneShot ? 0.10 : 0.18;
+    if (currentAction && currentAction !== next) {
+      next.reset();
+      if (!oneShot && phaseSeed && clip.duration > 0) next.time = (phaseSeed % 1) * clip.duration;
+      next.fadeIn(fade).play();
+      currentAction.fadeOut(fade);
+    } else {
+      next.reset();
+      if (!oneShot && phaseSeed && clip.duration > 0) next.time = (phaseSeed % 1) * clip.duration;
+      next.play();
+    }
+    phaseSeed = 0;
+    currentKey = resolved;
+    currentAction = next;
+    activeClip = clip.name;
+  }
+  function update(poseKey, dt = 0, speed = 0) {
+    setPose(poseKey);
+    if (currentAction) {
+      if (currentKey === 'walk' && speed > 0.05) {
+        currentAction.timeScale = max(0.55, min(1.85, speed / (asset.walkSpeed || CHARACTER_DEFAULTS.walkSpeed)));
+      } else if (currentKey === 'run' && speed > 0.05) {
+        currentAction.timeScale = max(0.6, min(1.85, speed / (asset.runSpeed || CHARACTER_DEFAULTS.runSpeed)));
+      } else {
+        currentAction.timeScale = 1;
+      }
+    }
+    if (dt > 0) mixer.update(min(0.1, dt));
+  }
+  function dispose() {
+    mixer.stopAllAction();
+    mixer.uncacheRoot(model);
+    actions.clear();
+    currentAction = null; currentKey = null; activeClip = null;
+  }
+  return {
+    model, mixer, asset, update, setPose, dispose,
+    get activeClip() { return activeClip; },
+    get activeKey() { return currentKey; },
+  };
+}
+
 /* ---------- sidewalk pedestrians & spectators simulation ---------- */
 const heading = (s, dir) => atan2((s.bx - s.ax) * dir, (s.bz - s.az) * dir);
 const segLen = s => hypot(s.bx - s.ax, s.bz - s.az);
@@ -1304,9 +1595,129 @@ export function createPedestrians(roadGrid, walls, { count = 90, racing = false,
   return { all, fill, clear, step };
 }
 
+export function makeCrowdGltfPool({ nearLimit = CHARACTER_DEFAULTS.nearLimit, nearDist = CHARACTER_DEFAULTS.nearDist } = {}) {
+  const group = new THREE.Group();
+  let assets = [], pool = [];
+  const pedToSlot = new Map();
+  let lastNow = 0;
+
+  const dropSlot = slot => {
+    group.remove(slot.inst.model);
+    slot.inst.dispose();
+  };
+  function setAssets(list = []) {
+    const next = Array.isArray(list) ? list.filter(Boolean) : [];
+    const same = next.length === assets.length && next.every((a, i) => a === assets[i]);
+    if (same) return;
+    for (const slot of pool) dropSlot(slot);
+    pool = [];
+    pedToSlot.clear();
+    assets = next;
+  }
+  function clearActive() {
+    for (const slot of pool) {
+      slot.inUse = false;
+      slot.ped = null;
+      slot.inst.model.visible = false;
+    }
+    pedToSlot.clear();
+  }
+  function poseFor(ped) {
+    if ((ped.speed ?? 0) > 0.1) return ped.activity === 'jog' || ped.flee > 0 ? 'run' : 'walk';
+    if (ped.mode === 'spectate') return 'cheer';
+    if (ped.activity === 'phone') return 'phone';
+    return 'idle';
+  }
+  function variantFor(ped) {
+    return ((ped.shirt ?? 0) + (ped.skin ?? 0) + (ped.build ?? 0)) % assets.length;
+  }
+  function takeSlot(ped, idx) {
+    let slot = pool.find(s => !s.inUse && s.assetIdx === idx);
+    if (!slot) {
+      if (pool.length < nearLimit) {
+        const inst = createCharacterInstance(assets[idx], { phaseSeed: ((ped.phase ?? 0) / (PI * 2)) % 1 });
+        group.add(inst.model);
+        slot = { inst, assetIdx: idx, inUse: false, ped: null };
+        pool.push(slot);
+      } else {
+        slot = pool.find(s => !s.inUse);
+        if (!slot) return null;
+        if (slot.assetIdx !== idx) {
+          dropSlot(slot);
+          const inst = createCharacterInstance(assets[idx], { phaseSeed: ((ped.phase ?? 0) / (PI * 2)) % 1 });
+          group.add(inst.model);
+          slot.inst = inst;
+          slot.assetIdx = idx;
+        }
+      }
+    }
+    slot.inUse = true;
+    slot.ped = ped;
+    slot.inst.model.visible = true;
+    pedToSlot.set(ped, slot);
+    return slot;
+  }
+  function update(all, ground, eye, yaw, wet = 0, dt = 0, maxCount = Infinity) {
+    if (!assets.length || nearLimit <= 0) {
+      if (pedToSlot.size) clearActive();
+      return pedToSlot;
+    }
+    const now = typeof performance !== 'undefined' ? performance.now() : 0;
+    const stepDt = dt > 0 ? min(0.1, dt) : (lastNow ? max(0, min(0.1, (now - lastNow) / 1000)) : 0);
+    if (now) lastNow = now;
+    const raining = wet > 0.25, fx = eye ? sin(yaw) : 0, fz = eye ? cos(yaw) : 1;
+    const dist2Max = nearDist * nearDist, limit = min(nearLimit, maxCount);
+    const chosen = [];
+    for (const ped of all) {
+      if (raining && (ped.umbrella ?? -1) >= 0) continue; // keep umbrellas on procedural hand alignment
+      let d2 = 0;
+      if (eye) {
+        const dx = ped.x - eye.x, dz = ped.z - eye.z;
+        if (dx * fx + dz * fz < -30) continue;
+        d2 = dx * dx + dz * dz;
+        if (d2 > dist2Max) continue;
+      }
+      chosen.push([d2, ped]);
+    }
+    chosen.sort((a, b) => a[0] - b[0]);
+    if (chosen.length > limit) chosen.length = limit;
+    const keep = new Set(chosen.map(c => c[1]));
+    for (const slot of pool) {
+      if (slot.inUse && !keep.has(slot.ped)) {
+        pedToSlot.delete(slot.ped);
+        slot.inUse = false;
+        slot.ped = null;
+        slot.inst.model.visible = false;
+      }
+    }
+    for (const [, ped] of chosen) {
+      const slot = pedToSlot.get(ped) ?? takeSlot(ped, variantFor(ped));
+      if (!slot) continue;
+      const [h] = ground(ped.x, ped.z), sc = ped.height ?? 1;
+      slot.inst.model.position.set(ped.x, h, ped.z);
+      slot.inst.model.rotation.set(0, ped.yaw ?? 0, 0);
+      slot.inst.model.scale.setScalar(sc);
+      slot.inst.update(poseFor(ped), stepDt, ped.speed ?? 0);
+    }
+    return pedToSlot;
+  }
+  function dispose() {
+    for (const slot of pool) dropSlot(slot);
+    pool = [];
+    pedToSlot.clear();
+  }
+  return {
+    group, setAssets, clearActive, update, dispose,
+    get activeCount() { return pedToSlot.size; },
+    get poolSize() { return pool.length; },
+    get assetCount() { return assets.length; },
+  };
+}
+
 /* ---------- articulated hierarchical FK instanced renderer ---------- */
-// 17 draw calls dry / 18 in rain for up to 110 pedestrians combined.
-export function makePedestrianView(maxCount) {
+// 17 draw calls dry / 18 in rain for up to 110 pedestrians combined; optionally upgrades nearby
+// pedestrians to rigged/animated .glb characters while keeping InstancedMesh for distant crowds.
+export function makePedestrianView(maxCount, opts = {}) {
   const g = getGeos(), m = getMats(), group = new THREE.Group();
   const make = (geo, mat, room = maxCount, shadow = true) => {
     const mesh = new THREE.InstancedMesh(geo, mat, room);
@@ -1336,6 +1747,14 @@ export function makePedestrianView(maxCount) {
   const glasses = make(g.glasses, m.glasses(), maxCount, false);
   const umbrella = make(g.umbrella, m.umbrella(), maxCount, false);
 
+  const gltfPool = makeCrowdGltfPool({ nearLimit: opts.nearLimit, nearDist: opts.nearDist });
+  group.add(gltfPool.group);
+  let manualCrowd = Array.isArray(opts.characters);
+  gltfPool.setAssets(manualCrowd ? opts.characters : loadedChars.crowd);
+  const unsubscribe = onCharactersLoaded(chars => {
+    if (!manualCrowd) gltfPool.setAssets(chars.crowd);
+  });
+
   const rootM = new THREE.Matrix4(), bodyM = new THREE.Matrix4(), localM = new THREE.Matrix4(), uM = new THREE.Matrix4(), lM = new THREE.Matrix4(), eM = new THREE.Matrix4();
   const qRoot = new THREE.Quaternion(), qL = new THREE.Quaternion(), qTilt = new THREE.Quaternion(), eL = new THREE.Euler();
   const p = new THREE.Vector3(), s = new THREE.Vector3(1, 1, 1), one = new THREE.Vector3(1, 1, 1), nrm = new THREE.Vector3(), upV = new THREE.Vector3(0, 1, 0);
@@ -1343,31 +1762,54 @@ export function makePedestrianView(maxCount) {
   const footDrop = (hRx, kRx) => 0.41 * cos(hRx) + 0.42 * cos(hRx + kRx) + 0.09;
   const allMeshes = [shadowM, torsoM, torsoF, pelvisM, pelvisF, head, hairS, hairL, hairB, hatCap, upperArm, forearm, hand, handR, thigh, shin, shoe, bag, phone, flag, glasses, umbrella];
   const reset = () => { for (const mesh of allMeshes) mesh.count = 0; };
-  function draw(all, ground, eye, yaw, wet = 0) {
+  function setCharacters(list) {
+    if (list == null) { manualCrowd = false; gltfPool.setAssets(loadedChars.crowd); return; }
+    manualCrowd = true;
+    gltfPool.setAssets(Array.isArray(list) ? list : [list]);
+  }
+  async function loadCrowdCharacters(urls, loadOpts = {}) {
+    const list = (Array.isArray(urls) ? urls : [urls]).filter(Boolean);
+    const settled = await Promise.allSettled(list.map(u => loadCharacter(u, loadOpts)));
+    const ok = [];
+    for (const r of settled) {
+      if (r.status === 'fulfilled') ok.push(r.value);
+      else console.warn('Could not load crowd character:', r.reason);
+    }
+    setCharacters(ok);
+    return ok;
+  }
+  function draw(all, ground, eye, yaw, wet = 0, dt = 0) {
     reset();
     const raining = wet > 0.25, fx = eye ? sin(yaw) : 0, fz = eye ? cos(yaw) : 1;
+    const visible = [];
     for (const ped of all) {
-      if (head.count >= maxCount) break;
+      if (visible.length >= maxCount) break;
       if (eye) {
         const dx = ped.x - eye.x, dz = ped.z - eye.z;
         if (dx * fx + dz * fz < -30 || dx * dx + dz * dz > 190 * 190) continue;
       }
+      visible.push(ped);
+    }
+    const gltfActive = gltfPool.update(visible, ground, eye, yaw, wet, dt, maxCount);
+    for (const ped of visible) {
       const [h, sx = 0, sz = 0] = ground(ped.x, ped.z), sc = ped.height ?? 1, isF = ped.build === 1;
-      const shirtCol = SHIRTS[ped.shirt % SHIRTS.length], pantsCol = PANTS[ped.pants % PANTS.length];
-      const skinCol = SKINS[ped.skin % SKINS.length], hairCol = HAIR[ped.hair % HAIR.length];
-      const shoeCol = SHOES[(ped.shoe ?? 0) % SHOES.length];
       const moving = ped.speed > 0.1, jog = ped.activity === 'jog' || ped.flee > 0;
-      const specMode = ped.mode === 'spectate';
-      const holdUmb = raining && (ped.umbrella ?? -1) >= 0;
-      const phoneWalk = ped.activity === 'phone' && !jog && !specMode && !holdUmb;
-      const ph = ped.phase ?? 0;
 
-      // Ground contact shadow pinned neatly and aligned to pavement slope
+      // Ground contact shadow pinned neatly and aligned to pavement slope (shared by both GLB and procedural)
       const shK = shadowM.count++;
       nrm.set(-sx, 1, -sz).normalize();
       qL.setFromUnitVectors(upV, nrm).multiply(qTilt.setFromEuler(eL.set(0, ped.yaw, 0)));
       localM.compose(p.set(ped.x, h + 0.015, ped.z), qL, s.set(sc * (jog ? 1.15 : 1.0), 1, sc * (moving ? 1.2 : 1.0)));
       shadowM.setMatrixAt(shK, localM); shadowM.setColorAt(shK, WHITE_COL);
+      if (gltfActive.has(ped)) continue;
+
+      const shirtCol = SHIRTS[ped.shirt % SHIRTS.length], pantsCol = PANTS[ped.pants % PANTS.length];
+      const skinCol = SKINS[ped.skin % SKINS.length], hairCol = HAIR[ped.hair % HAIR.length];
+      const shoeCol = SHOES[(ped.shoe ?? 0) % SHOES.length];
+      const specMode = ped.mode === 'spectate';
+      const holdUmb = raining && (ped.umbrella ?? -1) >= 0;
+      const phoneWalk = ped.activity === 'phone' && !jog && !specMode && !holdUmb;
+      const ph = ped.phase ?? 0;
 
       // Real articulated gait angles (hip swing, knee flexion, ankle roll, elbow bend, spine twist)
       let lHip = 0, rHip = 0, lKnee = 0.04, rKnee = 0.04, lAnk = 0, rAnk = 0;
@@ -1545,7 +1987,14 @@ export function makePedestrianView(maxCount) {
       if (mesh.count > 0) { mesh.instanceMatrix.needsUpdate = true; mesh.instanceColor.needsUpdate = true; }
     }
   }
-  return { group, draw };
+  function dispose() {
+    unsubscribe();
+    gltfPool.dispose();
+  }
+  return {
+    group, draw, setCharacters, loadCharacters: loadCrowdCharacters, dispose,
+    get activeGltfCount() { return gltfPool.activeCount; },
+  };
 }
 
 function buildHumanRig(opts = {}) {
@@ -1628,19 +2077,86 @@ function buildHumanRig(opts = {}) {
   group.add(shadow, rig);
 
   const footDrop = (hRx, kRx) => 0.41 * cos(hRx) + 0.42 * cos(hRx + kRx) + 0.09;
+  const roleKey = opts.role ?? (opts.playerTrim ? 'player' : 'driver');
+  let activeGltf = null, manualAsset = false, lastPolice = false, lastNow = 0;
+
+  const attachAsset = asset => {
+    if (activeGltf && activeGltf.asset === asset) return;
+    if (activeGltf) {
+      group.remove(activeGltf.model);
+      activeGltf.dispose();
+      activeGltf = null;
+    }
+    if (!asset) {
+      rig.visible = true;
+      return;
+    }
+    activeGltf = createCharacterInstance(asset);
+    group.add(activeGltf.model);
+    rig.visible = false;
+  };
+  const syncAutoAsset = () => {
+    if (manualAsset) return;
+    const desired = roleKey === 'driver' && lastPolice
+      ? (loadedChars.police ?? loadedChars.driver)
+      : roleKey === 'police'
+        ? (loadedChars.police ?? loadedChars.driver)
+        : loadedChars[roleKey];
+    attachAsset(desired ?? null);
+  };
+  if (opts.character) {
+    manualAsset = true;
+    attachAsset(opts.character);
+  } else {
+    syncAutoAsset();
+  }
+  const unsubscribe = onCharactersLoaded(() => syncAutoAsset());
+
+  function setCharacter(asset) {
+    if (asset === undefined) { manualAsset = false; syncAutoAsset(); return; }
+    manualAsset = true;
+    attachAsset(asset ?? null);
+  }
+  async function loadRigCharacter(src, loadOpts = {}) {
+    const asset = await loadCharacter(src, loadOpts);
+    setCharacter(asset);
+    return asset;
+  }
   function setLook({ shirt, pants, skinCol, hairCol, police = false }) {
     jacket.color.setHex(shirt); jeans.color.setHex(pants);
     skin.color.setHex(skinCol); face.color.setHex(skinCol); hair.color.setHex(hairCol);
     topHair.visible = !police;
     if (policeCap) policeCap.visible = policeBadge.visible = collarW.visible = tie.visible = police;
+    lastPolice = !!police;
+    syncAutoAsset();
   }
-  function update(st, yGround) {
-    if (!st) { group.visible = false; return; }
+  function update(st, yGround, dt = 0) {
+    if (!st) { group.visible = false; lastNow = 0; return; }
     group.visible = true;
     const pose = st.pose ?? 'walk', amt = max(0, min(1, st.poseAmt ?? 0));
     const yOff = st.yOffset ?? 0, sc = st.scale ?? 1;
     const spd = st.speed ?? 0, moving = spd > 0.12, sprint = st.sprinting && moving;
     const ph = st.phase ?? 0, sA = sin(ph), cA = cos(ph);
+
+    group.position.set(st.x, yGround + yOff, st.z);
+    group.rotation.set(0, st.yaw, 0);
+    shadow.position.y = -yOff + 0.016;
+    const airScale = max(0.45, 1 - yOff * 0.42);
+    shadow.scale.set((sprint ? 1.18 : 1.0) * airScale, 1, (moving ? 1.2 : 1.0) * airScale);
+
+    if (activeGltf) {
+      const now = typeof performance !== 'undefined' ? performance.now() : 0;
+      const stepDt = dt > 0 ? min(0.1, dt) : (lastNow ? max(0, min(0.1, (now - lastNow) / 1000)) : 0);
+      if (now) lastNow = now;
+      const key = (pose === 'jump' || pose === 'land' || pose === 'grab' || pose === 'stumble')
+        ? pose
+        : moving ? (sprint ? 'run' : 'walk') : 'idle';
+      activeGltf.model.position.set(0, 0, 0);
+      activeGltf.model.rotation.set(st.tiltX ?? 0, 0, st.tiltZ ?? 0);
+      activeGltf.model.scale.setScalar(sc);
+      activeGltf.update(key, stepDt, spd);
+      return;
+    }
 
     let lHip, rHip, lKnee, rKnee, lAnk, rAnk;
     let alShX, alShZ, alElX, arShX, arShZ, arElX;
@@ -1707,24 +2223,27 @@ function buildHumanRig(opts = {}) {
     armR.sh.rotation.set(arShX, 0, arShZ); armR.el.rotation.set(arElX, 0, 0);
 
     const drop = max(footDrop(lHip, lKnee), footDrop(rHip, rKnee));
-    group.position.set(st.x, yGround + yOff, st.z);
-    group.rotation.set(0, st.yaw, 0);
     rig.scale.setScalar(sc);
     rig.position.y = (drop + dropAdj - 0.002) * sc;
     rig.rotation.set(st.tiltX ?? 0, 0, st.tiltZ ?? 0);
     body.rotation.set(bodyX, bodyY, bodyZ);
     headPivot.rotation.set(0, headY, 0);
-    shadow.position.y = -yOff + 0.016;
-    const airScale = max(0.45, 1 - yOff * 0.42);
-    shadow.scale.set((sprint ? 1.18 : 1.0) * airScale, 1, (moving ? 1.2 : 1.0) * airScale);
   }
-  return { group, update, setLook };
+  function dispose() {
+    unsubscribe();
+    attachAsset(null);
+  }
+  return {
+    group, update, setLook, setCharacter, loadCharacter: loadRigCharacter, dispose,
+    get usingGltf() { return !!activeGltf; },
+    get activeClip() { return activeGltf?.activeClip ?? null; },
+  };
 }
 
 // Single articulated street-racer avatar for deboarding, jumping, walking/sprinting, and snatching vehicles.
-export const makePlayerAvatar = () => buildHumanRig({ playerTrim: true });
+export const makePlayerAvatar = (opts = {}) => buildHumanRig({ playerTrim: true, role: 'player', ...opts });
 // Reusable articulated NPC driver pulled onto the street during vehicle snatching.
-export const makeEjectedDriver = () => buildHumanRig({ playerTrim: false, shirt: 0x4c6078, pants: 0x2a2f38 });
+export const makeEjectedDriver = (opts = {}) => buildHumanRig({ playerTrim: false, role: 'driver', shirt: 0x4c6078, pants: 0x2a2f38, ...opts });
 export function driverLook(seed = 0.42, police = false) {
   return {
     shirt: police ? 0x1a2c4a : SHIRTS[floor(seatSeed(seed + 0.17, 0) * SHIRTS.length)].getHex(),

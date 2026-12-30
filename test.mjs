@@ -14,7 +14,12 @@ import { createTraffic, drivesLeft, fetchFlow, flowAt } from './traffic.js';
 import { createLand, cutToGround, shapeGround, slopeOf } from './land.js';
 import { inPuddle, ridges, seaWaves } from './nature.js';
 import { clipArea, createStream, split, REGION, SECTION } from './stream.js';
-import { createPedestrians, SEATS, seatSeed } from './people.js';
+import * as THREE from 'three';
+import {
+  createPedestrians, SEATS, seatSeed,
+  CHARACTER_FILES, classifyClip, indexCharacterClips, normalizeCharacterScene,
+  loadCharacter, loadCharacters, clearCharacterCache, createCharacterInstance, makeCrowdGltfPool,
+} from './people.js';
 
 const [car] = VEHICLES, DT = 1 / 120, idle = { gas: 0, brake: 0, steer: 0, handbrake: false };
 const run = (c, input, secs) => { for (let i = 0; i < secs * 120; i++) S.stepCar(c, { ...idle, ...input }, true, DT); return c; };
@@ -427,4 +432,158 @@ console.log(`ok  route ${Math.round(route.line)} m, driver ${t.toFixed(1)} s, ri
   rpeds.fill({ x: route.pts[10][0], z: route.pts[10][1], yaw: 0, v: 0, spec: car });
   assert(rpeds.all.some(p => p.mode === 'spectate'), 'race spawns spectators');
   console.log(`ok  pedestrians (${peds.all.length} walkers, ${rpeds.all.filter(p => p.mode === 'spectate').length} spectators) and vehicle seats`);
+}
+{ // Optional animated .glb character loader: clip classification, normalization, real skinned GLB parsing, transitions, crowd LOD pool, and fallback.
+  assert.equal(CHARACTER_FILES.player, null);
+  assert.equal(CHARACTER_FILES.crowd.length, 0);
+  assert.equal(classifyClip('Armature|Idle'), 'idle');
+  assert.equal(classifyClip('mixamo.com|Walk_Loop'), 'walk');
+  assert.equal(classifyClip('Sprint'), 'run');
+  assert.equal(classifyClip('Jump_Up'), 'jump');
+  assert.equal(classifyClip('Hard_Landing'), 'land');
+  assert.equal(classifyClip('Open_Door'), 'grab');
+  assert.equal(classifyClip('Stumble_Hit'), 'stumble');
+  assert.equal(classifyClip('Crowd_Cheer'), 'cheer');
+  assert.equal(classifyClip('T-Pose'), null);
+  assert.equal(classifyClip('BindPose'), null);
+
+  const customClip = new THREE.AnimationClip('MyCustomStride', 1, []);
+  const walkExact = new THREE.AnimationClip('Walk', 1, []);
+  const walkSad = new THREE.AnimationClip('Walk_Sad', 1, []);
+  const indexed = indexCharacterClips([walkSad, walkExact, customClip, new THREE.AnimationClip('T-Pose', 1, [])], { run: 'MyCustomStride' });
+  assert.equal(indexed.walk, walkExact);
+  assert.equal(indexed.run, customClip);
+  assert.equal(indexed.idle, undefined);
+
+  // Build a minimal valid binary glTF 2.0 (.glb) containing a 2-bone skinned triangle + Idle, Walk_Loop, Sprint, and T-Pose clips.
+  const makeTestSkinnedGlb = () => {
+    const pos = new Float32Array([-0.2, 0.5, 0, 0.2, 0.5, 0, 0, 2.5, 0]);
+    const nrm = new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]);
+    const jnt = new Uint16Array([0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0]);
+    const wgt = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]);
+    const idx = new Uint16Array([0, 1, 2, 0]); // padded to 4-byte boundary
+    const ibm = new Float32Array([
+      1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
+      1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -1, 0, 1,
+    ]);
+    const times = new Float32Array([0, 0.5, 1.0]);
+    const qIdle = new Float32Array([0, 0, 0, 1, 0, 0, 0.02, 0.9998, 0, 0, 0, 1]);
+    const qWalk = new Float32Array([0, 0, 0, 1, 0.2, 0, 0, 0.9798, 0, 0, 0, 1]);
+    const qRun = new Float32Array([0, 0, 0, 1, 0.4, 0, 0, 0.9165, 0, 0, 0, 1]);
+    const chunks = [pos, nrm, jnt, wgt, idx, ibm, times, qIdle, qWalk, qRun];
+    let byteOffset = 0;
+    const bufferViews = chunks.map(arr => {
+      const view = { buffer: 0, byteOffset, byteLength: arr.byteLength };
+      byteOffset += Math.ceil(arr.byteLength / 4) * 4;
+      return view;
+    });
+    const bin = new Uint8Array(byteOffset);
+    chunks.forEach((arr, i) => bin.set(new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength), bufferViews[i].byteOffset));
+    const json = {
+      asset: { version: '2.0' },
+      scene: 0,
+      scenes: [{ nodes: [0, 1] }],
+      nodes: [
+        { name: 'RootBone', children: [2], translation: [0, 0.5, 0] },
+        { name: 'Body', mesh: 0, skin: 0 },
+        { name: 'UpperBone', translation: [0, 1.0, 0] },
+      ],
+      skins: [{ joints: [0, 2], inverseBindMatrices: 5 }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1, JOINTS_0: 2, WEIGHTS_0: 3 }, indices: 4 }] }],
+      animations: [
+        { name: 'T-Pose', samplers: [{ input: 6, output: 7 }], channels: [{ sampler: 0, target: { node: 2, path: 'rotation' } }] },
+        { name: 'Armature|Idle', samplers: [{ input: 6, output: 7 }], channels: [{ sampler: 0, target: { node: 2, path: 'rotation' } }] },
+        { name: 'Walk_Loop', samplers: [{ input: 6, output: 8 }], channels: [{ sampler: 0, target: { node: 2, path: 'rotation' } }] },
+        { name: 'Sprint', samplers: [{ input: 6, output: 9 }], channels: [{ sampler: 0, target: { node: 2, path: 'rotation' } }] },
+      ],
+      buffers: [{ byteLength: bin.byteLength }],
+      bufferViews,
+      accessors: [
+        { bufferView: 0, componentType: 5126, count: 3, type: 'VEC3', min: [-0.2, 0.5, 0], max: [0.2, 2.5, 0] },
+        { bufferView: 1, componentType: 5126, count: 3, type: 'VEC3' },
+        { bufferView: 2, componentType: 5123, count: 3, type: 'VEC4' },
+        { bufferView: 3, componentType: 5126, count: 3, type: 'VEC4' },
+        { bufferView: 4, componentType: 5123, count: 3, type: 'SCALAR' },
+        { bufferView: 5, componentType: 5126, count: 2, type: 'MAT4' },
+        { bufferView: 6, componentType: 5126, count: 3, type: 'SCALAR', min: [0], max: [1] },
+        { bufferView: 7, componentType: 5126, count: 3, type: 'VEC4' },
+        { bufferView: 8, componentType: 5126, count: 3, type: 'VEC4' },
+        { bufferView: 9, componentType: 5126, count: 3, type: 'VEC4' },
+      ],
+    };
+    const jsonBytes = new TextEncoder().encode(JSON.stringify(json));
+    const jsonPad = Math.ceil(jsonBytes.length / 4) * 4;
+    const total = 12 + 8 + jsonPad + 8 + bin.byteLength;
+    const out = new ArrayBuffer(total), dv = new DataView(out), u8 = new Uint8Array(out);
+    dv.setUint32(0, 0x46546C67, true); dv.setUint32(4, 2, true); dv.setUint32(8, total, true);
+    dv.setUint32(12, jsonPad, true); dv.setUint32(16, 0x4E4F534A, true);
+    u8.set(jsonBytes, 20); u8.fill(0x20, 20 + jsonBytes.length, 20 + jsonPad);
+    dv.setUint32(20 + jsonPad, bin.byteLength, true); dv.setUint32(24 + jsonPad, 0x004E4942, true);
+    u8.set(bin, 28 + jsonPad);
+    return out;
+  };
+
+  const glb = makeTestSkinnedGlb();
+  const asset = await loadCharacter(glb, { targetHeight: 1.75 });
+  assert(Math.abs(asset.meta.height - 1.75) < 0.01, `normalized height ${asset.meta.height}`);
+  const box = new THREE.Box3().setFromObject(asset.template);
+  assert(Math.abs(box.min.y) < 0.02, `feet grounded at min.y=${box.min.y}`);
+  assert(Math.abs((box.max.y - box.min.y) - 1.75) < 0.02, 'height matches targetHeight');
+  let skinnedCount = 0;
+  asset.template.traverse(o => { if (o.isSkinnedMesh) { skinnedCount++; assert.equal(o.frustumCulled, false); assert.equal(o.castShadow, true); } });
+  assert.equal(skinnedCount, 1);
+  assert.equal(asset.clips.idle.name, 'Armature|Idle');
+  assert.equal(asset.clips.walk.name, 'Walk_Loop');
+  assert.equal(asset.clips.run.name, 'Sprint');
+
+  const inst = createCharacterInstance(asset);
+  inst.update('idle', 0.05, 0);
+  assert.equal(inst.activeKey, 'idle');
+  assert.equal(inst.activeClip, 'Armature|Idle');
+  inst.update('walk', 0.05, 2.0);
+  assert.equal(inst.activeKey, 'walk');
+  inst.update('run', 0.05, 4.5);
+  assert.equal(inst.activeKey, 'run');
+  inst.update('jump', 0.05, 0); // falls back to run when no jump clip exists
+  assert.equal(inst.activeKey, 'run');
+  inst.update('cheer', 0.05, 0); // falls back to idle when no cheer clip exists
+  assert.equal(inst.activeKey, 'idle');
+  inst.dispose();
+
+  // Crowd LOD pool: chooses nearest non-umbrella pedestrians within nearDist up to nearLimit.
+  const pool = makeCrowdGltfPool({ nearLimit: 2, nearDist: 30 });
+  pool.setAssets([asset]);
+  const flat = () => [0, 0, 0];
+  const samplePeds = [
+    { x: 0, z: 5, yaw: 0, speed: 1.4, phase: 0.4, umbrella: 1, height: 1, shirt: 0, skin: 0, build: 0 },
+    { x: 0, z: 10, yaw: 0.2, speed: 0, mode: 'spectate', phase: 1.0, umbrella: -1, height: 1, shirt: 1, skin: 0, build: 0 },
+    { x: 0, z: 14, yaw: 0, speed: 3.2, activity: 'jog', phase: 0.2, umbrella: -1, height: 1, shirt: 2, skin: 0, build: 0 },
+    { x: 0, z: 50, yaw: 0, speed: 1.2, phase: 0.8, umbrella: -1, height: 1, shirt: 3, skin: 0, build: 0 },
+  ];
+  const drySlots = pool.update(samplePeds, flat, { x: 0, z: 0 }, 0, 0, 0.05);
+  assert.equal(drySlots.size, 2);
+  assert(drySlots.has(samplePeds[0]) && drySlots.has(samplePeds[1]) && !drySlots.has(samplePeds[3]));
+  const wetSlots = pool.update(samplePeds, flat, { x: 0, z: 0 }, 0, 0.8, 0.05);
+  assert.equal(wetSlots.size, 2);
+  assert(!wetSlots.has(samplePeds[0]) && wetSlots.has(samplePeds[1]) && wetSlots.has(samplePeds[2]), 'rain keeps umbrella carrier on procedural rig');
+  pool.dispose();
+
+  // Bad URLs/buffers fail cleanly without poisoning the cache; loadCharacters resolves gracefully with fallback info.
+  await assert.rejects(() => loadCharacter(new Uint8Array([1, 2, 3, 4])));
+  const realFetch = globalThis.fetch, realWarn = console.warn;
+  try {
+    console.warn = () => {};
+    globalThis.fetch = async url => (String(url).includes('ok.glb')
+      ? new Response(glb, { status: 200 })
+      : new Response('', { status: 404 }));
+    const res = await loadCharacters({ player: 'https://test.invalid/ok.glb', driver: 'https://test.invalid/missing.glb', crowd: ['https://test.invalid/ok.glb'] });
+    assert.equal(res.loaded.length, 2);
+    assert.equal(res.failed.length, 1);
+    assert(res.player && res.crowd.length === 1 && !res.driver);
+  } finally {
+    globalThis.fetch = realFetch;
+    console.warn = realWarn;
+    clearCharacterCache({ resetLoaded: true });
+  }
+  console.log('ok  GLB animated character loader, normalization, clip mapping, crowd pool, and fallback');
 }

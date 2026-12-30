@@ -15,7 +15,7 @@ import { daylight, HOURS, look as air, makeFall, STYLES, sunAt, TRAFFIC, tuned, 
 import { createPolice, limitOf } from './police.js';
 import { createLoose, makeLooseView } from './knock.js';
 import { addRun, courseOf, ghostAt, lastEnds, MARK, readRuns } from './best.js';
-import { createPedestrians, makePedestrianView, makePlayerAvatar, makeEjectedDriver, driverLook } from './people.js';
+import { createPedestrians, makePedestrianView, makePlayerAvatar, makeEjectedDriver, driverLook, loadCharacter, loadCharacters } from './people.js';
 import * as S from './sim.js';
 import * as PICTURES from './pictures.js';
 
@@ -969,7 +969,7 @@ function stepEjected(dt) {
     ejected.pose = 'walk'; ejected.sprinting = true; ejected.speed = fleeSpeed; ejected.phase += dt * 9.5;
     if (ejected.t > ejected.dur - 0.30) ejected.scale = max(0.35, 1 - (ejected.t - (ejected.dur - 0.30)) / 0.30 * 0.65);
   }
-  ejectedNpc.update(ejected, town.height(ejected.x, ejected.z));
+  ejectedNpc.update(ejected, town.height(ejected.x, ejected.z), dt);
 }
 function interactVehicle() {
   if (!race || paused || !$('result').hidden || $('hud').hidden || race.caught || swapping || action) return;
@@ -1514,7 +1514,7 @@ function frame(now) {
     if (action) stepAction(dt);
     else stepOnFoot(dt);
     me = race.me;
-    if (onFoot) ensureAvatar().update(onFoot, town.height(onFoot.x, onFoot.z));
+    if (onFoot) ensureAvatar().update(onFoot, town.height(onFoot.x, onFoot.z), dt);
     placeCar(cars[0], me, action?.type === 'exit' ? me.vx : 0, 0, action?.type === 'exit' ? dt : 0);
   } else {
     const steps = max(1, ceil(dt / DT - 0.01));
@@ -1566,7 +1566,7 @@ function frame(now) {
   if (town.peds) {
     const focus = onFoot ?? me;
     town.peds.step(dt, focus, [{ ...racer(me), horn: !onFoot && held.horn }, ...parkedBlock, ...race.rivals, ...town.police.cars, ...town.traffic.all]);
-    town.pedView.draw(town.peds.all, ground, camPos, camYaw, air.wet.value);
+    town.pedView.draw(town.peds.all, ground, camPos, camYaw, air.wet.value, dt);
   }
   const viewAt = onFoot ?? me;
   town.grass.mesh.material.visible = !air.snow.value; town.grass.update(viewAt.x + sin(camYaw) * 12, viewAt.z + cos(camYaw) * 12, town.grows);
@@ -1827,6 +1827,7 @@ const makeGear = () => gear ??= (async () => {
   await loadArt();
   const made = { fleet: makeFleet(PHONE ? 20 : 40), parkedView: makeParkedFleet(PHONE ? 36 : 64), pedView: makePedestrianView(PHONE ? 56 : 110), effects: makeEffects(PHONE ? 32 : 70), patrol: [], grass: makeGrass(PHONE ? 22 : 38), looseView: makeLooseView() };
   ensureAvatar();
+  loadCharacters().catch(console.warn);
   scene.add(made.fleet.group, made.parkedView.group, made.pedView.group, made.effects.group, made.grass.mesh, made.looseView.group);
   lightFromSky(); await warmUp();
   return made;
@@ -1932,7 +1933,7 @@ async function play(getPlace) {
 }
 // For finding faults on someone else's computer: add ?debug to the address, then read `game` in the browser console.
 if (flags.has('debug')) {
-  globalThis.game = { draw, frame, clouds, cinema, HOURS, renderer, scene, camera, sky, sun, isBlack, setQuality, setWeather, WEATHER, plainPicture, lost: 0, log: [], record, view: dt => { placeCar(cars[0], race.me, 0, 0, dt); moveCamera(dt); }, get race() { return race; }, get town() { return town; }, get cars() { return cars; }, get onFoot() { return onFoot; }, get action() { return action; }, get ejected() { return ejected; }, get ejectedNpc() { return ejectedNpc; }, get leftVehicles() { return leftVehicles; }, get nearVeh() { return nearVeh; }, get avatar() { return avatar; }, held, interactVehicle, findNearbyVehicle, startRace, setPaused, prefs, toggleMute, ghostMesh, get level() { return level; }, get seat() { return seat; } };
+  globalThis.game = { draw, frame, clouds, cinema, HOURS, renderer, scene, camera, sky, sun, isBlack, setQuality, setWeather, WEATHER, plainPicture, lost: 0, log: [], record, view: dt => { placeCar(cars[0], race.me, 0, 0, dt); moveCamera(dt); }, get race() { return race; }, get town() { return town; }, get cars() { return cars; }, get onFoot() { return onFoot; }, get action() { return action; }, get ejected() { return ejected; }, get ejectedNpc() { return ejectedNpc; }, get leftVehicles() { return leftVehicles; }, get nearVeh() { return nearVeh; }, get avatar() { return avatar; }, held, interactVehicle, findNearbyVehicle, startRace, setPaused, prefs, toggleMute, ghostMesh, loadCharacter, loadCharacters, get level() { return level; }, get seat() { return seat; } };
   $('view').addEventListener('webglcontextlost', () => { game.lost++; });
 }
 let meter = null;

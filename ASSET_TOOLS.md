@@ -13,7 +13,7 @@ Evaluation of the **16 open-source GitHub repositories** gathered from [the `@jo
 - **Rendering & sky already built in:**
   - `nature.js` (`makeClouds`) renders progressive volumetric clouds, stars, moon, and night sky.
   - `cinema.js` (`makeCinema`) handles the HDR, 4x MSAA, SSAO, motion-blur, and volumetric-air pipeline.
-- **Characters today:** `people.js` (`1,737` lines) uses procedural anatomical lofted geometry, procedural PBR canvas textures, and articulated FK limbs drawn via `InstancedMesh`.
+- **Characters today:** `people.js` supports optional rigged/animated `.glb` characters (`CHARACTER_FILES`, `loadCharacter`, `loadCharacters`, hybrid `makeCrowdGltfPool` LOD) with automatic fallback to procedural anatomical lofted geometry, procedural PBR canvas textures, and articulated FK limbs drawn via `InstancedMesh`.
 - **Current static asset footprint (`assets/`):**
   - `assets/car.glb`: `573K` (player sports car)
   - `assets/trees.glb`: `276K` (EZ-Tree)
@@ -157,9 +157,22 @@ Any vehicle `.glb` built or cleaned with the tools above must preserve the loade
 
 ---
 
+## `street-racer` Character Asset Contract (`people.js`)
+
+`people.js` now includes an opt-in rigged & animated `.glb` character loader with automatic fallback to the procedural rigs whenever assets are unconfigured, loading, or fail to load:
+
+- **Drop-in manifest (`CHARACTER_FILES`):** defaults to `null` / `[]` so zero 404 requests happen until real `.glb` files are placed in `assets/characters/` (e.g., `player.glb`, `driver.glb`, `police.glb`, `crowd: ['assets/characters/npc_0.glb', ...]`).
+- **Loader APIs:** `loadCharacter(src, opts)` (accepts URL string, `ArrayBuffer`, or `TypedArray`, cached by URL+opts and evicted on error) and `loadCharacters(manifest, opts)` (loads in parallel with fallback and notifies active rigs/crowd views).
+- **Normalization (`normalizeCharacterScene`):** scales uniformly to `targetHeight` (`1.72` m default), shifts `min.y` to `0`, centers X/Z, applies optional `yawOffset` (`+Z` forward matches game yaw), enables shadows, and sets `frustumCulled = false` on `SkinnedMesh`es.
+- **Canonical clip names (`classifyClip` / `indexCharacterClips`):** auto-matches `idle`, `walk`, `run`, `jump`, `land`, `grab`, `stumble`, `cheer`, `phone`, and `sit` (stripping prefixes like `Armature|` or `mixamo.com|`, ignoring T-pose/A-pose/bind/rest clips, with `opts.clips` override support and `CLIP_FALLBACKS`).
+- **Hybrid crowd LOD (`makeCrowdGltfPool` inside `makePedestrianView`):** renders up to `nearLimit` (`10`) closest non-umbrella pedestrians within `nearDist` (`28` m) using pooled `SkeletonUtils.clone` animated GLB instances, while keeping the 17-draw-call `InstancedMesh` crowd for distant pedestrians and rain umbrellas.
+- **Attribution:** Record CC0 / MIT / CC BY credits in `CREDITS.txt` whenever dropping real `MPFB2` + `Mesh2Motion` exports into `assets/characters/`.
+
+---
+
 ## Recommended Next Steps
 
-1. **Upgrade NPCs & player avatar (highest ROI):** Add a `.glb` animated character loader in `people.js` ready to drop in `MPFB2` + `Mesh2Motion` exports for pedestrians, spectators, drivers, and the deboard/snatch avatar.
+1. **Drop in real NPC & player `.glb` characters:** Export 3–5 diverse CC0 `MPFB2` + `Mesh2Motion` characters into `assets/characters/` (`~50–150 KB` each, single baked atlas), point `CHARACTER_FILES` in `people.js` at them, and record attributions in `CREDITS.txt`. *(Loader & hybrid pool are now implemented in `people.js`.)*
 2. **Prop batch:** Use `mcp-for-blender` (optionally seeded with `TripoSG` or Poly Pizza) to create lightweight instanced cones, bollards, barriers, benches, bus stops, and parked cars.
 3. **Vehicle cleanup pass:** Audit `assets/vehicles/motorcycle.glb` (`590K`) and `truck.glb` (`484K`) in Blender while keeping `models.js` mesh names and wheel metadata intact.
 4. **Texture polish:** Generate upgraded seamless asphalt, kerb, concrete, and facade `.webp` PBR maps in `Material Maker`.

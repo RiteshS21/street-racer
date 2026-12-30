@@ -16,26 +16,24 @@ Improve **`street-racer`** (browser-based Three.js `0.188.0` street racing & Fre
 
 ## 2. Where we are now
 
-- **Current `HEAD`:** `247e25a` (`Add ASSET_TOOLS.md evaluating 16 external 3D/NPC/asset repositories`) — pushed to `origin/main` and deployed (`pages/builds/latest`: `status: "built"`, `error: null`, `updated_at: 2026-12-30T11:59:44Z`).
-- **Previous code `HEAD`:** `8f14c94` (`Add Quality selector (Auto, Low, Medium, High) on start and pause screens`).
-- **Working tree:** Clean (apart from adding this `handoff.md`).
-- **Build & artifact sizes:** `index.html` is `1,109,052` bytes (~`1.1M`), `rapier.js` is `4,348,927` bytes (~`4.2M`), `assets/vehicles/` is `3.5M` total, `assets/car.glb` is `573K`, `assets/trees.glb` is `276K`, `assets/parked-car*.glb` are `29K–31K`, and `ASSET_TOOLS.md` is `17K`.
+- **Previous `HEAD` before this commit:** `9fc8fdd` (`Add handoff.md summarizing project state and next steps`).
+- **Build & artifact sizes:** `index.html` is `1,133,024` bytes (~`1.1M`, `+24K` from `SkeletonUtils` + animation mixer support), `rapier.js` is `4,348,927` bytes (~`4.2M`), `assets/vehicles/` is `3.5M` total, `assets/car.glb` is `573K`, `assets/trees.glb` is `276K`, `assets/parked-car*.glb` are `29K–31K`.
 - **No background tasks or pending code edits.**
 
 ---
 
 ## 3. Files it's working on
 
-### Documentation added in this phase
-- `ASSET_TOOLS.md` — full evaluation of the 16 open-source repos from the Threads post, grouped into **Best picks**, **Situational / optional**, and **Skip for `street-racer`**, plus asset contract and next steps.
+### Documentation updated
+- `ASSET_TOOLS.md` — full evaluation of the 16 open-source repos from the Threads post plus the `people.js` character asset contract and `models.js` vehicle contract.
 - `handoff.md` — this handoff document.
 
 ### Core codebase files relevant to the next phase
-- `people.js` (`1,737` lines) — procedural lofted pedestrians, spectators, drivers, passengers, and player avatar (`InstancedMesh`). Primary target for a `.glb` animated character loader.
+- `people.js` — optional rigged & animated `.glb` character loader (`CHARACTER_FILES`, `loadCharacter`, `loadCharacters`, `classifyClip`, `indexCharacterClips`, `normalizeCharacterScene`, `createCharacterInstance`, `makeCrowdGltfPool`) with automatic fallback to procedural lofted/FK `InstancedMesh` characters.
 - `models.js` — vehicle/rider GLB loader contract (`makeView`, `buildInstanced`, `FILES`, `RIDERS`), mesh naming (`body`/`glass`/`wheel_fl..rr` for `sports`; `main`/`glass`/`paint`/`wheel_<id>` + `userData.wheels` for fleet).
 - `CREDITS.txt` — third-party licenses and attribution (must be updated whenever new assets are added).
-- `assets/` & `assets/vehicles/` — static `.glb` models and `.webp` PBR textures served via relative URLs.
-- `main.js`, `template.html`, `index.html` — start/pause menus (`Quality` selector added in `8f14c94`), race/Free roam loop, deboarding & snatching flow.
+- `assets/` & `assets/vehicles/` — static `.glb` models and `.webp` PBR textures served via relative URLs (future character `.glb`s go in `assets/characters/`).
+- `main.js`, `template.html`, `index.html` — start/pause menus (`Quality` selector added in `8f14c94`), race/Free roam loop, deboarding & snatching flow, explicit `dt` updates for animated character rigs, background `loadCharacters()` hook, and `?debug` loader hooks.
 - `nature.js`, `cinema.js` — existing progressive volumetric clouds/sky and HDR/MSAA/SSAO/volumetric-air pipeline (keep unless intentionally experimenting with `@takram/three-atmosphere`).
 - `package.json` — depends on `three: 0.188.0`, `@dimforge/rapier3d-compat: ^0.21.0`, `esbuild`, `pmtiles`, `@mapbox/vector-tile`, `pbf`, `playwright`.
 
@@ -51,9 +49,10 @@ Recent commits on `main` (oldest → newest of the latest 6):
 4. **`bf18eab`** — *Apply 100-iteration fixes across world, rendering, physics, people, audio, UI, and snatch flow* (20 files, `+1442 / -839`; includes unscaled tree fix in `world.js`, mobile `#act-btn` placement in `template.html`, `inPuddle` wet default in `nature.js`/`main.js`, PRNG fix in `makeGrass()`, and primitive guards in `stream.js`).
 5. **`8f14c94`** — *Add Quality selector (`Auto`, `Low`, `Medium`, `High`) on start and pause screens* (`main.js`, `template.html`, `index.html`, persisted in `localStorage` under `'quality'`).
 6. **`247e25a`** — *Add `ASSET_TOOLS.md` evaluating 16 external 3D/NPC/asset repositories* (`ASSET_TOOLS.md`, 166 lines).
-7. **This commit** — Add `handoff.md`.
+7. **`9fc8fdd`** — *Add `handoff.md` summarizing project state and next steps*.
+8. **This commit** — Add optional `.glb` animated character loader, hybrid near-GLB / far-`InstancedMesh` crowd LOD pool, `main.js` delta-time & loader wiring, `ASSET_TOOLS.md` character contract, and unit tests in `test.mjs`.
 
-*Note: Earlier in the session, a transient user message asking for a partial `handoff.md` was rewound before any file or command ran; no changes existed to revert.*
+*Note: Earlier in the previous session, a transient user message asking for a partial `handoff.md` was rewound before any file or command ran; no changes existed to revert.*
 
 ---
 
@@ -64,18 +63,18 @@ Recent commits on `main` (oldest → newest of the latest 6):
 - **Minor upstream metadata/path quirks:**
   - `armory3d/armorpaint` resolves to `armory3d/armory` (`5,650` stars); root `LICENSE.md`/`license.txt` was absent (GitHub API reports license `"Other"`).
   - Looking up `infinigen/assets/objects` in `princeton-vl/infinigen` returned HTTP 404 (repo uses a `src/` layout); `docs/source/ExportingToExternalFileFormats.md` was read instead.
-- **Open visual limitation:** Procedural humans in `people.js` still fall short of rigged, textured humanoid `.glb` characters — motivating the `MPFB2` → `mcp-for-blender` → `Mesh2Motion` workflow documented in `ASSET_TOOLS.md`.
-- **Verification note:** `npm run build` and `npm test` were **not** re-run for the Markdown-only documentation commits (`247e25a` and `handoff.md`). Last code verification was on `8f14c94` (`npm run build`, `npm test` `6/6`, quality checks across `auto`/`low`/`medium`/`high`).
+- **Open visual asset gap:** No real `MPFB2` + `Mesh2Motion` `.glb` files are committed to `assets/characters/` yet (`CHARACTER_FILES` defaults to `null` / `[]` so zero 404s occur until real assets are added).
+- **Verification note:** `npm run build` and `npm test` (`7/7`, including a real binary skinned `.glb` test) passed, and a live Monaco Free roam Playwright/SwiftShader WebGL smoke test (`chromium_headless_shell-1255`) verified avatar, ejected driver, and 10 pooled crowd `.glb` instances with `glError: 0`, `black: false`, `calls: 269`, and zero 404/console errors. Playwright's default `chromium_headless_shell-1243` binary was not installed in this VM so `npm run test:browser` was not run directly.
 
 ---
 
 ## 6. What comes next
 
-1. **Upgrade NPCs & player avatar (highest ROI):**
+1. **Drop in real NPC & player `.glb` characters (highest ROI):**
    - Generate 3–5 diverse CC0 human bases with **`makehumancommunity/mpfb2`** in Blender.
    - Use **`ahujasid/mcp-for-blender`** (local desktop Blender) to decimate, bake a single texture atlas, and keep each `.glb` around `50–150 KB` (matching `assets/vehicles/rider_*.glb` at `115K–125K`).
-   - Rig and add CC0 animations (idle, walk, run, jump/exit, spectator cheers) using **`Mesh2Motion/mesh2motion-app`**.
-   - Add a `.glb` animated character loader in `people.js` (with fallback to procedural characters while loading or on failure) and document credits in `CREDITS.txt`.
+   - Rig and add CC0 animations (`idle`, `walk`, `run`, `jump`, `land`, `grab`, `stumble`, `cheer`) using **`Mesh2Motion/mesh2motion-app`**.
+   - Place exports under `assets/characters/`, set `CHARACTER_FILES` in `people.js`, and record CC0 attributions in `CREDITS.txt`.
 2. **Street prop batch:** Build lightweight instanced cones, bollards, barriers, benches, bus stops, kiosks, and parked cars (`~20–50 KB` `.glb`, matching `parked-car*.glb` at `29K–31K`) via `mcp-for-blender` (optionally seeded with `TripoSG` on ≥ 8 GB VRAM GPU or Poly Pizza).
 3. **Vehicle cleanup & size optimization:** Inspect/decimate heavier vehicle GLBs in `assets/vehicles/` (especially `motorcycle.glb` `590K` and `truck.glb` `484K`) while preserving the `models.js` mesh naming contract (`main`, `glass`, `paint`, `wheel_<id>`, `userData.wheels`, and `body`/`glass`/`wheel_fl..rr` for `assets/car.glb`).
 4. **PBR texture polish:** Author upgraded seamless `.webp` albedo/normal/roughness maps (asphalt, kerbs, concrete, brick, facades) in **`RodZill4/material-maker`**.
