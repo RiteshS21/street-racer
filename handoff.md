@@ -15,18 +15,19 @@ Improve **`street-racer`** (browser-based Three.js `0.188.0` street racing & Fre
 
 ## 2. Where we are now
 
-- **Latest code `HEAD` (deployed live):** `8878186` (`Fix route picker #plan collapsing to 0px wide on short viewports`) — pushed to `origin/main` and deployed (`pages/builds/latest`: `status: "built"`, `error: null`, `commit: "887818647b3cc3a2054ada2b8e6a13fd55a3b343"`, `updated_at: "2026-12-30T13:25:14Z"`).
+- **Latest code `HEAD` (deployed live):** `eaabffb` (`Optimize car/sedan/bus GLBs and upgrade player.glb with MPFB2 (-379 KB net)`) — pushed to `origin/main` and deployed (`pages/builds/latest`: `status: "built"`, `error: null`, `commit: "eaabffb489ec9816afabc746c1644b42a3d0917a"`, `updated_at: "2026-12-30T14:09:06Z"`).
 - **This commit:** Documentation-only refresh of `handoff.md` on `main`.
 - **Working tree:** Clean apart from this `handoff.md` update.
 - **Build & asset footprint:**
-  - `index.html`: `1,136,165` bytes (~`1.1M`)
-  - `rapier.js`: `4,348,927` bytes (~`4.2M`)
-  - `assets/`: `5.5M` total (net **`-1.37 MB`** across the 4 asset milestones)
-  - `assets/characters/`: `540K` (`player.glb` `59K`, `npc_0.glb` `55K`, `npc_1.glb` `60K`, `npc_2.glb` `62K`, `npc_3.glb` `59K`, `police.glb` `55K`, shared 9-clip `animations.glb` `177K`)
-  - `assets/props/`: `31K` (`bollard.glb` `9.9K`, `bench.glb` `7.0K`, `bus_stop.glb` `9.4K`, `barrier.glb` `4.5K`)
-  - `assets/vehicles/`: `motorcycle.glb` `340K` (down from `590K`), `truck.glb` `259K` (down from `483K`)
-  - Optimized ground WebPs: `asphalt-n.webp` `125K` (`500K`), `paving.webp` `48K` (`209K`), `paving-n.webp` `29K` (`207K`), `grass.webp` `83K` (`383K`, `Grass004`), `grass-n.webp` `69K` (`514K`, `Grass004`) — `352K` combined (down from `1,814K`, `-81%`)
-  - Docs: `ASSET_TOOLS.md` (`19,441` bytes), `CREDITS.txt` (`9,153` bytes)
+  - `index.html`: `1,136,573` bytes (~`1.1M`)
+  - `rapier.js`: `4,348,927` bytes (~`4.1M`)
+  - `assets/`: `5.1M` total (down from `5.5M`; `-388,216` bytes / `-379.1 KB` net in `eaabffb`)
+  - `assets/car.glb`: `327K` (`334,856` B, down from `586,148` B / `572K`, `-42.9%`, 47,781 → 31,819 tris)
+  - `assets/characters/`: `620K` (`player.glb` `142K` / `145,796` B CC0 MPFB2 6,436 tris single 512px WebP atlas, `npc_0.glb` `55K`, `npc_1.glb` `60K`, `npc_2.glb` `62K`, `npc_3.glb` `58K`, `police.glb` `54K`, shared 9-clip `animations.glb` `176K`)
+  - `assets/props/`: `31K` (`bollard.glb` `9.9K`, `bench.glb` `6.9K`, `bus_stop.glb` `9.3K`, `barrier.glb` `4.5K`)
+  - `assets/vehicles/`: `2.8M` (`sedan.glb` `236K` / `241,344` B down from `350,720` B / `-31.2%`, `bus.glb` `202K` / `206,600` B down from `319,732` B / `-35.4%`, `motorcycle.glb` `339K`, `truck.glb` `259K`)
+  - Optimized ground WebPs: `asphalt-n.webp` `124K`, `paving.webp` `47K`, `paving-n.webp` `29K`, `grass.webp` `82K` (`Grass004`), `grass-n.webp` `69K` (`Grass004`) — `352K` combined (down from `1,814K`, `-81%`)
+  - Docs: `ASSET_TOOLS.md` (`19,441` bytes), `CREDITS.txt` (`9,561` bytes)
 - **No background tasks or pending code edits.**
 
 ---
@@ -39,7 +40,7 @@ Improve **`street-racer`** (browser-based Three.js `0.188.0` street racing & Fre
 - `models.js` — vehicle/rider GLB loader contract (`makeView`, `buildInstanced`, `FILES`, `RIDERS`), mesh naming (`body`/`glass`/`wheel_fl..rr` for `sports`; `main`/`glass`/`paint`/`wheel_<id>` + `scenes[0].extras.wheels` for fleet).
 - `template.html` & `index.html` — start/pause menus (`Quality` selector: `#quality` / `#q-quality`), `#plan` route picker canvas fix (`width: min(94vw, max(200px, 100vh - 260px)); flex-shrink: 0`), bundled game output.
 - `test.mjs` — `7` unit tests including binary 2-bone skinned `.glb` loader/normalization/clip/crowd-pool/fallback checks and `CHARACTER_FILES` disk checks.
-- `CREDITS.txt` — third-party licenses including CC0 1.0 attributions for `Mesh2Motion` and `ambientCG Grass004`.
+- `CREDITS.txt` — third-party licenses including CC0 1.0 attributions for `MPFB2 / MakeHuman` (`player.glb`), `Mesh2Motion` (`police.glb`, `npc_*.glb`, `animations.glb`), and `ambientCG Grass004`.
 - `ASSET_TOOLS.md` — evaluation of 16 external 3D/NPC/asset repos, `models.js` vehicle contract, `people.js` character contract, and completed asset milestones.
 - `handoff.md` — this handoff document.
 
@@ -57,7 +58,9 @@ Recent commits on `main` (oldest → newest):
 6. **`5e92355`** — *Optimize `motorcycle.glb` and `truck.glb` (`-475 KB`, preserving `models.js` contract)*.
 7. **`2bd7e14`** — *Upgrade grass to CC0 ambientCG `Grass004` and optimize PBR WebP maps (`-1.46 MB`)* (`assets/*.webp`, `CREDITS.txt`, `index.html`, `ASSET_TOOLS.md`, `handoff.md`).
 8. **`8878186`** — *Fix route picker `#plan` collapsing to `0px` wide on short viewports* (`template.html`, `index.html`).
-9. **This commit** — Update `handoff.md` to reflect full verification and live deployment of `8878186`.
+9. **`f20df8b`** — *Update `handoff.md` with completed asset milestones, test results, and deployment*.
+10. **`eaabffb`** — *Optimize `car.glb`, `sedan.glb`, `bus.glb` and upgrade `player.glb` with CC0 MPFB2 (`-379 KB` net)* (`assets/car.glb`, `assets/vehicles/{sedan,bus}.glb`, `assets/characters/player.glb`, `CREDITS.txt`, `index.html`).
+11. **This commit** — Update `handoff.md` to reflect `eaabffb` verification and live deployment.
 
 *Note: A transient `"Prepare handoff file now."` message was rewound immediately before any edit or command ran; nothing needed reverting.*
 
@@ -70,25 +73,30 @@ Recent commits on `main` (oldest → newest):
   - Initial `animations.glb` build dropped `.setNormalized(outAcc.getNormalized())` on `Int16` quaternion tracks, causing distorted limbs; fixed + dropped non-pelvis translation/scale tracks, verified visually in Chromium.
   - Initial `bus_stop.glb` badge overlapped its pole and `barrier.glb` hazard stripe sat behind its beveled concrete face; offset sign to `z = 0.525` and widened stripe to `0.29`, verified visually.
   - `ambientCG` `Asphalt033` (brownish/flat) and `PavingStones153` (rustic cobblestone) were visually rejected; kept the existing charcoal asphalt and interlocking sidewalk pavers re-encoded to crisp `512px` WebP. Only `Grass004` replaced the muddy original grass.
-- **VM tooling limitations:**
-  - Blender and Material Maker are not installed in this VM; asset pipelines used `@gltf-transform` (`meshopt`/`quantize`/`simplify`), `sharp`, Three.js `GLTFExporter`, and verified CC0 sources (`Mesh2Motion`, `ambientCG`).
-  - Playwright's default `chromium_headless_shell-1243` binary is not installed in this VM, so `test-browser.mjs` was executed via a scratch wrapper pointing `chromium.launch` to the installed `chromium_headless_shell-1255` binary (with SwiftShader WebGL).
-  - Under CPU SwiftShader, the first Monaco race pass hit `covers = 5` vs `covers > 5` right at the 4 s mark while sections were still streaming; the follow-up run saw `289 pieces, 7 with manhole covers` and passed. The Free roam suite was run in two slices (water+cones; midnight+police+gamepad+touch+crash) due to CPU SwiftShader speed and passed 100%.
+- **Caught & fixed during Blender + MPFB2 asset pass (`eaabffb`):**
+  - Initial `car.glb` decimate (`glass: 0.45`, `spokes_*: 0.38`) produced a tiny A-pillar spike and jagged spokes; raised `glass` to `0.85` and kept `spokes_*` untouched, then compressed with `quantize (q14/n10)` + `meshopt --level high` (since Blender 5.3's native meshopt exported unquantized FLOAT32 attributes).
+  - Initial `sedan.glb` decimate (`paint: 0.58`) left a slight shading crease above the rear wheel arch; raised `paint` to `0.76` with `delimit={'SHARP','SEAM','MATERIAL','UV','NORMAL'}` and verified smooth reflections across angles. Blender printed a non-fatal `Mesh main is not valid` warning during export; `validate()`, Three.js load, and browser tests showed zero issues.
+  - First `player_mpfb.glb` export omitted the `Armature` because `hide_viewport = True` caused `use_selection=True` to skip it; kept both armature and mesh visible during export and verified `skins: 1`, `joints: 66`, `JOINTS_0`/`WEIGHTS_0`, and exact `animations.glb` bone match.
+  - Blender's `bpy.ops.object.modifier_apply` rejected `MPFB_Body` until shape keys were baked/removed (`shape_key_remove(all=True, apply_mix=True)`), and `animations.glb` previews in Blender via `COPY_ROTATION` tilted in world space, so final deformation was verified side-by-side directly in Three.js `AnimationMixer` (Chrome).
+- **Local macOS tooling notes:**
+  - Connected via **`mcp-for-blender`** (`blender`, addon v2.12, protocol 23) to **Blender 5.3.0** with **MPFB2** (`bl_ext.blender_org.mpfb`) and all CC0 clothes/hair/skin packs enabled; the separate official Blender Lab MCP (`blender_blender`) timed out and was not running.
+  - Material Maker is not installed locally and no new Material Maker `.webp` exports were dropped into `assets/`.
+  - Playwright's cached Chromium `1243` binary is missing on this Mac, so `test-browser.mjs` ran via `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome` with `--use-gl=angle --use-angle=swiftshader`.
 - **Threads post completeness (partial):** Items **#17–#20** do not exist publicly in `@joyus22`'s post, and additional replies are gated behind Threads login.
-- **Latest verified test & deploy status (on `8878186`):**
-  - `npm run build` — passed.
+- **Latest verified test & deploy status (on `eaabffb`):**
+  - `npm run build` — passed (`index.html` rebuilt with updated `CREDITS.txt`).
   - `npm test` — **7/7 passed**.
-  - `verify-all.mjs` — `65/65` assets HTTP `200`, `#quality`/`#q-quality` = `["auto","low","medium","high"]`, all 7 avatar poses mapped to CC0 clips, `police.glb` swap verified (`run`), `626` section meshes / `368` instanced / `525` prop instances / `0` bad meshes, `11/11` vehicles valid, quality tiers `1`/`4`/`9` `err: 0` / `black: false` / `calls: 798/521/316`, exit/re-enter passed, `crowdGltf: 9`.
-  - `test-browser.mjs` — no-3D/loading, stalled-download backup server, full Monaco race (`289 pieces, 7 with manhole covers`), water mirror (`sunny: 0.655`, `rain: 1.594`), Rapier cones, midnight/lights (`black: false`, `err: 0`, `lights: true`), frost, rain/police catch/escape, gamepad, touch sliding, and crash view (`jerk: 3.69 < 4.5`) all passed.
-  - Live site `https://riteshs21.github.io/street-racer/` and sampled assets (`animations.glb`, `player.glb`, `bus_stop.glb`, `motorcycle.glb`, `truck.glb`, `grass.webp`) verified `HTTP/2 200` with live `#plan` fix confirmed.
+  - `npm run test:browser` — **4/4 passed** (`no 3D graphics, or still loading`, `stalled download backup server`, `Monaco: 899 pieces, 20 with manhole covers`, `free roam, cones, night, lights, rain, police, gamepad and touch`).
+  - Blender multi-angle checks (`car.glb`, assembled `sedan.glb`/`bus.glb`, `player.glb`) + side-by-side Three.js/Chrome `AnimationMixer` checks (`idle`, `walk`, `run`, `jump`, `cheer`, 0 console errors) — passed.
+  - Live site `https://riteshs21.github.io/street-racer/` (`pages/builds/latest`: `status: "built"`, `commit: "eaabffb489ec9816afabc746c1644b42a3d0917a"`) and all 4 updated GLBs verified `HTTP/2 200` with exact byte-for-byte `content-length` (`car.glb: 334856`, `sedan.glb: 241344`, `bus.glb: 206600`, `player.glb: 145796`).
 
 ---
 
 ## 6. What comes next
 
-1. **Optional visual/hero polish:** Swap `assets/characters/player.glb` or `npc_*.glb` with higher-detail `MPFB2` + `Mesh2Motion` exports if desired (`~50–150 KB` each, update `CREDITS.txt`).
-2. **Optional further optimization / textures:** Audit `assets/vehicles/sedan.glb` (`343K`) and `bus.glb` (`313K`), or author custom seamless facade/kerb `.webp` maps in `RodZill4/material-maker`.
-3. **Optional `test-browser.mjs` ergonomics:** Note that `test-browser.mjs` hardcodes Playwright's bundled Chromium version and assumes `covers > 5` after a fixed 4 s wait; only touch if you want CI/SwiftShader robustness.
+1. **Optional Material Maker PBR textures:** Drop seamless 512px `<name>.webp` / `<name>-n.webp` / `<name>-m.webp` maps (facades, kerbs, concrete, asphalt, paving) into `assets/` and integrate them.
+2. **Optional character & vehicle polish:** Upgrade `npc_0..3.glb` or `police.glb` with the same MPFB2 → `game_engine` weights → Mesh2Motion skeleton pipeline (`~90–145 KB` each, credit in `CREDITS.txt`), or audit `assets/vehicles/motorcycle.glb` (`339K`, 101 KB embedded textures).
+3. **Optional `test-browser.mjs` ergonomics:** `test-browser.mjs` relies on Playwright's bundled Chromium `1243` (missing locally on this Mac) and a fixed 4 s wait; only touch if you want CI/system-Chrome ergonomics.
 4. **Optional sky experiment:** Prototype `@takram/three-atmosphere` in an isolated test before altering `nature.js` or `cinema.js` (Beta/Alpha, ongoing WebGPU rewrite).
 5. **If checking remaining Threads replies logged in:** Fold any repos from items #17–#20 or hidden replies into `ASSET_TOOLS.md`.
 6. **Standing workflow for future changes:** Run `npm run build`, `npm test`, and relevant browser checks, update `CREDITS.txt` for any new third-party assets, and commit & push directly to `main`.
