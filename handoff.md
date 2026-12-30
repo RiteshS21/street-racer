@@ -16,8 +16,8 @@ Improve **`street-racer`** (browser-based Three.js `0.188.0` street racing & Fre
 
 ## 2. Where we are now
 
-- **Previous `HEAD` before this commit:** `9fc8fdd` (`Add handoff.md summarizing project state and next steps`).
-- **Build & artifact sizes:** `index.html` is `1,133,024` bytes (~`1.1M`, `+24K` from `SkeletonUtils` + animation mixer support), `rapier.js` is `4,348,927` bytes (~`4.2M`), `assets/vehicles/` is `3.5M` total, `assets/car.glb` is `573K`, `assets/trees.glb` is `276K`, `assets/parked-car*.glb` are `29K–31K`.
+- **Previous `HEAD` before this commit:** `5e92355` (`Optimize motorcycle.glb and truck.glb (-475 KB, preserving models.js contract)`).
+- **Build & asset footprint:** `assets/characters/` is `540K` (6 rigged CC0 characters + shared 9-clip `animations.glb`), `assets/props/` is `31K` (`bollard`, `bench`, `bus_stop`, `barrier`), `motorcycle.glb` is `340K` (down from `590K`), `truck.glb` is `259K` (down from `483K`), and `asphalt-n`/`paving`/`paving-n`/`grass`/`grass-n` total `352K` (down from `1,814K`). Net asset download change across all four steps: **`-1.37 MB`**.
 - **No background tasks or pending code edits.**
 
 ---
@@ -25,17 +25,15 @@ Improve **`street-racer`** (browser-based Three.js `0.188.0` street racing & Fre
 ## 3. Files it's working on
 
 ### Documentation updated
-- `ASSET_TOOLS.md` — full evaluation of the 16 open-source repos from the Threads post plus the `people.js` character asset contract and `models.js` vehicle contract.
+- `ASSET_TOOLS.md` — full evaluation of the 16 open-source repos, `models.js` vehicle contract, `people.js` character contract, and completed asset milestones.
+- `CREDITS.txt` — updated with CC0 1.0 attributions for `Mesh2Motion` characters/animations and `ambientCG` `Grass004`.
 - `handoff.md` — this handoff document.
 
 ### Core codebase files relevant to the next phase
-- `people.js` — optional rigged & animated `.glb` character loader (`CHARACTER_FILES`, `loadCharacter`, `loadCharacters`, `classifyClip`, `indexCharacterClips`, `normalizeCharacterScene`, `createCharacterInstance`, `makeCrowdGltfPool`) with automatic fallback to procedural lofted/FK `InstancedMesh` characters.
-- `models.js` — vehicle/rider GLB loader contract (`makeView`, `buildInstanced`, `FILES`, `RIDERS`), mesh naming (`body`/`glass`/`wheel_fl..rr` for `sports`; `main`/`glass`/`paint`/`wheel_<id>` + `userData.wheels` for fleet).
-- `CREDITS.txt` — third-party licenses and attribution (must be updated whenever new assets are added).
-- `assets/` & `assets/vehicles/` — static `.glb` models and `.webp` PBR textures served via relative URLs (future character `.glb`s go in `assets/characters/`).
-- `main.js`, `template.html`, `index.html` — start/pause menus (`Quality` selector added in `8f14c94`), race/Free roam loop, deboarding & snatching flow, explicit `dt` updates for animated character rigs, background `loadCharacters()` hook, and `?debug` loader hooks.
-- `nature.js`, `cinema.js` — existing progressive volumetric clouds/sky and HDR/MSAA/SSAO/volumetric-air pipeline (keep unless intentionally experimenting with `@takram/three-atmosphere`).
-- `package.json` — depends on `three: 0.188.0`, `@dimforge/rapier3d-compat: ^0.21.0`, `esbuild`, `pmtiles`, `@mapbox/vector-tile`, `pbf`, `playwright`.
+- `people.js` — rigged & animated `.glb` character loader (`CHARACTER_FILES` wired to `assets/characters/*.glb` with shared `animations.glb` bank) and automatic procedural fallback.
+- `world.js` — loads and scatters `assets/props/{bollard,bench,bus_stop,barrier}.glb` along urban pavements alongside lamps, trees, and parked vehicles.
+- `models.js` — vehicle/rider GLB loader contract (`makeView`, `buildInstanced`, `FILES`, `RIDERS`).
+- `nature.js`, `cinema.js` — existing progressive volumetric clouds/sky and HDR/MSAA/SSAO/volumetric-air pipeline.
 
 ---
 
@@ -43,41 +41,28 @@ Improve **`street-racer`** (browser-based Three.js `0.188.0` street racing & Fre
 
 Recent commits on `main` (oldest → newest of the latest 6):
 
-1. **`f144026`** — *Overhaul pedestrians, spectators, and vehicle occupants for realism* (`people.js`, `index.html`).
-2. **`c231541`** — *Add Free roam deboarding, walking/sprinting avatar, and vehicle snatching* (`main.js`, `people.js`, `models.js`, `audio.js`, `police.js`, `sim.js`, `template.html`, `world.js`, `README.md`, `index.html`).
-3. **`5755c2a`** — *Add jump-out exit and animated vehicle snatching with driver ejection* (`main.js`, `people.js`, `audio.js`, `README.md`, `index.html`).
-4. **`bf18eab`** — *Apply 100-iteration fixes across world, rendering, physics, people, audio, UI, and snatch flow* (20 files, `+1442 / -839`; includes unscaled tree fix in `world.js`, mobile `#act-btn` placement in `template.html`, `inPuddle` wet default in `nature.js`/`main.js`, PRNG fix in `makeGrass()`, and primitive guards in `stream.js`).
-5. **`8f14c94`** — *Add Quality selector (`Auto`, `Low`, `Medium`, `High`) on start and pause screens* (`main.js`, `template.html`, `index.html`, persisted in `localStorage` under `'quality'`).
-6. **`247e25a`** — *Add `ASSET_TOOLS.md` evaluating 16 external 3D/NPC/asset repositories* (`ASSET_TOOLS.md`, 166 lines).
-7. **`9fc8fdd`** — *Add `handoff.md` summarizing project state and next steps*.
-8. **This commit** — Add optional `.glb` animated character loader, hybrid near-GLB / far-`InstancedMesh` crowd LOD pool, `main.js` delta-time & loader wiring, `ASSET_TOOLS.md` character contract, and unit tests in `test.mjs`.
-
-*Note: Earlier in the previous session, a transient user message asking for a partial `handoff.md` was rewound before any file or command ran; no changes existed to revert.*
+1. **`9fc8fdd`** — *Add `handoff.md` summarizing project state and next steps*.
+2. **`9d18bf2`** — *Add optional GLB animated character loader and hybrid crowd LOD pool* (`people.js`, `main.js`, `test.mjs`, `index.html`, `ASSET_TOOLS.md`, `handoff.md`).
+3. **`7516c21`** — *Add CC0 Mesh2Motion animated GLB characters and shared animation bank* (`assets/characters/*.glb`, `people.js`, `CREDITS.txt`, `test.mjs`, `index.html`).
+4. **`21bf296`** — *Add lightweight instanced street prop GLBs (bollard, bench, bus stop, barrier)* (`assets/props/*.glb`, `world.js`, `index.html`).
+5. **`5e92355`** — *Optimize `motorcycle.glb` and `truck.glb` (`-475 KB`, preserving `models.js` contract)*.
+6. **This commit** — Upgrade grass to CC0 ambientCG `Grass004`, re-encode oversized `1024px` `asphalt-n`/`paving`/`paving-n` `.webp` maps (`-1,462 KB`), update `CREDITS.txt`, rebuild `index.html`, and refresh `ASSET_TOOLS.md` + `handoff.md`.
 
 ---
 
 ## 5. What Failed
 
-- **Threads post completeness (partial):** The root post at `https://www.threads.com/@joyus22/post/DhjtswVkRy1` claims `"20 open-source repos"`, but items **#17–#20** do not exist in `@joyus22`'s continuation thread or profile/replies. Additionally, the post reports **49** total replies, and only **24 top-level comments** (plus 6 sub-replies) were visible without logging in before hitting `"Log in to see more replies"`. Interactive browser sign-in is unavailable in the remote sandbox, so any repos hidden in the remaining replies were not seen.
-- **Truncated links in Threads:** Inline links for items `#7–#10`, `#12–#14`, and `#16` were truncated inside Threads' stored link targets; `#8` was labeled `"ArmorPaint"` while linking to `armory3d/armory`. All 16 canonical GitHub URLs were resolved and verified via `gh`.
-- **Minor upstream metadata/path quirks:**
-  - `armory3d/armorpaint` resolves to `armory3d/armory` (`5,650` stars); root `LICENSE.md`/`license.txt` was absent (GitHub API reports license `"Other"`).
-  - Looking up `infinigen/assets/objects` in `princeton-vl/infinigen` returned HTTP 404 (repo uses a `src/` layout); `docs/source/ExportingToExternalFileFormats.md` was read instead.
-- **Open visual asset gap:** No real `MPFB2` + `Mesh2Motion` `.glb` files are committed to `assets/characters/` yet (`CHARACTER_FILES` defaults to `null` / `[]` so zero 404s occur until real assets are added).
-- **Verification note:** `npm run build` and `npm test` (`7/7`, including a real binary skinned `.glb` test) passed, and a live Monaco Free roam Playwright/SwiftShader WebGL smoke test (`chromium_headless_shell-1255`) verified avatar, ejected driver, and 10 pooled crowd `.glb` instances with `glError: 0`, `black: false`, `calls: 269`, and zero 404/console errors. Playwright's default `chromium_headless_shell-1243` binary was not installed in this VM so `npm run test:browser` was not run directly.
+- **Threads post completeness (partial):** The root post at `https://www.threads.com/@joyus22/post/DhjtswVkRy1` claims `"20 open-source repos"`, but items **#17–#20** do not exist publicly and additional replies are gated behind login.
+- **Browser harness binary mismatch:** Playwright's default `chromium_headless_shell-1243` binary is not installed in this VM, so `npm run test:browser` was not run directly. Live verification used the installed `chromium_headless_shell-1255` binary with SwiftShader WebGL.
+- **Texture selection note:** ambientCG `Asphalt033` (brownish/flat) and `PavingStones153` (rustic cobblestone) were visually rejected in favor of keeping the existing neutral charcoal asphalt and modern interlocking sidewalk pavers re-encoded to crisp `512px` WebP. Only `Grass004` replaced the muddy original grass.
+- **Verification status:** `npm run build`, `npm test` (`7/7`), and live Monaco Free roam Playwright/SwiftShader WebGL checks passed (`avatarGltf: true`, `avatarClip: "idle"`, `ejectedGltf: true`, `crowdGltf: 4`, `onFoot: true`, `glError: 0`, `black: false`, `calls: 251`, zero 404/console errors).
 
 ---
 
 ## 6. What comes next
 
-1. **Drop in real NPC & player `.glb` characters (highest ROI):**
-   - Generate 3–5 diverse CC0 human bases with **`makehumancommunity/mpfb2`** in Blender.
-   - Use **`ahujasid/mcp-for-blender`** (local desktop Blender) to decimate, bake a single texture atlas, and keep each `.glb` around `50–150 KB` (matching `assets/vehicles/rider_*.glb` at `115K–125K`).
-   - Rig and add CC0 animations (`idle`, `walk`, `run`, `jump`, `land`, `grab`, `stumble`, `cheer`) using **`Mesh2Motion/mesh2motion-app`**.
-   - Place exports under `assets/characters/`, set `CHARACTER_FILES` in `people.js`, and record CC0 attributions in `CREDITS.txt`.
-2. **Street prop batch:** Build lightweight instanced cones, bollards, barriers, benches, bus stops, kiosks, and parked cars (`~20–50 KB` `.glb`, matching `parked-car*.glb` at `29K–31K`) via `mcp-for-blender` (optionally seeded with `TripoSG` on ≥ 8 GB VRAM GPU or Poly Pizza).
-3. **Vehicle cleanup & size optimization:** Inspect/decimate heavier vehicle GLBs in `assets/vehicles/` (especially `motorcycle.glb` `590K` and `truck.glb` `484K`) while preserving the `models.js` mesh naming contract (`main`, `glass`, `paint`, `wheel_<id>`, `userData.wheels`, and `body`/`glass`/`wheel_fl..rr` for `assets/car.glb`).
-4. **PBR texture polish:** Author upgraded seamless `.webp` albedo/normal/roughness maps (asphalt, kerbs, concrete, brick, facades) in **`RodZill4/material-maker`**.
-5. **Optional sky experiment:** Prototype `@takram/three-atmosphere` from `takram-design-engineering/three-geospatial` in an isolated test before altering `nature.js` or `cinema.js` (note its Beta/Alpha status and ongoing WebGPU rewrite).
-6. **If the user checks the remaining Threads replies logged in:** Fold any repos from items #17–#20 or the hidden replies into `ASSET_TOOLS.md`.
-7. **For any future code/asset changes:** Run `npm run build`, `npm test`, and relevant browser checks, update `CREDITS.txt` for new third-party assets, and commit & push directly to `main` (keeping a single branch).
+1. **Optional higher-poly hero upgrades:** Replace `assets/characters/player.glb` or `npc_*.glb` with custom `MPFB2` + `Mesh2Motion` exports if desired (keep `~50–150 KB` each and update `CREDITS.txt`).
+2. **Optional further vehicle/texture tuning:** Audit `sedan.glb` (`343K`) / `bus.glb` (`313K`), or author custom seamless facade/kerb `.webp` maps in `RodZill4/material-maker`.
+3. **Optional sky experiment:** Prototype `@takram/three-atmosphere` in an isolated test before altering `nature.js` or `cinema.js`.
+4. **If checking remaining Threads replies logged in:** Fold any repos from items #17–#20 or hidden replies into `ASSET_TOOLS.md`.
+5. **For any future changes:** Run `npm run build`, `npm test`, and relevant browser checks, update `CREDITS.txt` for new third-party assets, and commit & push directly to `main`.

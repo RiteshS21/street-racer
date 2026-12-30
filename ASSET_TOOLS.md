@@ -172,8 +172,12 @@ Any vehicle `.glb` built or cleaned with the tools above must preserve the loade
 
 ## Recommended Next Steps
 
-1. **Drop in real NPC & player `.glb` characters:** Export 3–5 diverse CC0 `MPFB2` + `Mesh2Motion` characters into `assets/characters/` (`~50–150 KB` each, single baked atlas), point `CHARACTER_FILES` in `people.js` at them, and record attributions in `CREDITS.txt`. *(Loader & hybrid pool are now implemented in `people.js`.)*
-2. **Prop batch:** Use `mcp-for-blender` (optionally seeded with `TripoSG` or Poly Pizza) to create lightweight instanced cones, bollards, barriers, benches, bus stops, and parked cars.
-3. **Vehicle cleanup pass:** Audit `assets/vehicles/motorcycle.glb` (`590K`) and `truck.glb` (`484K`) in Blender while keeping `models.js` mesh names and wheel metadata intact.
-4. **Texture polish:** Generate upgraded seamless asphalt, kerb, concrete, and facade `.webp` PBR maps in `Material Maker`.
-5. **Optional sky test:** Prototype `@takram/three-atmosphere` in an isolated branch/experiment before replacing any of `nature.js` or `cinema.js`.
+All four immediate asset milestones are now completed on `main`:
+
+1. **CC0 animated characters (`7516c21`):** Bundled `Mesh2Motion` CC0 `player.glb`, `npc_0..3.glb`, `police.glb`, and a shared `animations.glb` (`540 KB` total) wired via `CHARACTER_FILES` in `people.js` and credited in `CREDITS.txt`. *(Swap in `MPFB2` + `Mesh2Motion` exports anytime for higher-poly hero characters.)*
+2. **Street props (`21bf296`):** Added lightweight instanced `bollard.glb`, `bench.glb`, `bus_stop.glb`, and `barrier.glb` (`31 KB` total) in `assets/props/`, placed along urban pavements in `world.js`.
+3. **Vehicle GLB optimization (`5e92355`):** Simplified and compressed `motorcycle.glb` (`590K -> 340K`) and `truck.glb` (`483K -> 259K`, `-475 KB` total) while preserving `models.js` mesh names and `scenes[0].extras.wheels`.
+4. **Seamless WebP PBR textures (this commit):** Upgraded muddy grass to CC0 ambientCG `Grass004` and re-encoded oversized `1024px` `asphalt-n`, `paving`, and `paving-n` maps (`1,814K -> 352K`, `-81%`).
+5. **Future optional experiments:**
+   - Prototype `@takram/three-atmosphere` in an isolated test before altering `nature.js` or `cinema.js`.
+   - Generate additional seamless facade/kerb maps in `RodZill4/material-maker` or decimate `sedan.glb` (`343K`) / `bus.glb` (`313K`) if further size cuts are wanted.
