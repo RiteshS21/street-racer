@@ -9,6 +9,10 @@ import { look } from './conditions.js';
 import { SECTION, clipArea } from './stream.js';
 import { CELL, cutToGround, shapeGround, SKIRT, slopeOf } from './land.js';
 const treesGlb = 'assets/trees.glb';
+const bollardGlb = 'assets/props/bollard.glb';
+const benchGlb = 'assets/props/bench.glb';
+const busStopGlb = 'assets/props/bus_stop.glb';
+const barrierGlb = 'assets/props/barrier.glb';
 const asphalt = 'assets/asphalt.webp';
 const asphaltN = 'assets/asphalt-n.webp';
 const paving = 'assets/paving.webp';
@@ -54,9 +58,11 @@ async function readArt() {
     if (name in images) t.colorSpace = THREE.SRGBColorSpace;
     return [name, t];
   };
-  const [textures, trees] = await Promise.all([
-    Promise.all(Object.entries({ ...images, ...data }).map(load)), loadModel(treesGlb)]);
-  return { ...Object.fromEntries(textures), trees };
+  const [textures, trees, bollard, bench, busStop, barrier] = await Promise.all([
+    Promise.all(Object.entries({ ...images, ...data }).map(load)),
+    loadModel(treesGlb), loadModel(bollardGlb), loadModel(benchGlb), loadModel(busStopGlb), loadModel(barrierGlb),
+  ]);
+  return { ...Object.fromEntries(textures), trees, bollard, bench, busStop, barrier };
 }
 
 /* ---------- geometry ---------- */
@@ -372,7 +378,20 @@ function prepare() {
     { geometry: new THREE.BoxGeometry(0.2, 0.03, 0.56).translate(0, 7.12, 1.9), material: lens, matrix: still, shaded: true },
   ];
   steel.dispose();
-  props = { trees, lightTrees, bushes, lamp };
+  const prepProp = (model, isBusStop = false) => partsOf(model).map(p => {
+    if (isBusStop && p.material.transparent) {
+      p.material.depthWrite = false; p.material.side = THREE.DoubleSide;
+      return { ...p, shaded: true };
+    }
+    return p;
+  });
+  props = {
+    trees, lightTrees, bushes, lamp,
+    bollard: prepProp(art.bollard),
+    bench: prepProp(art.bench),
+    busStop: prepProp(art.busStop, true),
+    barrier: prepProp(art.barrier),
+  };
 }
 // Parts of one model that differ only in plain colour and gloss become one part: one drawing call instead of several.
 function fuse(parts) {
@@ -429,7 +448,10 @@ export async function samples() {
   const all = new THREE.Group(), tri = new Soup(), white = new THREE.Color(1, 1, 1);
   tri.tri(tri.vert(0, 0, 0, 0, 0, white), tri.vert(1, 0, 0, 1, 0, white), tri.vert(0, 0, 1, 0, 1, white));
   for (const m of Object.values(mats)) all.add(tri.mesh(m));
-  for (const parts of [...props.trees, props.lamp]) scatter(all, parts, [{ x: 0, z: 0, yaw: 0, scale: parts === props.lamp ? 1 : 0.1, color: white }]);
+  for (const parts of [...props.trees, props.lamp, props.bollard, props.bench, props.busStop, props.barrier]) {
+    const isTree = props.trees.includes(parts);
+    scatter(all, parts, [{ x: 0, z: 0, yaw: 0, scale: isTree ? 0.1 : 1, color: white }]);
+  }
   all.position.set(0, -5000, 0); all.updateMatrixWorld(true);
   for (const o of all.children) { o.frustumCulled = false; o.castShadow = true; }
   return { all, textures: Object.values(art).filter(t => t.isTexture), drop() { all.removeFromParent(); dispose(all); } };
@@ -913,13 +935,13 @@ function* place(add, parts, spots, far) {
 
 const PARKED_TYPES = ['hatchback', 'hatchback', 'sedan', 'sedan', 'suv', 'van', 'scooter', 'motorcycle'];
 function* addStreetFurniture({ roads }, add, put, course, near, walls, wall, urban, height, parked = [], inBuilding) {
-  const lamps = [], covers = new Flat(height);
+  const lamps = [], covers = new Flat(height), bollards = [], benches = [], busStops = [], barriers = [];
   const paints = ['#e9ecef', '#d0d4d8', '#7d848b', '#1e2125', '#8f1218', '#1c3f7a', '#5b4636', '#2f5d4a', '#b8b2a6', '#a8422b'].map(c => new THREE.Color(c));
   // Free of walls, buildings, and clear of the race course.
   const open = ([x, z], r) => { if (inBuilding(x, z)) return false; for (const _ of walls.near(x, z, r)) return false; return !course(x, z, r * 0.7); };
   for (const r of roads) {
     if (r.tunnel) continue;
-    let along = 0, nextCar = 10, nextLamp = 14, nextCover = 25, flip = 1;
+    let along = 0, nextCar = 10, nextLamp = 14, nextCover = 25, nextBollard = 20, nextBench = 32, nextBus = 60, nextBarrier = 45, flip = 1;
     for (let i = 1; i < r.pts.length; i++) {
       const a = r.pts[i - 1], b = r.pts[i], d = dir(a, b), len = hypot(b[0] - a[0], b[1] - a[1]);
       if (!d) continue;
@@ -948,6 +970,39 @@ function* addStreetFurniture({ roads }, add, put, course, near, walls, wall, urb
         lamps.push({ x: p[0], y: height(...p) - 0.1, z: p[1], yaw: Math.atan2(d[1] * flip, -d[0] * flip) }); // the arm reaches over the road
         wall(p, p);
       }
+      for (; nextBollard < along + len; nextBollard += 28) {
+        if (urban < 0.35 || bollards.length >= 24 || !/residential|living|tertiary|secondary/.test(r.type) || rnd() > 0.45) continue;
+        const side = rnd() < 0.5 ? 1 : -1;
+        for (let k = 0; k < 2 && bollards.length < 24; k++) {
+          const p = at(nextBollard + k * 2.2, side * (r.w / 2 + 0.58));
+          if (!clearOfOthers(near, r.id, p, 1.5, 0.4) || !open(p, 0.85) || course(...p, 1.0)) continue;
+          bollards.push({ x: p[0], y: height(...p), z: p[1], yaw: 0 });
+        }
+      }
+      for (; nextBench < along + len; nextBench += 54) {
+        if (urban < 0.35 || benches.length >= 10 || !/residential|living|tertiary|secondary/.test(r.type) || rnd() > 0.42) continue;
+        const side = rnd() < 0.5 ? 1 : -1, p = at(nextBench, side * (r.w / 2 + 2.0));
+        if (!clearOfOthers(near, r.id, p, 2.5, 0.8) || !open(p, 1.35) || course(...p, 1.4)) continue;
+        const [sx, sz] = slopeOf(height, ...p), yaw = Math.atan2(d[1] * side, -d[0] * side);
+        benches.push({ x: p[0], y: height(...p), z: p[1], yaw, normal: new THREE.Vector3(-sx, 1, -sz).normalize() });
+        wall([p[0] - d[0] * 0.8, p[1] - d[1] * 0.8], [p[0] + d[0] * 0.8, p[1] + d[1] * 0.8], { low: true });
+      }
+      for (; nextBus < along + len; nextBus += 155) {
+        if (urban < 0.40 || busStops.length >= 3 || r.w < 6.5 || !/primary|secondary|tertiary/.test(r.type) || rnd() > 0.55) continue;
+        const side = rnd() < 0.5 ? 1 : -1, p = at(nextBus, side * (r.w / 2 + 2.35));
+        if (!clearOfOthers(near, r.id, p, 3.6, 1.4) || !open(p, 2.2) || course(...p, 2.1)) continue;
+        const yaw = Math.atan2(d[1] * side, -d[0] * side);
+        busStops.push({ x: p[0], y: height(...p), z: p[1], yaw });
+        wall([p[0] - d[0] * 1.6, p[1] - d[1] * 1.6], [p[0] + d[0] * 1.6, p[1] + d[1] * 1.6], { low: true });
+      }
+      for (; nextBarrier < along + len; nextBarrier += 98) {
+        if (urban < 0.30 || barriers.length >= 8 || !/primary|secondary|tertiary/.test(r.type) || rnd() > 0.30) continue;
+        const side = rnd() < 0.5 ? 1 : -1, p = at(nextBarrier, side * (r.w / 2 + 0.95));
+        if (!clearOfOthers(near, r.id, p, 2.4, 0.7) || !open(p, 1.25) || course(...p, 1.3)) continue;
+        const [sx, sz] = slopeOf(height, ...p), yaw = Math.atan2(d[1] * side, -d[0] * side);
+        barriers.push({ x: p[0], y: height(...p), z: p[1], yaw, normal: new THREE.Vector3(-sx, 1, -sz).normalize() });
+        wall([p[0] - d[0] * 0.95, p[1] - d[1] * 0.95], [p[0] + d[0] * 0.95, p[1] + d[1] * 0.95], { low: true });
+      }
       for (; nextCover < along + len; nextCover += 45) {
         const [x, z] = at(nextCover, r.w * 0.2), q = [[-1, -1], [-1, 1], [1, 1], [1, -1]].map(([u, v]) => covers.vert(x + u * 0.42, 0, z + v * 0.42, (u + 1) / 2, (v + 1) / 2));
         if (urban) covers.quad(...q);
@@ -957,6 +1012,10 @@ function* addStreetFurniture({ roads }, add, put, course, near, walls, wall, urb
     yield;
   }
   yield* place(add, props.lamp, lamps);
+  if (bollards.length) yield* place(add, props.bollard, bollards);
+  if (benches.length) yield* place(add, props.bench, benches);
+  if (busStops.length) yield* place(add, props.busStop, busStops);
+  if (barriers.length) yield* place(add, props.barrier, barriers);
   const pools = new Flat(height);
   for (const { x, z, yaw } of lamps) { const a = x + sin(yaw) * 1.9, b = z + cos(yaw) * 1.9; pools.face(Array.from({ length: 20 }, (_, i) => { const u = cos(i / 10 * PI), v = -sin(i / 10 * PI); return [a + u * 10, b + v * 10, 0.5 + u / 2, 0.5 + v / 2]; })); yield; }
   put(pools, 'pool', -4.2);
