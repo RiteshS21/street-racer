@@ -1,0 +1,166 @@
+# External Asset, Scene & NPC Tooling Guide
+
+Evaluation of the **16 open-source GitHub repositories** gathered from [the `@joyus22` Threads post](https://www.threads.com/@joyus22/post/DhjtswVkRy1) *(the root post mentions 20 repos, but items #17–#20 were not present in the thread, and additional comments were gated behind Threads login)* — mapped specifically to **`street-racer`'s architecture, performance budget, and licensing rules**.
+
+*Last verified against GitHub metadata on 2026-12-30.*
+
+---
+
+## Project Context & Constraints
+
+- **Runtime:** Browser-based **Three.js `0.188.0`** (`package.json`) deployed as static files on GitHub Pages.
+- **Live world generation:** Streets, buildings, and terrain already stream dynamically at runtime from **OpenStreetMap**, **Overture Maps Foundation**, and **Mapzen Terrain Tiles** (`CREDITS.txt`).
+- **Rendering & sky already built in:**
+  - `nature.js` (`makeClouds`) renders progressive volumetric clouds, stars, moon, and night sky.
+  - `cinema.js` (`makeCinema`) handles the HDR, 4x MSAA, SSAO, motion-blur, and volumetric-air pipeline.
+- **Characters today:** `people.js` (`1,737` lines) uses procedural anatomical lofted geometry, procedural PBR canvas textures, and articulated FK limbs drawn via `InstancedMesh`.
+- **Current static asset footprint (`assets/`):**
+  - `assets/car.glb`: `573K` (player sports car)
+  - `assets/trees.glb`: `276K` (EZ-Tree)
+  - `assets/parked-car.glb` / `parked-car_hatchback.glb`: `31K` / `29K`
+  - `assets/vehicles/*.glb`: `3.5M` total across vehicles and riders (`motorcycle.glb` `590K`, `truck.glb` `484K`, `sedan.glb` `343K`, `bus.glb` `313K`, `hatchback.glb` `269K`, `van.glb` `250K`, `suv.glb` `226K`, `scooter.glb` `217K`, `minitruck.glb` `176K`, `rickshaw.glb` `176K`, `rider_motorcycle.glb` `125K`, `rider_scooter.glb` `125K`, `rider_rickshaw.glb` `115K`)
+  - Seamless `.webp` PBR maps: `asphalt`, `block`, `brick`, `concrete`, `door`, `grass`, `manhole`, `paving`, `plaster`, `slate`, `tiles` (with `-n`/`-m` normal/ORM variants).
+- **Hard rules:**
+  - Keep `.glb` and `.webp` downloads small and instancing-friendly for GitHub Pages.
+  - Document every third-party model/asset license and attribution in `CREDITS.txt`.
+
+---
+
+## Summary Table (All 16 Repositories)
+
+| # | Repository | Stars | License | Category | Tier | Fit for `street-racer` |
+|---:|---|---:|---|---|---|---|
+| 14 | [makehumancommunity/mpfb2](https://github.com/makehumancommunity/mpfb2) | 1,063 | GPLv3 code · **CC0 assets & output** | Humans / NPCs | **Best pick** | High — realistic CC0 human bases |
+| 16 | [Mesh2Motion/mesh2motion-app](https://github.com/Mesh2Motion/mesh2motion-app) | 4,036 | MIT code · **CC0 rigs & animations** | Rigging / animation | **Best pick** | High — browser auto-rig & GLB export |
+| 1 | [ahujasid/mcp-for-blender](https://github.com/ahujasid/mcp-for-blender) | 42,571 | GPL-3.0 *(addon/server only)* | Blender AI automation | **Best pick** | High — cleanup, baking, props, GLB export |
+| 7 | [RodZill4/material-maker](https://github.com/RodZill4/material-maker) | 6,875 | MIT | Procedural PBR textures | **Best pick** | High — crisp seamless `.webp` maps |
+| 10 | [takram-design-engineering/three-geospatial](https://github.com/takram-design-engineering/three-geospatial) | 1,888 | MIT | Three.js sky & atmosphere | **Situational / optional** | Medium — only in-browser runtime option |
+| 13 | [azakhary/humanoit](https://github.com/azakhary/humanoit) | 8,958 | MIT | Browser hero character editor | **Situational / optional** | Medium — single hero avatar only |
+| 5 | [VAST-AI-Research/TripoSG](https://github.com/VAST-AI-Research/TripoSG) | 2,174 | MIT | Image-to-3D (≥ 8 GB VRAM) | **Situational / optional** | Medium — quick low-face-count props |
+| 4 | [microsoft/TRELLIS.2](https://github.com/microsoft/TRELLIS.2) | 14,232 | MIT | Image-to-3D (≥ 24 GB VRAM) | **Situational / optional** | Low–medium — cloud GPU prop generation |
+| 6 | [wgsxm/PartCrafter](https://github.com/wgsxm/PartCrafter) | 2,634 | MIT | Multi-part image-to-3D | **Situational / optional** | Low–medium — experimental part separation |
+| 15 | [nv-tlabs/kimodo](https://github.com/nv-tlabs/kimodo) | 4,990 | Apache-2.0 code · NVIDIA Open Model weights | Text-to-motion diffusion | **Situational / optional** | Low–medium — bespoke motion retargeting |
+| 11 | [google/filament](https://github.com/google/filament) | 21,488 | Apache-2.0 | Rendering engine | **Skip** | None — would replace Three.js |
+| 12 | [OpenMoonRay/openmoonray](https://github.com/OpenMoonRay/openmoonray) | 4,823 | Apache-2.0 | Offline path tracer | **Skip** | None — film renderer, not real-time WebGL |
+| 3 | [vvoovv/blosm](https://github.com/vvoovv/blosm) | 2,334 | GPL source *(free base / paid Pro)* | Blender OSM / 3D Tiles | **Skip** | None — redundant; 3D Tiles ToS risk |
+| 2 | [princeton-vl/infinigen](https://github.com/princeton-vl/infinigen) | 7,919 | BSD-3-Clause | Procedural nature / indoor gen | **Skip** | Very low — heavy CV research tool |
+| 8 | [armory3d/armory](https://github.com/armory3d/armory) | 5,650 | Other *(linked as ArmorPaint)* | 3D editor & texture painting | **Skip** | Low — redundant with Blender + Material Maker |
+| 9 | [carson-katri/dream-textures](https://github.com/carson-katri/dream-textures) | 8,346 | GPL-3.0 | Stable Diffusion in Blender | **Skip** | Low — weaker tiling than PBR generators |
+
+*(Items #7–#10, #12–#14, and #16 had truncated inline links in the Threads post; the URLs above are verified canonical GitHub repositories.)*
+
+---
+
+## Best picks (use these)
+
+These four repositories are immediately practical and produce compact, web-friendly `.glb` and `.webp` assets with clean licensing.
+
+### 1. [makehumancommunity/mpfb2](https://github.com/makehumancommunity/mpfb2) *(1,063 ★)*
+- **What it is:** Free, open-source human generator addon for Blender (successor to MakeHuman).
+- **License:** GPLv3 for addon code; **CC0 1.0** for bundled base meshes, textures, clothes, rigs, poses, and expressions — MakeHuman explicitly places no claim on exported outputs.
+- **Why it fits:** Fastest path to realistic, diverse drivers, passengers, pedestrians, spectators, and the player avatar without licensing friction.
+- **How to use:** Generate 3–5 distinct human bases in Blender, decimate aggressively, bake onto a single texture atlas, and target `~50–150 KB` per `.glb` (matching the existing `assets/vehicles/rider_*.glb` budget of `115K–125K`).
+
+### 2. [Mesh2Motion/mesh2motion-app](https://github.com/Mesh2Motion/mesh2motion-app) *(4,036 ★)*
+- **What it is:** Browser-based open-source Mixamo alternative (TypeScript/Vite). Imports `.glb`/`.gltf`, fits a skeleton, attaches animations, and exports `.glb`/`.gltf`.
+- **License:** **MIT** for code/platform; **CC0** for 3D models, rigs, and animations.
+- **Why it fits:** Ready-made rigging and animation pipeline to move beyond procedural FK limbs in `people.js` — ideal for idle, walk, run, jump/exit, and spectator animations.
+
+### 3. [ahujasid/mcp-for-blender](https://github.com/ahujasid/mcp-for-blender) *(42,571 ★, formerly `blender-mcp`)*
+- **What it is:** MCP server + Blender addon connecting LLMs (including Antigravity, Claude Desktop/Code, Codex, Cursor, VS Code) to a live local Blender instance via socket. Supports arbitrary Blender Python, multi-angle/wireframe/X-ray/animation-strip visual verification, and integrations with Poly Haven, Sketchfab, Poly Pizza (low-poly), and AI 3D generators (Meshy, Tripo, Hyper3D Rodin, Hunyuan3D).
+- **License:** GPL-3.0 covers only the addon/server code, not exported `.glb` files. **Third-party model licenses (Sketchfab CC BY, Poly Haven CC0, Poly Pizza, AI generator terms) still apply and must be recorded in `CREDITS.txt`.**
+- **Why it fits:**
+  - **NPCs:** Automate decimating `MPFB2` exports, baking single texture atlases, and validating silhouettes across multiple camera angles.
+  - **Vehicles:** Inspect/decimate heavy models (especially `assets/vehicles/motorcycle.glb` `590K` and `assets/vehicles/truck.glb` `484K`), fix wheel pivots, and preserve the exact mesh naming contract in `models.js`.
+  - **Props & street furniture:** Create instanced cones, bollards, barriers, benches, bus stops, kiosks, and parked cars around the `~30 KB` budget of `assets/parked-car*.glb`.
+- **Caveats:** Requires Blender running **locally on your desktop** (then commit exported `.glb`s into `assets/`). Paid/API/Premium tiers may be required for optional AI services (Meshy, Tripo, Rodin, Nano Banana, MiniMax H3, World Labs Atlas).
+
+### 4. [RodZill4/material-maker](https://github.com/RodZill4/material-maker) *(6,875 ★)*
+- **What it is:** Node-based desktop procedural PBR texture authoring and 3D painting tool built on Godot.
+- **License:** **MIT**.
+- **Why it fits:** Author crisp, seamless albedo, normal, and roughness/ORM maps (weathered asphalt, painted lane markings, kerbs, concrete, brick, rust, roof tiles, shop facades) exported as compact `.webp` files for `assets/` with zero licensing restrictions.
+
+### Recommended Asset Pipeline
+
+```text
+MPFB2 (create 3–5 CC0 human bases)
+  → mcp-for-blender (decimate + single-atlas bake + multi-angle check, ~50–150 KB each)
+  → Mesh2Motion (CC0 skeleton fit + walk/run/idle/jump animations)
+  → export .glb into assets/ (+ record attributions in CREDITS.txt)
+
+Material Maker → seamless PBR albedo/normal/roughness .webp maps in assets/
+```
+
+---
+
+## Situational / optional
+
+Useful only for targeted experiments, single hero assets, or offline cloud-GPU generation.
+
+### 5. [takram-design-engineering/three-geospatial](https://github.com/takram-design-engineering/three-geospatial) *(1,888 ★ · MIT)*
+- **What it is:** Modular Three.js packages (`@takram/three-atmosphere`, `@takram/three-clouds`, `@takram/three-geospatial`, `@takram/three-geospatial-effects`).
+- **Notable distinction:** **The only repository in this list that runs inside `street-racer`'s browser runtime.**
+- **Why it's optional:** Could improve physical Rayleigh/Mie sunsets via `@takram/three-atmosphere`, **but** `nature.js` already provides volumetric clouds, stars, and moon, and `cinema.js` already runs its own HDR/MSAA/SSAO/volumetric-air pipeline. Its packages are Beta/Alpha and the README warns of a breaking rewrite from shader-chunks toward WebGPU node materials — treat as an experiment, not a default dependency.
+
+### 6. [azakhary/humanoit](https://github.com/azakhary/humanoit) *(8,958 ★ · MIT)*
+- **What it is:** Browser-based Three.js 3D character editor (body/face sculpting, strand-based hair, garments, animation) with **GLB and OBJ export**.
+- **Why it's optional:** First launch downloads ~83 MB of editor character data (authoring-time only), and its high-detail eyes/strand hair target hero characters rather than lightweight street crowds. Potentially useful for **one hero player avatar** (still decimate/bake in Blender); `MPFB2` is simpler for crowd variety.
+
+### 7. [VAST-AI-Research/TripoSG](https://github.com/VAST-AI-Research/TripoSG) *(2,174 ★ · MIT)*
+- **What it is:** Image-to-3D rectified-flow model in Python/CUDA with direct `.glb` output and `--faces` control (e.g., `--faces 5000`).
+- **Hardware:** NVIDIA CUDA GPU with **≥ 8 GB VRAM**.
+- **Why it's optional:** Most accessible local AI 3D generator in the list for prototyping custom props (kiosks, barriers, bollards, statues, signage) before cleanup in Blender.
+
+### 8. [microsoft/TRELLIS.2](https://github.com/microsoft/TRELLIS.2) *(14,232 ★ · MIT)*
+- **What it is:** 4B-parameter image-to-3D generator using sparse O-Voxel representations for sharp geometry and full PBR materials.
+- **Hardware:** NVIDIA GPU with **≥ 24 GB VRAM** (verified on A100/H100).
+- **Why it's optional:** Only practical if run on a cloud GPU (e.g., A100/H100) to generate high-detail hero props/vehicles, then heavily decimated and baked down for WebGL.
+
+### 9. [wgsxm/PartCrafter](https://github.com/wgsxm/PartCrafter) *(2,634 ★ · MIT)*
+- **What it is:** NeurIPS 2025 compositional image-to-3D model generating multiple separate parts/objects from one image.
+- **Caveats:** Tested on NVIDIA H20 GPUs; optional auto-part-count and stylization helpers call external VLM APIs (defaulting to Gemini). Interesting for prototyping separable vehicle/prop parts, less reliable than cleaning existing CC0/CC BY GLBs in Blender.
+
+### 10. [nv-tlabs/kimodo](https://github.com/nv-tlabs/kimodo) *(4,990 ★ · Apache-2.0 code)*
+- **What it is:** Kinematic text-to-motion diffusion model using the 77-joint SOMA skeleton (`somaskel77`), supporting `TEXT_ENCODER_DEVICE=cpu` for lower VRAM GPUs.
+- **License note:** Repository code is Apache-2.0; pretrained model weights on Hugging Face use the **NVIDIA Open Model License**.
+- **Why it's optional:** Only worth the Blender retargeting effort if `Mesh2Motion`'s CC0 library lacks a specific custom animation (e.g., dramatic vehicle snatch/driver ejection or jump-out roll).
+
+---
+
+## Skip for `street-racer`
+
+| Repository | Stars / License | Why to skip |
+|---|---|---|
+| **[google/filament](https://github.com/google/filament)** | 21,488 · Apache-2.0 | Separate C++/WebGL2/WebGPU rendering engine — adopting it would mean rewriting the game off Three.js `0.188.0`. |
+| **[OpenMoonRay/openmoonray](https://github.com/OpenMoonRay/openmoonray)** | 4,823 · Apache-2.0 | DreamWorks offline production path tracer — cannot run in real-time browser gameplay (only relevant for offline promotional renders). |
+| **[vvoovv/blosm](https://github.com/vvoovv/blosm)** | 2,334 · GPL source *(free base / paid Pro)* | Offline Blender addon importing OSM, Google 3D Tiles, and ~30 m terrain. Redundant with `street-racer`'s live global OSM/Overture/Mapzen streaming. **Legal caution:** do not bake and rehost Google 3D Tiles as static GitHub Pages assets due to Google Maps Platform ToS / redistribution restrictions. |
+| **[princeton-vl/infinigen](https://github.com/princeton-vl/infinigen)** | 7,919 · BSD-3-Clause | Heavy Python+Blender research generator for computer vision (Nature, Indoors, Articulated, V2). Exports `obj`/`fbx`/`stl`/`ply`/`usdc` (full scenes `usdc` only, no direct `glb`). Too heavy without aggressive decimation; EZ-Tree (`assets/trees.glb`) and ambientCG/Streets GL textures are much lighter. |
+| **[armory3d/armory](https://github.com/armory3d/armory)** | 5,650 · Other *(linked as ArmorPaint in thread)* | Desktop 3D graphics editor and texture painting suite (`/paint`). Redundant alongside Blender + `Material Maker` unless you specifically want standalone hand-painting directly onto car UV meshes. |
+| **[carson-katri/dream-textures](https://github.com/carson-katri/dream-textures)** | 8,346 · GPL-3.0 | Stable Diffusion plugin inside Blender. Produces less consistent, less sharp tiling PBR maps than `Material Maker` or ambientCG/Streets GL for asphalt and building facades. |
+
+---
+
+## `street-racer` Asset Contract (`models.js`)
+
+Any vehicle `.glb` built or cleaned with the tools above must preserve the loader contract in `models.js` (`makeView` and `buildInstanced`):
+
+- **Player sports car (`assets/car.glb`):**
+  - Named meshes: `body`, `glass`, `wheel_fl`, `wheel_fr`, `wheel_rl`, `wheel_rr`.
+- **Traffic & selectable fleet (`assets/vehicles/*.glb`):**
+  - Named meshes: `main`, `glass`, `paint`, `wheel_<id>` (plus optional `rider` mesh in `assets/vehicles/rider_<id>.glb`), and `source.userData.wheels` entries `[x, y, z, radius, i]`.
+  - Instanced LOD/variant lookups in `buildInstanced` append `kind` suffixes to `main`, `glass`, `paint`, `rider`, and `wheel_<i>`.
+- **Target budgets:**
+  - Parked props / street furniture: `~20–50 KB` `.glb` (matching `parked-car*.glb` at `29K–31K`).
+  - Rigged NPC / rider characters: `~50–150 KB` `.glb`, single baked texture atlas (matching `rider_*.glb` at `115K–125K`).
+  - Vehicles: keep well below `300–500 KB` where possible (consider decimating `motorcycle.glb` `590K` and `truck.glb` `484K`).
+- **Attribution:** Update `CREDITS.txt` whenever adding CC BY, CC0, or MIT assets.
+
+---
+
+## Recommended Next Steps
+
+1. **Upgrade NPCs & player avatar (highest ROI):** Add a `.glb` animated character loader in `people.js` ready to drop in `MPFB2` + `Mesh2Motion` exports for pedestrians, spectators, drivers, and the deboard/snatch avatar.
+2. **Prop batch:** Use `mcp-for-blender` (optionally seeded with `TripoSG` or Poly Pizza) to create lightweight instanced cones, bollards, barriers, benches, bus stops, and parked cars.
+3. **Vehicle cleanup pass:** Audit `assets/vehicles/motorcycle.glb` (`590K`) and `truck.glb` (`484K`) in Blender while keeping `models.js` mesh names and wheel metadata intact.
+4. **Texture polish:** Generate upgraded seamless asphalt, kerb, concrete, and facade `.webp` PBR maps in `Material Maker`.
+5. **Optional sky test:** Prototype `@takram/three-atmosphere` in an isolated branch/experiment before replacing any of `nature.js` or `cinema.js`.
