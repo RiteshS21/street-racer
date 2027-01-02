@@ -48,7 +48,11 @@ export function parseMap(osm, lat0, lon0) {
     if (t.building === 'roof' || t.building === 'no') continue;
     const seed = abs(sin(e.id * 12.9898) * 43758.5453) % 1;
     const h = parseFloat(t.height) || (parseFloat(t['building:levels']) || (abs(area) < 80 ? 1 : 2 + seed * 3 | 0)) * 3.2;
-    buildings.push({ pts, h: clamp(h, 2.8, 400), seed });
+    const b = { pts, h: clamp(h, 2.8, 400), seed };
+    if (t.name) b.name = t.name;
+    if (t.shop || t.amenity) b.shop = t.shop || t.amenity;
+    if (t['addr:housenumber']) b.house = t['addr:housenumber'];
+    buildings.push(b);
   }
   return { roads, buildings, areas, trees, sea }; // sea: [outer edge, ...holes], only for the plan
 }

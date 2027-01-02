@@ -57,12 +57,46 @@ export function flowAt(flow, x, z, yaw) {
 const heading = (s, dir) => atan2((s.bx - s.ax) * dir, (s.bz - s.az) * dir);
 const long = s => hypot(s.bx - s.ax, s.bz - s.az);
 
+// Deterministic traffic signals shared between traffic.js and world.js GPU lamp shaders.
+// Neighbouring crossings inside one 480 m cell share the same phase so divided boulevards stay synchronized.
+export const SIGNAL_CYCLE = 56, SIGNAL_HALF = 28, SIGNAL_AMBER = 4, SIGNAL_ALL_RED = 2, SIGNAL_CELL = 480;
+export const isSignalRoad = type => /^(trunk|primary|secondary|tertiary)(_link)?$/.test(type ?? '');
+export function signalAt(x, z, yaw) {
+  const i = floor(x / SIGNAL_CELL), j = floor(z / SIGNAL_CELL);
+  const late = ((((i * 37 + j * 61) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE);
+  return { late, axis: abs(sin(yaw)) > Math.SQRT1_2 ? 1 : 0 };
+}
+export function signalState(sig, time) {
+  const t = (((time + sig.late) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE;
+  const local = sig.axis ? (t + SIGNAL_HALF) % SIGNAL_CYCLE : t;
+  if (local < SIGNAL_HALF - SIGNAL_AMBER - SIGNAL_ALL_RED) return 'green';
+  if (local < SIGNAL_HALF - SIGNAL_ALL_RED) return 'amber';
+  return 'red';
+}
+
 // open(street): may the traffic use it? During a race the side streets are closed. bothWays: ignore one-way signs, or a race
 // that runs against them would meet all of the traffic head-on.
 export function createTraffic(grid, { left, count, busy, open = () => true, bothWays = false, rnd = Math.random }) {
   const all = [], types = VEHICLES.filter(v => SHARE[v.id]), total = types.reduce((n, v) => n + SHARE[v.id], 0);
+  const signalCache = new Map();
   const pick = () => { let k = rnd() * total; return types.find(v => (k -= SHARE[v.id]) < 0) ?? types[0]; };
-  const traffic = { all, left, flow: null, hoots: [], busy, share: null, pace: 1, bothWays, step, fill, clear }; // share: chosen by the player instead of the time of day; pace: slower in bad weather
+  const traffic = { all, left, flow: null, hoots: [], busy, share: null, pace: 1, bothWays, time: 0, step, fill, clear }; // share: chosen by the player instead of the time of day; pace: slower in bad weather
+
+  const hasSignalAt = (s, dir) => {
+    if (traffic.bothWays || !isSignalRoad(s.type)) return null;
+    const ex = dir > 0 ? s.bx : s.ax, ez = dir > 0 ? s.bz : s.az;
+    const key = `${Math.round(ex * 0.5)},${Math.round(ez * 0.5)}`;
+    if (signalCache.has(key)) return signalCache.get(key);
+    const yaw0 = heading(s, dir); let countCross = 0;
+    for (const o of grid.near(ex, ez, 2)) {
+      if (o === s || o.tunnel || o.w < 6 || kind(o) === 'service') continue;
+      if (abs(sin(heading(o, 1) - yaw0)) > 0.5) countCross++;
+    }
+    const found = countCross > 0 ? { x: ex, z: ez } : null;
+    if (signalCache.size > 1200) signalCache.clear();
+    signalCache.set(key, found);
+    return found;
+  };
 
   const allowed = (s, dir) => traffic.bothWays || (!(s.oneway && s.oneway !== dir) && !(s.type.startsWith('motorway') && s.oneway !== dir));
   // How far left of the street's middle to drive.
@@ -104,7 +138,7 @@ export function createTraffic(grid, { left, count, busy, open = () => true, both
     if (s.w < spec.road || !allowed(s, dir) || !open(s)) return;
     const flow = live(x, z, heading(s, dir)), crowd = flow ? 1.3 - flow.level : 0.8;
     if (flow?.closed || rnd() > crowd) return; // slow streets are full streets
-    const t = { spec, side: rnd() < 0.5 ? 1 : -1, path: [{ s, dir, long: long(s), yaw: heading(s, dir) }], along: rnd() * long(s), v: 0, off: 0, lead: 0, kx: 0, kz: 0, kr: 0, spin: 0, steer: 0, stuck: 0, pass: 0, held: 0, tight: 0, bold: 0.85 + rnd() * 0.3, look: rnd() * 0.99, at: now };
+    const t = { spec, side: rnd() < 0.5 ? 1 : -1, path: [{ s, dir, long: long(s), yaw: heading(s, dir) }], along: rnd() * long(s), v: 0, off: 0, lead: 0, kx: 0, kz: 0, kr: 0, spin: 0, steer: 0, stuck: 0, pass: 0, held: 0, tight: 0, bold: 0.85 + rnd() * 0.3, look: rnd() * 0.99, at: now, flowCd: 0 };
     Object.assign(t, lanePoint(t, 0));
     const blockList = traffic.avoid?.length ? [me, ...all, ...traffic.avoid] : [me, ...all];
     if (blockList.some(o => hypot(o.x - t.x, o.z - t.z) < 6 + ((o.spec?.long ?? 4) + spec.long) / 2)) return;
@@ -113,11 +147,14 @@ export function createTraffic(grid, { left, count, busy, open = () => true, both
   const live = (...at) => traffic.share === null ? flowAt(traffic.flow, ...at) : null;
   function speed(t) {
     const { s, yaw } = t.path[0], lim = s.limit ? s.limit / 3.6 : (FREE[kind(s)] ?? 9.5), free = lim * t.bold;
-    if (t.checked !== s || t.checkedFlow !== traffic.flow) { t.checked = s; t.checkedFlow = traffic.flow; t.flow = live(t.x, t.z, yaw); }
+    if (t.checked !== s || t.checkedFlow !== traffic.flow) {
+      if (t.flowCd > 0 && t.checkedFlow === traffic.flow && t.checked !== null) t.flowCd--;
+      else { t.checked = s; t.checkedFlow = traffic.flow; t.flow = live(t.x, t.z, yaw); t.flowCd = 15; }
+    }
     return min(t.spec.top * 0.8, traffic.pace * free * (t.flow ? max(0.12, t.flow.level) : max(0.3, 1.05 - 0.4 * traffic.busy)));
   }
   function fill(me, near = 45) { for (let i = 0; i < count * 30 && all.length < count * wanted(); i++) spawn(me, near, 0); }
-  function clear(x, z, r) { all.splice(0, all.length, ...all.filter(t => hypot(t.x - x, t.z - z) > r)); }
+  function clear(x, z, r) { all.splice(0, all.length, ...all.filter(t => hypot(t.x - x, t.z - z) > r)); signalCache.clear(); }
   const wanted = () => traffic.share ?? 0.3 + 0.7 * traffic.busy;
 
   // Moves aside within its street: for a horn or a siren behind it, for someone who comes at it, and round someone who stands in its way.
@@ -153,6 +190,7 @@ export function createTraffic(grid, { left, count, busy, open = () => true, both
 
   // racers: the player and the rivals, { x, z, yaw, v, spec }; horn: it hoots, beacon: it has a siren
   function step(dt, me, racers) {
+    traffic.time += dt;
     for (let i = all.length - 1; i >= 0; i--) { const d = hypot(all[i].x - me.x, all[i].z - me.z); if (d > GONE || (all[i].lost && d > 60)) all.splice(i, 1); }
     for (let i = 0; i < 6 && all.length < count * wanted(); i++) spawn(me, NEAR);
     for (const t of all) {
@@ -179,6 +217,19 @@ export function createTraffic(grid, { left, count, busy, open = () => true, both
         d += t.path[k].long;
       }
       if (t.end) want = min(want, sqrt(5 * max(0, d - reach)));
+      // Yield to deterministic red/amber traffic lights at major urban intersections (unless unable to stop safely).
+      let atRed = false;
+      const sigNode = hasSignalAt(last.s, last.dir);
+      if (sigNode) {
+        const stopGap = last.long - t.along - t.spec.long / 2 - 4.5;
+        if (stopGap > -1.5 && stopGap < 48) {
+          const st = signalState(signalAt(sigNode.x, sigNode.z, last.yaw), traffic.time);
+          if (st !== 'green' && stopGap >= (t.v * t.v) / 9 - 1) {
+            want = min(want, stopGap <= 0.3 ? 0 : sqrt(6 * stopGap));
+            if (stopGap < 3) atRed = true;
+          }
+        }
+      }
       // A dead end: turn round where the street stops.
       if (t.end && d - reach < 1.5 && t.v < 1.5) {
         const p = t.path.at(-1);
@@ -201,13 +252,13 @@ export function createTraffic(grid, { left, count, busy, open = () => true, both
         }
       };
       if (t.round && t.tight) want = min(want, 1.8); // squeezes past at walking pace
-      const freely = want; blocked(racers, 5); const alone = want; t.held = freely > 1 && alone < 0.5 && t.v < 1 ? t.held + dt : 0;
+      const freely = want; blocked(racers, 5); const alone = want; t.held = !atRed && freely > 1 && alone < 0.5 && t.v < 1 ? t.held + dt : 0;
       const footBlocker = t.behind?.isFoot;
-      t.waits = t.waits < 0 || (!footBlocker && freely > 2 && alone < 0.5 && t.v < 1) ? (t.waits ?? 0) + dt : 0; // a racer is in the way: it hoots
-      if (!footBlocker && t.waits > 1.5 + t.look * 2) { t.waits = -4; traffic.hoots.push(t); }
+      t.waits = !atRed && (t.waits < 0 || (!footBlocker && freely > 2 && alone < 0.5 && t.v < 1)) ? (t.waits ?? 0) + dt : 0; // a racer is in the way: it hoots
+      if (!atRed && !footBlocker && t.waits > 1.5 + t.look * 2) { t.waits = -4; traffic.hoots.push(t); }
       if (t.pass <= 0) { blocked(all, 1.6); if (traffic.avoid?.length) blocked(traffic.avoid, 2.0); }
       // Two that wait for each other would wait for ever, so after a while one edges past.
-      t.stuck = t.v < 0.4 && alone > 1 ? t.stuck + dt : 0;
+      t.stuck = !atRed && t.v < 0.4 && alone > 1 ? t.stuck + dt : 0;
       if (t.stuck > 3 + t.look * 4 && !(t.behind?.pass > 0)) { t.pass = 2.5; t.stuck = 0; } else t.pass = max(0, t.pass - dt);
       const hitMag = hypot(t.kx, t.kz);
       t.dazed = max(0, (t.dazed ?? 0) - dt);
@@ -221,6 +272,7 @@ export function createTraffic(grid, { left, count, busy, open = () => true, both
       t.yaw += (t.turn + t.kr) * dt;
       t.x += (sin(t.yaw) * t.v + t.kx) * dt; t.z += (cos(t.yaw) * t.v + t.kz) * dt; t.spin += t.v * dt;
       const fade = exp(-2.2 * dt); t.kx *= fade; t.kz *= fade; t.kr *= fade;
+      t.braking = want < t.v - 0.6 || (atRed && t.v < 0.8);
     }
   }
   return traffic;

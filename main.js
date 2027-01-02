@@ -11,7 +11,7 @@ import { busyness, createTraffic, drivesLeft, fetchFlow } from './traffic.js';
 import { createStream, split, REGION, RIM, SECTION } from './stream.js';
 import { fetchTown } from './overture.js';
 import { createLand, REACH, slopeOf } from './land.js';
-import { daylight, HOURS, look as air, makeFall, STYLES, sunAt, TRAFFIC, tuned, WEATHER } from './conditions.js';
+import { createPacer, daylight, HOURS, look as air, makeFall, readPermalink, STYLES, sunAt, TRAFFIC, tuned, WEATHER, writePermalink } from './conditions.js';
 import { createPolice, limitOf } from './police.js';
 import { createLoose, makeLooseView } from './knock.js';
 import { addRun, courseOf, ghostAt, lastEnds, MARK, readRuns } from './best.js';
@@ -115,6 +115,7 @@ const SOFTWARE = /SwiftShader|llvmpipe|Software/i.test(glName);
 const autoBest = () => !cinema || SOFTWARE ? PLAIN : PHONE ? 2 : 0;
 let softened = 0, level = 0, best = autoBest(), qualityMode = 'auto'; // best: the cap for the current mode/hardware
 const qualityLevel = (mode = qualityMode) => mode === 'low' ? LEVELS.length - 1 : mode === 'medium' ? (cinema ? 2 : PLAIN) : mode === 'high' ? (cinema ? 0 : PLAIN) : autoBest();
+const pacer = createPacer({ most: () => min(devicePixelRatio || 1, LEVELS[level].ratio), least: () => 0.65 });
 function setQuality(n) {
   level = min(n, LEVELS.length - 1);
   const { ratio, flat, rich } = LEVELS[level];
@@ -137,6 +138,7 @@ function startQualityProbe() {
 }
 function chooseQuality() {
   best = qualityLevel(qualityMode);
+  pacer.reset();
   setQuality(best); softened = 0;
   startQualityProbe();
 }
@@ -345,6 +347,11 @@ function applyQuality(mode) {
   }
   if (race && warmed !== kind()) warmUp().catch(console.warn);
 }
+function syncHash() {
+  if (!town?.here) return;
+  const hash = writePermalink({ lat: town.here.latitude, lon: town.here.longitude, mode: town.mode, weather: $('weather').value, hour: $('hour').value, vehicle: chosen() });
+  if (hash && location.hash !== hash) history.replaceState(null, '', location.pathname + location.search + hash);
+}
 function applyLiveSettings() {
   if (!race || !town) return;
   const weather = picked('weather', WEATHER), crowd = picked('crowd', TRAFFIC), style = picked('style', STYLES);
@@ -357,6 +364,7 @@ function applyLiveSettings() {
   town.police.refreshSpecs?.(cars.spec);
   const theirs = tuned(cars.spec, STYLES.normal, weather);
   for (const a of race.rivals) a.spec = theirs;
+  syncHash();
 }
 function trapFocus(box, e) {
   if (e.key !== 'Tab') return;
@@ -511,6 +519,12 @@ $('p-restart').addEventListener('click', async () => {
   $('p-restart').disabled = true;
   try { await chooseCars(); setPaused(false); startRace(); } catch (e) { console.warn(e); setPaused(false); }
   finally { $('p-restart').disabled = false; }
+});
+$('p-share').addEventListener('click', () => {
+  syncHash();
+  const btn = $('p-share'), done = () => { btn.textContent = 'Copied!'; setTimeout(() => { btn.textContent = 'Copy link'; }, 1600); };
+  if (navigator.clipboard?.writeText) navigator.clipboard.writeText(location.href).then(done, () => { btn.textContent = 'Link in URL bar'; setTimeout(() => { btn.textContent = 'Copy link'; }, 2000); });
+  else { btn.textContent = 'Link in URL bar'; setTimeout(() => { btn.textContent = 'Copy link'; }, 2000); }
 });
 $('p-exit').addEventListener('click', () => location.reload());
 document.addEventListener('visibilitychange', () => {
@@ -1125,8 +1139,9 @@ function continueRoaming() {
   town.police.clear();
   ensurePatrol(town).catch(console.warn);
   if (picked('crowd', TRAFFIC) !== TRAFFIC.none) town.fleet.load().catch(console.warn);
-  town.peds = createPedestrians(town.roadGrid, town.walls, { count: PHONE ? 56 : 110, racing: false, route: null });
-  town.peds.fill(racer(race.me));
+  town.peds = createPedestrians(town.roadGrid, town.walls, { count: PHONE ? 56 : 110, racing: false, route: null, spots: town.spots });
+  town.peds.fill(racer(race.me), { wet: air.wet.value, snow: air.snow.value });
+  syncHash();
   $('result').hidden = true; $('change').hidden = false; $('choose').append($('setup')); $('hud').hidden = false; $('hud').inert = false;
   text('pos', ''); text('time', ''); text('gap', ''); text('count', ''); text('left', 'Free roam');
   $('roam').hidden = true;
@@ -1134,6 +1149,26 @@ function continueRoaming() {
 
 /* ---------- camera and HUD ---------- */
 const camPos = new THREE.Vector3(), look = new THREE.Vector3(); let camYaw = 0, eyeYaw = 0, camBack = 6, camRise = 1.95, aim = 0, jolt = 0, camFov = 56, camRoll = 0, camPitch = 0; const still0 = matchMedia('(prefers-reduced-motion: reduce)');
+let camLookYaw = 0, camLookPitch = 0, camLookUntil = 0, lookPtr = null, lookX = 0, lookY = 0;
+$('view').addEventListener('pointerdown', e => {
+  if (!race || paused || lookPtr !== null || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  lookPtr = e.pointerId; lookX = e.clientX; lookY = e.clientY;
+  $('view').setPointerCapture?.(e.pointerId);
+});
+$('view').addEventListener('pointermove', e => {
+  if (e.pointerId !== lookPtr) return;
+  camLookYaw = S.clamp(camLookYaw - (e.clientX - lookX) * 0.0055, -2.4, 2.4);
+  camLookPitch = S.clamp(camLookPitch + (e.clientY - lookY) * 0.004, -0.35, 0.5);
+  lookX = e.clientX; lookY = e.clientY;
+  camLookUntil = performance.now() + 1400;
+});
+for (const ev of ['pointerup', 'pointercancel']) $('view').addEventListener(ev, e => { if (e.pointerId === lookPtr) { lookPtr = null; camLookUntil = performance.now() + 1400; } });
+const relaxLook = (dt, moving) => {
+  if (lookPtr !== null || !moving || performance.now() < camLookUntil) return;
+  const k = Math.exp(-4.5 * dt);
+  camLookYaw = abs(camLookYaw * k) < 1e-3 ? 0 : camLookYaw * k;
+  camLookPitch = abs(camLookPitch * k) < 1e-3 ? 0 : camLookPitch * k;
+};
 let seat = 0, lead = 0; // seat: 0 behind the car, 1 further away, 2 cockpit, 3 hood/bumper
 function nextView() { seat = (seat + 1) % 4; save('seat', String(seat)); text('eye-tag', `C${seat + 1}`); }
 function moveFootCamera(dt) {
@@ -1143,55 +1178,59 @@ function moveFootCamera(dt) {
   const enterCam = action?.type === 'enter' && !still0.matches;
   const exitCam = action?.type === 'exit' && !still0.matches;
   const wantYaw = snatchCam ? action.carYaw - action.side * 1.25 : enterCam ? action.carYaw : exitCam ? action.landYaw : onFoot.yaw;
+  relaxLook(dt, onFoot.speed > 0.2);
   camYaw = dt ? turn(camYaw, wantYaw, snatchCam ? 8 : enterCam ? 5 : 7) : wantYaw;
-  eyeYaw = camYaw;
+  const orbitYaw = camYaw + camLookYaw;
+  eyeYaw = orbitYaw;
   let back = snatchCam ? 4.35 : exitCam ? 4.85 : far ? 6.0 : 3.9;
   const fx = snatchCam ? action.doorX : onFoot.x, fz = snatchCam ? action.doorZ : onFoot.z;
   for (let d = 1.2; d < back; d += 0.4) {
     let blocked = false;
-    for (const s of town.walls.near(fx - sin(camYaw) * d, fz - cos(camYaw) * d, 0.45)) if (!s.low && (s.ax !== s.bx || s.az !== s.bz)) { blocked = true; break; }
+    for (const s of town.walls.near(fx - sin(orbitYaw) * d, fz - cos(orbitYaw) * d, 0.45)) if (!s.low && (s.ax !== s.bx || s.az !== s.bz)) { blocked = true; break; }
     if (blocked) { back = max(1.1, d - 0.4); break; }
   }
   camBack = back < camBack ? back : dt ? S.lerp(camBack, back, 1 - Math.exp(-5 * dt)) : back;
   const here = town.height(fx, fz);
-  camPos.set(fx - sin(camYaw) * camBack, 0, fz - cos(camYaw) * camBack);
+  camPos.set(fx - sin(orbitYaw) * camBack, 0, fz - cos(orbitYaw) * camBack);
   const behind = town.height(camPos.x, camPos.z);
-  const rise = max((here + behind) / 2 + (snatchCam ? 1.62 : exitCam ? 2.15 : far ? 2.4 : 1.85), behind + 1.15) - here;
+  const rise = max((here + behind) / 2 + (snatchCam ? 1.62 : exitCam ? 2.15 : far ? 2.4 : 1.85) + camLookPitch * 1.8, behind + 1.15) - here;
   camRise = dt ? S.lerp(camRise, rise, 1 - Math.exp(-7 * dt)) : rise;
   camPos.y = max(here + camRise, behind + 0.75);
   camera.position.copy(camPos);
   sky.position.copy(camPos);
   if (snatchCam) camera.lookAt(look.set(action.doorX, here + 1.05, action.doorZ));
-  else camera.lookAt(look.set(onFoot.x + sin(camYaw) * 2.4, here + 1.28 + (exitCam ? (onFoot.yOffset ?? 0) * 0.35 : 0), onFoot.z + cos(camYaw) * 2.4));
+  else camera.lookAt(look.set(onFoot.x + sin(orbitYaw) * 2.4, here + 1.28 + (exitCam ? (onFoot.yOffset ?? 0) * 0.35 : 0) - camLookPitch * 1.2, onFoot.z + cos(orbitYaw) * 2.4));
   camPitch = camRoll = 0;
   jolt = still0.matches ? 0 : jolt * Math.exp(-5 * dt);
   if (jolt > 0.02) { const t = race.time * 60; camera.position.y += sin(t * 1.3) * 0.14 * jolt; camera.rotateX(sin(t) * 0.018 * jolt); camera.rotateZ(sin(t * 0.7) * 0.022 * jolt); }
   const targetFov = innerWidth < innerHeight ? 68 : 56;
   camFov = dt ? S.lerp(camFov, targetFov, 1 - Math.exp(-5 * dt)) : targetFov;
   if (abs(camera.fov - camFov) > 0.05) { camera.fov = camFov; camera.updateProjectionMatrix(); }
-  const grid = 190 / 2048, right = sunRight.dot(look.set(fx + sin(camYaw) * 45, here, fz + cos(camYaw) * 45)), up = sunUp.dot(look), depth = sunDir.dot(look);
+  const grid = 190 / 2048, right = sunRight.dot(look.set(fx + sin(orbitYaw) * 45, here, fz + cos(orbitYaw) * 45)), up = sunUp.dot(look), depth = sunDir.dot(look);
   sun.target.position.set(0, 0, 0).addScaledVector(sunRight, Math.round(right / grid) * grid).addScaledVector(sunUp, Math.round(up / grid) * grid).addScaledVector(sunDir, depth);
   sun.position.copy(sun.target.position).addScaledVector(sunDir, 250);
 }
 function moveCamera(dt) {
   if (onFoot) { moveFootCamera(dt); return; }
   const { me } = race, v = hypot(me.vx, me.vy);
+  relaxLook(dt, v > 1.2);
   const heading = v > 3 && me.vx > 0 ? me.yaw + Math.atan2(me.vy, me.vx) * 0.6 : me.yaw;
   const turn = (from, to, quick) => from + S.clamp(S.wrap(to - from) * (1 - Math.exp(-quick * dt)), -2.5 * dt, 2.5 * dt); // a crash throws the car round, but not the view
   camYaw = turn(camYaw, heading, 6); eyeYaw = turn(eyeYaw, me.yaw, 20);
+  const orbitYaw = camYaw + camLookYaw;
   lead = still0.matches ? 0 : S.lerp(lead, S.clamp(S.wrap(heading - camYaw) * 1.5, -0.2, 0.2), 1 - Math.exp(-4 * dt)); // looks into the bend, or a phone held upright shows little of it
   const { long, tall } = me.spec, far = seat === 1 ? 1 : 0, high = max(0, tall - 1.6) * 0.8 + far * 1.4;
   let back = long / 2 + 3.25 + high + far * 2.6 + v * 0.02;
   // Pull in when a building is between the camera and the car.
   for (let d = 2; d < back; d += 0.5) {
     let blocked = false;
-    for (const s of town.walls.near(me.x - sin(camYaw) * d, me.z - cos(camYaw) * d, 0.5)) if (!s.low && (s.ax !== s.bx || s.az !== s.bz)) { blocked = true; break; }
+    for (const s of town.walls.near(me.x - sin(orbitYaw) * d, me.z - cos(orbitYaw) * d, 0.5)) if (!s.low && (s.ax !== s.bx || s.az !== s.bz)) { blocked = true; break; }
     if (blocked) { back = d - 0.5; break; }
   }
   camBack = back < camBack ? back : S.lerp(camBack, back, 1 - Math.exp(-3 * dt)); // in at once, out gently
-  camPos.set(me.x - sin(camYaw) * camBack, 0, me.z - cos(camYaw) * camBack);
-  const here = town.height(me.x, me.z), behind = town.height(camPos.x, camPos.z), ahead = town.height(me.x + sin(camYaw) * 6, me.z + cos(camYaw) * 6);
-  const rise = max((here + behind) / 2 + 1.95 + high, behind + 1.3) - here; // smoothed relative to the car, so it neither lags on a climb nor shakes
+  camPos.set(me.x - sin(orbitYaw) * camBack, 0, me.z - cos(orbitYaw) * camBack);
+  const here = town.height(me.x, me.z), behind = town.height(camPos.x, camPos.z), ahead = town.height(me.x + sin(orbitYaw) * 6, me.z + cos(orbitYaw) * 6);
+  const rise = max((here + behind) / 2 + 1.95 + high + camLookPitch * 2.2, behind + 1.3) - here; // smoothed relative to the car, so it neither lags on a climb nor shakes
   camRise = dt ? S.lerp(camRise, rise, 1 - Math.exp(-6 * dt)) : rise; camPos.y = max(here + camRise, behind + 0.8);
   aim = dt ? S.lerp(aim, ahead - here, 1 - Math.exp(-6 * dt)) : ahead - here;
   const inside = seat === 2, hood = seat === 3, first = inside || hood; cars[0].root.visible = !first;
@@ -1206,8 +1245,8 @@ function moveCamera(dt) {
   else if (buzz > 0.015) camPos.y += vibY * 0.6;
   camera.position.copy(camPos);
   sky.position.copy(camPos); // or you could drive out of it, into black
-  if (first) camera.lookAt(look.set(camPos.x + sin(eyeYaw + lead) * 6, camPos.y + aim - (hood ? 0.15 : 0.3) - camPitch * 6, camPos.z + cos(eyeYaw + lead) * 6));
-  else camera.lookAt(look.set(me.x + sin(camYaw + lead * 2) * 6, here + aim * 0.8 + 0.9 + high * 0.6 - camPitch * 4, me.z + cos(camYaw + lead * 2) * 6));
+  if (first) camera.lookAt(look.set(camPos.x + sin(eyeYaw + lead + camLookYaw * 0.6) * 6, camPos.y + aim - (hood ? 0.15 : 0.3) - (camPitch + camLookPitch * 0.4) * 6, camPos.z + cos(eyeYaw + lead + camLookYaw * 0.6) * 6));
+  else camera.lookAt(look.set(me.x + sin(orbitYaw + lead * 2) * 6, here + aim * 0.8 + 0.9 + high * 0.6 - (camPitch + camLookPitch * 0.3) * 4, me.z + cos(orbitYaw + lead * 2) * 6));
   if (abs(camRoll) > 1e-4) camera.rotateZ(camRoll);
   jolt = still0.matches ? 0 : max(jolt * Math.exp(-5 * dt), min(1, (me.hit - 1.5) / 12)); // a hit shakes the camera, the harder the more
   if (jolt > 0.02) { const t = race.time * 60; camera.position.y += sin(t * 1.3) * 0.16 * jolt; camera.rotateX(sin(t) * 0.022 * jolt); camera.rotateZ(sin(t * 0.7) * 0.03 * jolt); }
@@ -1215,7 +1254,7 @@ function moveCamera(dt) {
   camFov = dt ? S.lerp(camFov, targetFov, 1 - Math.exp(-5 * dt)) : targetFov;
   if (abs(camera.fov - camFov) > 0.05) { camera.fov = camFov; camera.updateProjectionMatrix(); }
   // Shadows cover the street ahead. Moving the lamp in whole shadow pixels keeps their edges from crawling.
-  const grid = 190 / 2048, right = sunRight.dot(look.set(me.x + sin(camYaw) * 55, here, me.z + cos(camYaw) * 55)), up = sunUp.dot(look), depth = sunDir.dot(look);
+  const grid = 190 / 2048, right = sunRight.dot(look.set(me.x + sin(orbitYaw) * 55, here, me.z + cos(orbitYaw) * 55)), up = sunUp.dot(look), depth = sunDir.dot(look);
   sun.target.position.set(0, 0, 0).addScaledVector(sunRight, Math.round(right / grid) * grid).addScaledVector(sunUp, Math.round(up / grid) * grid).addScaledVector(sunDir, depth);
   sun.position.copy(sun.target.position).addScaledVector(sunDir, 250);
 }
@@ -1377,22 +1416,22 @@ function drawHud() {
   drawMap(); drawMirror();
 }
 
-// If the race still runs slowly for seconds on end, soften the picture a little, twice at most.
-// The computer may just have been busy, so it gets another try while the car stands still: after 1 minute, then 2, 4… while that does not help.
-let slow = 0, still = 0, wait = 60, retry = wait;
-function keepSmooth(dt, rawDt = dt) {
+// Interquartile-mean adaptive resolution pacing (via createPacer): reacts within ~1 s to sustained slow frames,
+// ignores section-build spikes, restores sharpness with backoff even while moving, and bails out if CPU-bound.
+function keepSmooth(dt, rawDt = dt, now = performance.now()) {
   if (qualityMode !== 'auto') return;
-  if (!document.hidden) probeQuality(rawDt);
-  still = race.time > 1 && abs(race.me.vx) < 0.5 ? still + dt : 0; retry -= dt;
-  if (still > 2 && retry < 0 && !probing && (level > best || softened)) {
-    const was = level; slow = 0; setQuality(best); softened = 0; startQualityProbe();
-    retry = wait = level < was ? 60 : wait * 2;
+  if (document.hidden) { pacer.rest(); return; }
+  probeQuality(rawDt);
+  if (race.time < 1 || probing) return;
+  if (pacer.step(now)) {
+    const nextRatio = pacer.ratio;
+    if (cinema?.rich && pacer.share < 0.85) { cinema.rich = false; sun.shadow.radius = 1; softened = 1; }
+    else if (cinema && !cinema.rich && pacer.share >= 0.99 && LEVELS[level].rich) { cinema.rich = true; sun.shadow.radius = 2; softened = 0; }
+    if (abs(renderer.getPixelRatio() - nextRatio) > 0.02) {
+      renderer.setPixelRatio(nextRatio);
+      resize();
+    }
   }
-  slow = S.lerp(slow, dt, 0.01);
-  if (race.time < 1 || probing || slow < 1 / 35 || softened === 2) return;
-  slow = 0; if (cinema?.rich) { cinema.rich = false; sun.shadow.radius = 1; return; } // the costly effects go first, and nobody waits for that
-  softened++;
-  renderer.setPixelRatio(renderer.getPixelRatio() * 0.8); resize();
 }
 
 let sight = 600, plain = []; // metres; what the reflections leave out
@@ -1537,7 +1576,7 @@ function frame(now) {
     cars[0].tilt.rotation.x = S.lerp(cars[0].tilt.rotation.x, 0, min(1, dt * 8));
   }
   stepEjected(dt);
-  keepSmooth(dt, rawDt);
+  keepSmooth(dt, rawDt, now);
   race.rivals.forEach((a, i) => {
     const view = cars[i + 1], turn = dt ? S.wrap(a.yaw - (view.yaw ?? a.yaw)) / dt : 0; view.yaw = a.yaw; view.steer = S.lerp(view.steer ?? 0, S.clamp(Math.atan((a.spec.a + a.spec.b) * turn / max(a.v, 2)), -0.5, 0.5), min(1, dt * 8)); placeCar(view, a, a.v, view.steer, dt);
     if (a.spec.lean) a.tip = view.tilt.rotation.z = S.lerp(view.tilt.rotation.z, -Math.atan(a.v * turn / S.G) * 0.75, min(1, dt * 6));
@@ -1561,11 +1600,11 @@ function frame(now) {
   const kg = town.loose.step(dt, town.stream.built.values(), [me, ...town.police.cars, ...race.rivals, ...town.traffic.all], me);
   if (kg && !onFoot) { audio?.knock(kg, abs(me.vx)); me.vx *= me.spec.mass / (me.spec.mass + kg); }
   town.looseView.draw(town.loose.known);
-  town.fleet.draw(crowd, ground, camPos, camYaw, town.traffic.left); followFlow(now); clock.value += dt;
+  town.fleet.draw(crowd, ground, camPos, camYaw, town.traffic.left); followFlow(now); clock.value += dt; town.traffic.time = clock.value;
   if (town.parkedView) town.parkedView.draw(town.parked, camPos, camYaw);
   if (town.peds) {
     const focus = onFoot ?? me;
-    town.peds.step(dt, focus, [{ ...racer(me), horn: !onFoot && held.horn }, ...parkedBlock, ...race.rivals, ...town.police.cars, ...town.traffic.all]);
+    town.peds.step(dt, focus, [{ ...racer(me), horn: !onFoot && held.horn }, ...parkedBlock, ...race.rivals, ...town.police.cars, ...town.traffic.all], { wet: air.wet.value, snow: air.snow.value });
     town.pedView.draw(town.peds.all, ground, camPos, camYaw, air.wet.value, dt);
   }
   const viewAt = onFoot ?? me;
@@ -1905,7 +1944,7 @@ async function play(getPlace) {
       ready: s => land.ready((s.i + 0.5) * SECTION, (s.j + 0.5) * SECTION, SECTION / 2 + REACH) });
     town.traffic = createTraffic(town.roadGrid, { left: drivesLeft(here.latitude, here.longitude), count: racing ? 14 : PHONE ? 20 : 40, busy: busyness(here.longitude), bothWays: racing,
       open: s => town.mode !== 'race' || [0, 0.5, 1].every(k => S.onCourse(route, S.lerp(s.ax, s.bx, k), S.lerp(s.az, s.bz, k), -2)) }); // a race closes the side streets
-    town.peds = createPedestrians(town.roadGrid, town.walls, { count: PHONE ? 56 : 110, racing, route });
+    town.peds = createPedestrians(town.roadGrid, town.walls, { count: PHONE ? 56 : 110, racing, route, spots: town.spots });
     town.loose = createLoose(town.height, town.walls);
     town.police = createPolice(town.walls, () => town.traffic.left, town.roadGrid);
     scene.add(town.world); addedWorld = true;
@@ -1914,12 +1953,14 @@ async function play(getPlace) {
     await pause(0);
     startRace(); $('hud').hidden = true;
     await warmStream(race.me);
+    town.traffic.time = clock.value;
     town.traffic.fill(racer(race.me), race.free ? 60 : 150); town.fleet.draw(town.traffic.all, ground, undefined, 0, town.traffic.left); // the streets exist only now
     town.parkedView.load().catch(console.warn); town.parkedView.draw(town.parked, undefined, 0);
-    town.peds.fill(racer(race.me)); town.pedView.draw(town.peds.all, ground, undefined, 0, air.wet.value);
+    town.peds.fill(racer(race.me), { wet: air.wet.value, snow: air.snow.value }); town.pedView.draw(town.peds.all, ground, undefined, 0, air.wet.value);
     race.rivals.forEach((a, i) => placeCar(cars[i + 1], a, 0, 0, 0)); placeCar(cars[0], race.me, 0, 0, 0); moveCamera(0); race.slope = 0; race.me.light = 0; shine(race.me, []);
     chooseQuality();
     if (warmed !== kind()) await warmUp(); // the picture is simpler than expected, which needs other shaders
+    syncHash();
     $('start').hidden = true; $('hud').hidden = false; $('hud').inert = false;
     loadRapier().then(r => town.loose.start(r)).catch(e => console.warn('Cones, bins and signs stay where they are:', e));
     last = performance.now();
@@ -1933,7 +1974,7 @@ async function play(getPlace) {
 }
 // For finding faults on someone else's computer: add ?debug to the address, then read `game` in the browser console.
 if (flags.has('debug')) {
-  globalThis.game = { draw, frame, clouds, cinema, HOURS, renderer, scene, camera, sky, sun, isBlack, setQuality, setWeather, WEATHER, plainPicture, lost: 0, log: [], record, view: dt => { placeCar(cars[0], race.me, 0, 0, dt); moveCamera(dt); }, get race() { return race; }, get town() { return town; }, get cars() { return cars; }, get onFoot() { return onFoot; }, get action() { return action; }, get ejected() { return ejected; }, get ejectedNpc() { return ejectedNpc; }, get leftVehicles() { return leftVehicles; }, get nearVeh() { return nearVeh; }, get avatar() { return avatar; }, held, interactVehicle, findNearbyVehicle, startRace, setPaused, prefs, toggleMute, ghostMesh, loadCharacter, loadCharacters, get level() { return level; }, get seat() { return seat; } };
+  globalThis.game = { draw, frame, clouds, cinema, HOURS, renderer, scene, camera, sky, sun, isBlack, setQuality, setWeather, WEATHER, plainPicture, pacer, lost: 0, log: [], record, view: dt => { placeCar(cars[0], race.me, 0, 0, dt); moveCamera(dt); }, get race() { return race; }, get town() { return town; }, get cars() { return cars; }, get onFoot() { return onFoot; }, get action() { return action; }, get ejected() { return ejected; }, get ejectedNpc() { return ejectedNpc; }, get leftVehicles() { return leftVehicles; }, get nearVeh() { return nearVeh; }, get avatar() { return avatar; }, held, interactVehicle, findNearbyVehicle, startRace, setPaused, prefs, toggleMute, ghostMesh, loadCharacter, loadCharacters, get level() { return level; }, get seat() { return seat; } };
   $('view').addEventListener('webglcontextlost', () => { game.lost++; });
 }
 let meter = null;
@@ -2079,3 +2120,17 @@ $('roam').addEventListener('click', continueRoaming);
 $('change').addEventListener('click', () => { $('change').hidden = true; $('swap').append($('setup')); $('garage').querySelector(':checked').focus(); });
 $('menu').addEventListener('click', () => { setPaused(true); $('menu').blur(); });
 $('new').addEventListener('click', () => location.reload());
+{
+  const link = readPermalink(location.hash, VEHICLES.map(v => v.id));
+  if (link.mode) for (const m of $('modes').querySelectorAll('input')) m.checked = m.value === link.mode;
+  if (link.weather) $('weather').value = link.weather;
+  if (link.hour) $('hour').value = link.hour;
+  if (link.vehicle) {
+    const r = $('garage').querySelector(`input[value="${link.vehicle}"]`);
+    if (r) r.checked = true;
+  }
+  if (link.lat !== null && link.lon !== null) {
+    $('place-q').value = `${link.lat.toFixed(5)}, ${link.lon.toFixed(5)}`;
+    play(async () => ({ latitude: link.lat, longitude: link.lon, accuracy: 0 }));
+  }
+}

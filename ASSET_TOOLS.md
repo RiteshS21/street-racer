@@ -181,3 +181,31 @@ All four immediate asset milestones are now completed on `main`:
 5. **Future optional experiments:**
    - Prototype `@takram/three-atmosphere` in an isolated test before altering `nature.js` or `cinema.js`.
    - Generate additional seamless facade/kerb maps in `RodZill4/material-maker` or decimate `sedan.glb` (`343K`) / `bus.glb` (`313K`) if further size cuts are wanted.
+
+---
+
+## Instagram Post Evaluation (`@simplifyinai`, 2027-01-01)
+
+Evaluated the **10 open-source geospatial repositories** in [`@simplifyinai`'s post](https://www.instagram.com/p/DhqBIo4GY08/) plus the bonus comment repository **[Talentless-Studio/almaty-3d](https://github.com/Talentless-Studio/almaty-3d)** *(185/190 comments & DM links were login-gated on Instagram; all 11 repos were verified via GitHub API)*.
+
+| Repository | Stars | License | Tier | Fit for `street-racer` |
+|---|---:|---|---|---|
+| [protomaps/PMTiles](https://github.com/protomaps/PMTiles) | 3,366 | BSD-3-Clause | **Already using** | Core runtime dependency (`pmtiles ^4.5.0` in `overture.js`) |
+| [Talentless-Studio/almaty-3d](https://github.com/Talentless-Studio/almaty-3d) | 6 | MIT code *(separate `LICENSE-DATA.md`)* | **Best reference** | Adapted `pace.ts` pacer, deterministic signal clock, dry-weather bench sitting, shop/house signage, and `#lat,lon,...` permalinks |
+| [anvaka/ngraph.path](https://github.com/anvaka/ngraph.path) | 3,162 | MIT | **Optional later** | `sim.js`'s `shortest()` is sufficient for `RADIUS = 900 m` |
+| [OvertureMaps/overturemaps-py](https://github.com/OvertureMaps/overturemaps-py) | 321 | MIT | **Optional later** | Offline Python CLI for inspecting Overture Parquet/PMTiles |
+| [maplibre/maplibre-gl-js](https://github.com/maplibre/maplibre-gl-js) | 12,533 | BSD-3-Clause | **Skip** | 2D/extruded slippy map; redundant with Three.js + `overture.js` |
+| [Turfjs/turf](https://github.com/Turfjs/turf) | 10,625 | MIT | **Skip** | Heavy geo helper suite; `sim.js` math is tiny & faster |
+| [uber/h3-js](https://github.com/uber/h3-js) | 1,129 | Apache-2.0 | **Skip** | Hexagonal spatial indexing not needed for `SegmentGrid` |
+| [mapbox/supercluster](https://github.com/mapbox/supercluster) | 2,419 | ISC | **Skip** | Point-marker clustering for 2D maps |
+| [JamesLMilner/terra-draw](https://github.com/JamesLMilner/terra-draw) | 1,178 | MIT | **Skip** | Interactive polygon/line drawing UI |
+| [visgl/deck.gl](https://github.com/visgl/deck.gl) | 14,986 | MIT | **Skip** | Separate WebGL data-viz framework |
+| [visgl/react-map-gl](https://github.com/visgl/react-map-gl) | 8,555 | MIT | **Skip** | React wrapper for MapLibre/Mapbox |
+
+### `almaty-3d` vs `street-racer` Summary
+
+- **NPCs:** `almaty-3d` packs pedestrians/dogs/cyclists in flat `Float32Array`s with seated bench/bus-stop waits (`dry`), children, and side-by-side friends. `street-racer` is already ahead on close-up fidelity via rigged CC0 `Mesh2Motion` `.glb` characters (`assets/characters/`) + articulated FK `InstancedMesh` far crowd + spectator clusters, and now adds dry-weather bench sitting (`mode: 'sit'`) and bus-stop waiting (`mode: 'wait'`) wired to `assets/props/{bench,bus_stop}.glb`.
+- **Assets:** `almaty-3d` uses offline prebuilt `ALM1` gzipped containers (7.6 MB full city, 1.1 MB first paint) with procedural vehicles and a dynamic Kazakh/Russian sign atlas. `street-racer` keeps live global Overture/Overpass/Mapzen streaming, higher-detail CC BY textured vehicles, and CC0 street props, and now adds a shared `512×512` `shopSign` canvas atlas (`0 KB` download), optional OSM `name`/`addr:housenumber` plaques (when Overpass supplies them), GPU-driven traffic signal heads, and alpine snow-line peak tinting (`360 m+` above city floor).
+- **Driving & camera:** `almaty-3d` uses clean two-axle bicycle kinematics (`drive.ts`), hill slope response, camera wall pull-in, and auto-centering look-back (`aside.heading`). `street-racer` already exceeds it on racing physics (tyre slip angles, load transfer, tyre heat, ABS, drift tail, gears, police chases) and wall pull-in, and now adds spring-back pointer-drag look-around (`camLookYaw`/`camLookPitch`, `1.4 s` auto-center) plus deterministic red-light yielding on arterial intersections (without impatient hooting at red lights).
+- **Overall smoothness:** `almaty-3d`'s `pace.ts` interquartile-mean adaptive resolution pacer (with backoff recovery and CPU-bound bailout) and strict NaN/Inf bloom drop are major wins over slow EMA softening. Both are now adopted via `createPacer` (`conditions.js` → `main.js`) and `safe3()` guards (`cinema.js`), alongside staggered `flowAt` cooldowns and exponential damping in `people.js`.
+

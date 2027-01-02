@@ -79,3 +79,90 @@ export function makeFall(count) {
       camera.getWorldDirection(uniforms.middle.value).multiplyScalar(11).add(camera.position);
     } };
 }
+
+// Adaptive resolution pacer inspired by Talentless-Studio/almaty-3d (MIT): uses the interquartile mean of frame times
+// over ~1 s so loading spikes do not panic, retries sharpness with backoff, and bails out if frame rate is CPU-bound.
+const iqMean = times => {
+  const sorted = times.slice().sort((a, b) => a - b), q = sorted.length >> 2;
+  const mid = sorted.slice(q, sorted.length - q);
+  return mid.reduce((s, v) => s + v, 0) / Math.max(1, mid.length);
+};
+export function createPacer({ most = () => 2, least = () => 0.75, slowMs = 24, goalMs = 16, settle = 3, pauseMs = 1500, retryMs = 20000, maxWaitMs = 300000, cpuWaitMs = 30000 } = {}) {
+  const s = { share: 1, tries: 0, before: 0, was: 1, failed: 0, until: 0, bad: 0, good: 0, calm: 0, trials: 0, again: 0, wait: retryMs };
+  const times = []; let last = 0, skip = 0;
+  const next = (time, now) => {
+    const top = Math.max(0.1, most()), floorShare = Math.min(least() / top, 1);
+    const down = Math.max(s.share * Math.min(Math.max(Math.sqrt(goalMs / Math.max(time, 1)), 0.6), 0.85), floorShare);
+    if (s.tries && time > s.before * 0.88) {
+      if (s.tries++ < 2 && s.share > floorShare) return down;
+      s.tries = 0; s.bad = 0; s.until = s.failed++ ? Infinity : now + cpuWaitMs;
+      return s.was;
+    }
+    s.tries = 0;
+    if (s.good) {
+      const good = s.good; s.good = 0;
+      if (time > Math.max(s.calm * 1.08, goalMs + 1.5)) { s.bad = s.share; return good; }
+      if (!s.bad) { s.again = now + 3000; s.wait = retryMs; }
+    }
+    if (time > slowMs) {
+      if (s.share > floorShare) { s.tries = 1; s.before = time; s.was = s.share; s.bad = s.share; s.trials = 0; s.again = now + s.wait; }
+      return down;
+    }
+    if (s.share >= 1) return 1;
+    let more = 0;
+    if (s.bad > s.share * 1.15 && s.trials < 2) { more = Math.sqrt(s.share * s.bad); s.trials++; }
+    else if (now > s.again) { more = Math.min(s.share * 1.35, 1); s.trials = 2; s.bad = 0; s.wait = Math.min(s.wait * 2, maxWaitMs); s.again = now + s.wait; }
+    if (!more) return s.share;
+    s.good = s.share; s.calm = time;
+    return more;
+  };
+  return {
+    get ratio() { return most() * s.share; },
+    get share() { return s.share; },
+    rest() { times.length = 0; last = 0; skip = settle; },
+    reset() { Object.assign(s, { share: 1, tries: 0, before: 0, was: 1, failed: 0, until: 0, bad: 0, good: 0, calm: 0, trials: 0, again: 0, wait: retryMs }); times.length = 0; last = 0; skip = settle; },
+    step(now) {
+      const took = now - last, first = !last || took > pauseMs;
+      last = now;
+      if (now < s.until) return false;
+      if (first) { times.length = 0; return false; }
+      if (skip > 0) { skip--; return false; }
+      times.push(took);
+      let total = 0; for (let i = 0; i < times.length; i++) total += times[i];
+      if (times.length < 50 && (times.length < 8 || total < 1000)) return false;
+      const share = next(iqMean(times), now);
+      times.length = 0;
+      if (Math.abs(share - s.share) < 1e-4) return false;
+      s.share = share; skip = settle;
+      return true;
+    },
+  };
+}
+
+// Shareable URL hash: #lat,lon[,mode,weather,hour,vehicle]
+const MODES = new Set(['race', 'free']);
+export function readPermalink(hash, validVehicles = []) {
+  const out = { lat: null, lon: null, mode: null, weather: null, hour: null, vehicle: null };
+  if (!hash) return out;
+  const nums = [], vehSet = new Set(validVehicles);
+  for (const part of String(hash).replace(/^#/, '').replace(/%2c/gi, ',').split(',')) {
+    const p = part.trim();
+    if (!p) continue;
+    if (MODES.has(p)) out.mode = p;
+    else if (p in WEATHER) out.weather = p;
+    else if (p in HOURS) out.hour = p;
+    else if (vehSet.has(p)) out.vehicle = p;
+    else if (/^-?\d+(\.\d+)?$/.test(p) && nums.length < 2) nums.push(+p);
+  }
+  if (nums.length === 2 && Math.abs(nums[0]) <= 85 && Math.abs(nums[1]) <= 180) { out.lat = nums[0]; out.lon = nums[1]; }
+  return out;
+}
+export function writePermalink({ lat, lon, mode, weather, hour, vehicle }) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return '';
+  const parts = [lat.toFixed(5), lon.toFixed(5)];
+  if (mode && MODES.has(mode)) parts.push(mode);
+  if (weather && weather in WEATHER) parts.push(weather);
+  if (hour && hour in HOURS) parts.push(hour);
+  if (vehicle) parts.push(vehicle);
+  return `#${parts.join(',')}`;
+}

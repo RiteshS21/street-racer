@@ -1404,7 +1404,7 @@ const segLen = s => hypot(s.bx - s.ax, s.bz - s.az);
 const wrap = a => ((a + PI) % (2 * PI) + 2 * PI) % (2 * PI) - PI;
 const clampStep = (v, lim) => max(-lim, min(lim, v));
 
-export function createPedestrians(roadGrid, walls, { count = 90, racing = false, route = null, rnd = Math.random } = {}) {
+export function createPedestrians(roadGrid, walls, { count = 90, racing = false, route = null, spots = null, rnd = Math.random } = {}) {
   const all = [];
   const clearWall = (x, z, r = 0.45) => {
     for (const w of walls.near(x, z, r)) {
@@ -1482,6 +1482,33 @@ export function createPedestrians(roadGrid, walls, { count = 90, racing = false,
     }
     return added > 0;
   }
+  function spawnAtSpot(me, immediate, dry) {
+    if (!spots?.size) return false;
+    const list = [];
+    for (const arr of spots.values()) for (const sp of arr) {
+      if (sp.kind === 'bench' && !dry) continue;
+      const d = hypot(sp.x - me.x, sp.z - me.z);
+      if (d <= FAR && (immediate || d >= NEAR)) list.push(sp);
+    }
+    if (!list.length) return false;
+    const sp = list[floor(rnd() * list.length)];
+    const lat = sp.kind === 'bench' ? (rnd() < 0.5 ? -0.35 : 0.35) : (rnd() - 0.5) * 1.6;
+    const fwd = sp.kind === 'bench' ? 0.02 : 0.55 + rnd() * 0.55;
+    const x = sp.x + cos(sp.yaw) * lat + sin(sp.yaw) * fwd;
+    const z = sp.z - sin(sp.yaw) * lat + cos(sp.yaw) * fwd;
+    if (all.some(p => hypot(p.x - x, p.z - z) < 0.72)) return false;
+    const isSit = sp.kind === 'bench';
+    all.push({
+      x, z, yaw: sp.yaw + (isSit ? 0 : (rnd() - 0.5) * 0.7),
+      speed: 0, baseSpeed: 0, phase: rnd() * PI * 2,
+      mode: isSit ? 'sit' : 'wait',
+      activity: rnd() < 0.45 ? 'phone' : 'idle',
+      wait: 0, dodge: 0, side: 1, shift: 0, flee: 0, ...makeLook(),
+      bag: isSit ? false : rnd() < 0.35,
+      path: null, along: 0,
+    });
+    return true;
+  }
   function spawnWalker(me, immediate) {
     const a = rnd() * 2 * PI, r = (immediate ? 10 : NEAR) + rnd() * (FAR - (immediate ? 10 : NEAR));
     if (!immediate && r < 55 && cos(a - me.yaw) > 0.6) return false;
@@ -1522,8 +1549,9 @@ export function createPedestrians(roadGrid, walls, { count = 90, racing = false,
     }
     return true;
   }
-  function spawn(me, immediate) {
+  function spawn(me, immediate, dry = true) {
     if (racing && rnd() < 0.70 && spawnSpectatorCluster(me, immediate)) return;
+    if (!racing && rnd() < 0.16 && spawnAtSpot(me, immediate, dry)) return;
     spawnWalker(me, immediate);
   }
   function nextStreet(p) {
@@ -1546,16 +1574,19 @@ export function createPedestrians(roadGrid, walls, { count = 90, racing = false,
     if (cos(pick.yaw - yaw) < 0) p.side = -p.side;
     return pick;
   }
-  function fill(me) {
-    for (let i = 0; i < count * 24 && all.length < count; i++) spawn(me, true);
+  function fill(me, env = {}) {
+    const dry = (env.wet ?? 0) <= 0.25 && (env.snow ?? 0) <= 0.25;
+    for (let i = 0; i < count * 24 && all.length < count; i++) spawn(me, true, dry);
   }
   function clear() { all.length = 0; }
-  function step(dt, me, vehicles = []) {
+  function step(dt, me, vehicles = [], env = {}) {
+    const dry = (env.wet ?? 0) <= 0.25 && (env.snow ?? 0) <= 0.25;
+    const k6 = 1 - Math.exp(-6 * dt), k10 = 1 - Math.exp(-10 * dt);
     for (let i = all.length - 1; i >= 0; i--) {
       const p = all[i];
-      if (hypot(p.x - me.x, p.z - me.z) > GONE || inRoad(p.x, p.z, 0.1)) all.splice(i, 1);
+      if (hypot(p.x - me.x, p.z - me.z) > GONE || (p.mode === 'sit' && !dry) || (p.mode !== 'sit' && p.mode !== 'wait' && inRoad(p.x, p.z, 0.1))) all.splice(i, 1);
     }
-    for (let i = 0; i < 6 && all.length < count; i++) spawn(me, false);
+    for (let i = 0; i < 6 && all.length < count; i++) spawn(me, false, dry);
     for (const p of all) {
       let threat = null, threatD = 12;
       for (const v of vehicles) {
@@ -1563,6 +1594,7 @@ export function createPedestrians(roadGrid, walls, { count = 90, racing = false,
         if (abs(dx) + abs(dz) > 16) continue;
         const d = hypot(dx, dz), spd = v.v ?? abs(v.vx ?? 0);
         if (d < threatD && (spd > 3 || v.beacon || v.horn || d < v.spec.r + 2.4)) { threatD = d; threat = v; }
+        if (p.mode === 'sit') continue;
         const minR = max(v.spec.r + 0.42, 0.9);
         if (d < minR) {
           const rx = cos(v.yaw), rz = -sin(v.yaw), side = dx * rx + dz * rz >= 0 ? 1 : -1;
@@ -1571,10 +1603,17 @@ export function createPedestrians(roadGrid, walls, { count = 90, racing = false,
           p.flee = 1.6;
         }
       }
+      if (p.mode === 'sit' || p.mode === 'wait') {
+        if (threat) p.headTarget = clampStep(wrap(atan2(threat.x - p.x, threat.z - p.z) - p.yaw), 0.72);
+        else p.headTarget = p.headBias ?? 0;
+        p.headYaw = (p.headYaw ?? 0) + (p.headTarget - (p.headYaw ?? 0)) * k6;
+        p.phase += dt * 1.15;
+        continue;
+      }
       if (p.mode === 'spectate') {
         if (threat) p.headTarget = clampStep(wrap(atan2(threat.x - p.x, threat.z - p.z) - p.yaw), 0.72);
         else p.headTarget = p.headBias ?? 0;
-        p.headYaw = (p.headYaw ?? 0) + (p.headTarget - (p.headYaw ?? 0)) * min(1, dt * 6);
+        p.headYaw = (p.headYaw ?? 0) + (p.headTarget - (p.headYaw ?? 0)) * k6;
         p.phase += dt * (threat && threatD < 14 ? 6.5 : 2.3);
         continue;
       }
@@ -1597,12 +1636,12 @@ export function createPedestrians(roadGrid, walls, { count = 90, racing = false,
         if (p.flee <= 0 && p.activity === 'walk' && rnd() < 0.20) p.wait = 1.2 + rnd() * 3.0;
       }
       const wantDodge = p.flee > 0 ? 0.52 : 0;
-      p.dodge += (wantDodge - p.dodge) * min(1, dt * 6);
+      p.dodge += (wantDodge - p.dodge) * k6;
       const goal = sidePos(p.path.s, p.path.dir, p.along, p.side, p.shift + p.dodge);
       if (clearWall(goal.x, goal.z, 0.34) && !inRoad(goal.x, goal.z, 0.15)) {
         const dx = goal.x - p.x, dz = goal.z - p.z;
         p.x = goal.x; p.z = goal.z;
-        if (hypot(dx, dz) > 0.001) p.yaw += wrap(atan2(dx, dz) - p.yaw) * min(1, dt * 10);
+        if (hypot(dx, dz) > 0.001) p.yaw += wrap(atan2(dx, dz) - p.yaw) * k10;
       } else {
         p.side = -p.side;
         p.path = { s: p.path.s, dir: -p.path.dir, long: p.path.long, yaw: heading(p.path.s, -p.path.dir) };
@@ -1689,6 +1728,7 @@ export function makeCrowdGltfPool({ nearLimit = CHARACTER_DEFAULTS.nearLimit, ne
     const dist2Max = nearDist * nearDist, limit = min(nearLimit, maxCount);
     const chosen = [];
     for (const ped of all) {
+      if (ped.mode === 'sit') continue; // procedural rig articulates seated legs cleanly; bundled animations.glb has no sit clip
       if (raining && (ped.umbrella ?? -1) >= 0) continue; // keep umbrellas on procedural hand alignment
       let d2 = 0;
       if (eye) {
@@ -1826,8 +1866,8 @@ export function makePedestrianView(maxCount, opts = {}) {
       const shirtCol = SHIRTS[ped.shirt % SHIRTS.length], pantsCol = PANTS[ped.pants % PANTS.length];
       const skinCol = SKINS[ped.skin % SKINS.length], hairCol = HAIR[ped.hair % HAIR.length];
       const shoeCol = SHOES[(ped.shoe ?? 0) % SHOES.length];
-      const specMode = ped.mode === 'spectate';
-      const holdUmb = raining && (ped.umbrella ?? -1) >= 0;
+      const specMode = ped.mode === 'spectate', sitMode = ped.mode === 'sit';
+      const holdUmb = raining && (ped.umbrella ?? -1) >= 0 && !sitMode;
       const phoneWalk = ped.activity === 'phone' && !jog && !specMode && !holdUmb;
       const ph = ped.phase ?? 0;
 
@@ -1855,6 +1895,10 @@ export function makePedestrianView(maxCount, opts = {}) {
         torsoTwist = -sA * (jog ? 0.20 : 0.11);
         torsoLean = jog ? 0.14 : phoneWalk ? 0.08 : 0.035;
         stanceShift = cA * 0.014;
+      } else if (sitMode) {
+        lHip = -1.48; rHip = -1.48; lKnee = 1.48; rKnee = 1.48; lAnk = -0.02; rAnk = -0.02;
+        torsoLean = -0.06; lShX = -0.30; rShX = -0.30; lEl = -1.06; rEl = -1.06;
+        headYaw = ped.headYaw ?? sin(ph * 0.35) * 0.22;
       } else if (specMode) {
         // Natural relaxed staggered stance + 5 distinct spectator animations!
         lHip = -0.06; rHip = 0.07; lKnee = 0.07; rKnee = 0.05;
@@ -1882,7 +1926,7 @@ export function makePedestrianView(maxCount, opts = {}) {
       } else {
         // Natural standing idle (weight shifted slightly onto one hip, gentle head scan & breathing)
         lHip = -0.04; rHip = 0.05; lKnee = 0.05; rKnee = 0.03;
-        headYaw = sin(ph * 0.45) * 0.22;
+        headYaw = ped.headYaw ?? sin(ph * 0.45) * 0.22;
         lShX = 0.04; rShX = -0.04; lEl = -0.26; rEl = -0.30;
         stanceShift = 0.025;
       }
@@ -1896,10 +1940,10 @@ export function makePedestrianView(maxCount, opts = {}) {
         rShX = -0.50; rShZ = 0.02; rEl = -1.20;
       }
 
-      // Compute exact grounded hip elevation so stance shoe rests flush on pavement!
-      const drop = max(footDrop(lHip, lKnee), footDrop(rHip, rKnee));
+      // Compute exact grounded hip elevation so stance shoe rests flush on pavement (or hips rest on bench seat)!
+      const drop = sitMode ? 0.57 : max(footDrop(lHip, lKnee), footDrop(rHip, rKnee));
       qRoot.setFromEuler(eL.set(0, ped.yaw + hipTwist, 0, 'YXZ'));
-      rootM.compose(p.set(ped.x, h + (drop - 0.002) * sc, ped.z), qRoot, s.setScalar(sc));
+      rootM.compose(p.set(ped.x, h + (sitMode ? 0.57 : (drop - 0.002) * sc), ped.z), qRoot, s.setScalar(sc));
 
       // Upper body root (pivots at hips with lean, twist, slight side shift)
       localM.compose(p.set(stanceShift, 0, 0), qL.setFromEuler(eL.set(torsoLean, torsoTwist, 0, 'YXZ')), one);

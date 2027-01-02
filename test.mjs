@@ -6,11 +6,11 @@ import * as S from './sim.js';
 import { addRun, courseOf, ghostAt, KEEP, lastEnds, readRuns } from './best.js';
 import { VEHICLES } from './vehicles.js';
 import { PbfWriter } from 'pbf';
-import { STYLES, tuned, WEATHER, daylight, sunAt } from './conditions.js';
+import { createPacer, readPermalink, STYLES, tuned, WEATHER, writePermalink, daylight, sunAt } from './conditions.js';
 import { createPolice, limitOf } from './police.js';
 import * as RAPIER from '@dimforge/rapier3d-compat';
 import { createLoose, KINDS } from './knock.js';
-import { createTraffic, drivesLeft, fetchFlow, flowAt } from './traffic.js';
+import { createTraffic, drivesLeft, fetchFlow, flowAt, isSignalRoad, SIGNAL_CYCLE, signalAt, signalState } from './traffic.js';
 import { createLand, cutToGround, shapeGround, slopeOf } from './land.js';
 import { inPuddle, ridges, seaWaves } from './nature.js';
 import { clipArea, createStream, split, REGION, SECTION } from './stream.js';
@@ -587,4 +587,90 @@ console.log(`ok  route ${Math.round(route.line)} m, driver ${t.toFixed(1)} s, ri
     clearCharacterCache({ resetLoaded: true });
   }
   console.log('ok  GLB animated character loader, normalization, clip mapping, crowd pool, and fallback');
+}
+
+{ // Adaptive resolution pacer, URL permalinks, synchronized traffic signals, OSM building tags, and bench/bus-stop NPCs
+  // 1) Pacer ignores isolated spikes, steps down on sustained slow frames, and recovers once fast.
+  const pacer = createPacer({ most: () => 2, least: () => 0.75 });
+  let t = 0, changed = 0;
+  for (let i = 0; i < 60; i++) { t += i === 20 ? 120 : 16; if (pacer.step(t)) changed++; }
+  assert.equal(changed, 0, 'single spike must not drop resolution');
+  assert.equal(pacer.share, 1);
+  // GPU-bound drop: 40 ms -> drops, then speeds up to 16 ms so pacer accepts the step.
+  let dropped = false;
+  for (let i = 0; i < 40; i++) { t += 40; if (pacer.step(t)) dropped = true; }
+  assert(dropped && pacer.share < 1, `expected resolution step-down, got ${pacer.share}`);
+  const lowShare = pacer.share;
+  for (let i = 0; i < 80; i++) { t += 16; pacer.step(t); }
+  assert(pacer.share >= lowShare, 'stays at least as sharp while fast');
+  // Advance past retry backoff to verify sharpness recovery trial.
+  t += 25000;
+  let recovered = false;
+  for (let i = 0; i < 80; i++) { t += 16; if (pacer.step(t)) recovered = true; }
+  assert(recovered && pacer.share > lowShare, `expected sharpness recovery, got ${pacer.share} vs ${lowShare}`);
+  // CPU-bound bailout: frame time stays 40 ms despite 2 drops -> reverts to 1 and pauses.
+  pacer.reset(); t = 0;
+  for (let step = 0; step < 3; step++) for (let i = 0; i < 40; i++) { t += 40; pacer.step(t); }
+  assert.equal(pacer.share, 1, 'CPU-bound stall should revert pixel ratio instead of blurring endlessly');
+
+  // 2) Permalinks round-trip cleanly and reject invalid coordinates.
+  const hash = writePermalink({ lat: 43.7347, lon: 7.4213, mode: 'free', weather: 'rain', hour: 'night', vehicle: 'sedan' });
+  assert.equal(hash, '#43.73470,7.42130,free,rain,night,sedan');
+  const parsed = readPermalink(hash.replaceAll(',', '%2C'), VEHICLES.map(v => v.id));
+  assert.deepEqual(parsed, { lat: 43.7347, lon: 7.4213, mode: 'free', weather: 'rain', hour: 'night', vehicle: 'sedan' });
+  assert.equal(readPermalink('#99,200,free').lat, null);
+  assert.equal(readPermalink('#43.7,7.4,bogus,unknown').mode, null);
+
+  // 3) Synchronized traffic signals: perpendicular axes never share green simultaneously; 480 m cells agree.
+  assert(isSignalRoad('primary') && isSignalRoad('tertiary_link') && !isSignalRoad('residential'));
+  const ns = signalAt(120, 120, 0), ew = signalAt(120, 120, Math.PI / 2);
+  assert.equal(ns.late, ew.late);
+  assert.notEqual(ns.axis, ew.axis);
+  const seenStates = new Set();
+  for (let sec = 0; sec < SIGNAL_CYCLE; sec++) {
+    const a = signalState(ns, sec), b = signalState(ew, sec);
+    seenStates.add(a);
+    assert(!(a === 'green' && b === 'green'), `both axes green at t=${sec}`);
+  }
+  assert.deepEqual([...seenStates].sort(), ['amber', 'green', 'red']);
+
+  // 4) Traffic stops cleanly at red lights on primary arterial intersections without hooting.
+  const sigGrid = new S.SegmentGrid();
+  const nsSeg = sigGrid.add([0, -60], [0, 0], { w: 11, type: 'primary', oneway: 0 });
+  sigGrid.add([0, 0], [0, 60], { w: 11, type: 'primary', oneway: 0 });
+  sigGrid.add([-40, 0], [40, 0], { w: 11, type: 'primary', oneway: 0 });
+  const redT = createTraffic(sigGrid, { left: true, count: 0, busy: 1, rnd: () => 0.5 });
+  const spec = VEHICLES.find(v => v.id === 'sedan');
+  const carA = { spec, side: 1, path: [{ s: nsSeg, dir: 1, long: 60, yaw: 0 }], along: 25, x: 2.2, z: -35, yaw: 0, v: 9, off: 0, lead: 0, kx: 0, kz: 0, kr: 0, spin: 0, stuck: 0, pass: 0, held: 0, tight: 0, bold: 1, look: 0.5 };
+  redT.all.push(carA);
+  // Jump to when NS axis (0,0,yaw=0) is firmly red.
+  const sig0 = signalAt(0, 0, 0);
+  let redTime = 0;
+  for (let s = 0; s < SIGNAL_CYCLE; s++) if (signalState(sig0, s) === 'red') { redTime = s; break; }
+  redT.time = redTime;
+  const farMe = { x: 200, z: 200, yaw: 0, v: 0, spec };
+  for (let i = 0; i < 150; i++) redT.step(1 / 30, farMe, [farMe]);
+  assert(carA.v < 0.4 && carA.z < -2, `expected stop before red intersection, got v=${carA.v.toFixed(2)} z=${carA.z.toFixed(2)}`);
+  assert.equal(redT.hoots.length, 0, 'waiting at red light should not trigger impatient hooting');
+
+  // 5) OSM building metadata pass-through in parseMap.
+  const [bldg] = S.parseMap({
+    elements: [{ type: 'way', id: 42, tags: { building: 'yes', name: 'Corner Cafe', shop: 'cafe', 'addr:housenumber': '12A' }, geometry: [{ lat: 0, lon: 0 }, { lat: 0, lon: 0.0001 }, { lat: 0.0001, lon: 0.0001 }, { lat: 0.0001, lon: 0 }, { lat: 0, lon: 0 }] }],
+  }, 0, 0).buildings;
+  assert.equal(bldg.name, 'Corner Cafe');
+  assert.equal(bldg.shop, 'cafe');
+  assert.equal(bldg.house, '12A');
+
+  // 6) Pedestrians sit on benches when dry, stand up/clear when wet or snowy, and wait at bus stops.
+  const sg = new S.SegmentGrid(), sw = new S.SegmentGrid();
+  sg.add([-50, 0], [50, 0], { w: 8, type: 'residential', oneway: 0 });
+  const spots = new Map([['0,0', [{ x: 10, z: 6, yaw: 0, kind: 'bench' }, { x: -10, z: 6, yaw: 0, kind: 'busStop' }]]]);
+  let rs = 9; const rr = () => (rs = rs * 16807 % 2147483647) / 2147483647;
+  const spotPeds = createPedestrians(sg, sw, { count: 24, racing: false, spots, rnd: rr });
+  spotPeds.fill({ x: 0, z: 0, yaw: 0 }, { wet: 0, snow: 0 });
+  assert(spotPeds.all.some(p => p.mode === 'sit'), 'expected bench-sitting pedestrian in dry weather');
+  assert(spotPeds.all.some(p => p.mode === 'wait'), 'expected bus-stop waiting pedestrian');
+  spotPeds.step(0.1, { x: 0, z: 0, yaw: 0 }, [], { wet: 1, snow: 0 });
+  assert(!spotPeds.all.some(p => p.mode === 'sit'), 'seated pedestrians should clear when raining');
+  console.log('ok  adaptive pacer, permalinks, traffic signals, OSM tags, and bench/bus-stop NPCs');
 }
